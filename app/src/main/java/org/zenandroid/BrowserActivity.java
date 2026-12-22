@@ -951,7 +951,8 @@ public final class BrowserActivity extends ComponentActivity {
         screen = next;
         int color = accent();
         if (next != Screen.PAGE) {
-            root.setBackground(backdrop(prefs.enabled("art", true) && next == Screen.SPACE && tabs().tabs.size() < 5));
+            root.setBackground(backdrop(next == Screen.SPACE
+                    && prefs.enabled(landscapeLinesKey(), prefs.enabled("art", true))));
         }
         updatePageBackground();
         progress.setVisibility(View.GONE);
@@ -1447,7 +1448,8 @@ public final class BrowserActivity extends ComponentActivity {
         body.addView(themes);
         body.addView(settingRow(R.drawable.ic_palette, "Edit Space theme", store.active.name,
                 () -> editSpaceTheme(store.active)));
-        toggle(body, R.drawable.ic_eye, "Landscape lines", "Show contour lines behind short tab lists", "art", true);
+        toggle(body, R.drawable.ic_eye, "Landscape lines", "Show contour lines in " + currentSpace().name,
+                landscapeLinesKey(), prefs.enabled("art", true));
         addDivider(body, 8);
         body.addView(section("Layout"));
         choose(body, R.drawable.ic_layout, "Essentials per row", "columns", "4", "3", "5");
@@ -2560,6 +2562,10 @@ public final class BrowserActivity extends ComponentActivity {
         store.save();
         scheduleChanges();
         show(screen);
+    }
+
+    private String landscapeLinesKey() {
+        return "art." + (privateSpace == null ? store.active.id : "private");
     }
 
     private SpaceBackdrop backdrop(boolean art) {
