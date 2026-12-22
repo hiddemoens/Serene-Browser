@@ -23,4 +23,4 @@ Open **Settings → Mozilla Sync** and sign in with the same Mozilla account you
 
 Enable Spaces sync on desktop Zen, then tap **Sync now** on your phone to sync Spaces, Containers, pinned tabs, and Essentials both ways. Custom desktop icons appear on your phone, and website sign-ins stay in each device’s Containers. Bookmarks, history, passwords, and addresses each have their own switch under **Mozilla Sync**.
 
-[Artwork and icon credits](app/src/main/assets/NOTICE.txt)
+[Privacy Policy](PRIVACY.md) · [Terms and Conditions](TERMS.md) · [Artwork and icon credits](app/src/main/assets/NOTICE.txt)
