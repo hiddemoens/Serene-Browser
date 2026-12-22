@@ -26,6 +26,7 @@ import static android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FOR
 import static android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
@@ -1423,6 +1424,7 @@ public final class BrowserActivity extends ComponentActivity {
             int index = i;
             LinearLayout preview = ui.column();
             preview.setGravity(Gravity.CENTER);
+            preview.setMinimumHeight(ui.dp(82));
             boolean selected = prefs.choice("theme") == i;
             int color = selected ? accent() : ui.resolve(MUTED);
             preview.addView(ui.icon(symbols[i], color, null, null), square(36));
@@ -1435,7 +1437,9 @@ public final class BrowserActivity extends ComponentActivity {
             });
             preview.setSelected(selected);
             preview.setContentDescription(names[i] + " theme");
-            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, ui.dp(82), 1);
+            preview.setPadding(0, ui.dp(8), 0, ui.dp(8));
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
             size.setMargins(ui.dp(4), 0, ui.dp(4), ui.dp(6));
             themes.addView(preview, size);
         }
