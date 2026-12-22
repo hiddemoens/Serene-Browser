@@ -8,17 +8,17 @@ import java.net.URI;
 import java.util.Locale;
 import java.util.function.Supplier;
 
-/** Gecko storage is runtime-wide. Only offer logins for the visible, non-private HTTPS page. */
+/** Gecko storage is runtime-wide. Only offer form data for the visible, non-private HTTPS page. */
 final class LoginPrompts implements Autocomplete.StorageDelegate, GeckoSession.PromptDelegate {
     interface SheetFactory { ZenSheet open(String title); }
     private final MozillaSync sync;
     private final Supplier<GeckoSession> active;
     private final Supplier<String> url;
     private final SheetFactory sheets;
-    private final java.util.function.Consumer<Boolean> saved;
+    private final java.util.function.BiConsumer<String, Boolean> saved;
 
     LoginPrompts(MozillaSync sync, Supplier<GeckoSession> active, Supplier<String> url,
-                 SheetFactory sheets, java.util.function.Consumer<Boolean> saved) {
+                 SheetFactory sheets, java.util.function.BiConsumer<String, Boolean> saved) {
         this.sync = sync;
         this.active = active;
         this.url = url;
@@ -45,51 +45,89 @@ final class LoginPrompts implements Autocomplete.StorageDelegate, GeckoSession.P
                 && (formAction == null || formAction.isEmpty() || origin.equals(httpsOrigin(formAction)));
     }
 
-    private String origin(GeckoSession session) {
-        if (session == null || session != active.get() || !sync.getPasswordsEnabled()
+    private String origin(GeckoSession session, boolean address) {
+        if (session == null || session != active.get() || !(address ? sync.getAddressesEnabled() : sync.getPasswordsEnabled())
                 || session.getSettings().getUsePrivateMode()) return null;
         return httpsOrigin(url.get());
     }
 
     @Override public GeckoResult<Autocomplete.LoginEntry[]> onLoginFetch(String domain) {
         GeckoSession session = active.get();
-        String page = origin(session);
+        String page = origin(session, false);
         Autocomplete.LoginEntry[] empty = new Autocomplete.LoginEntry[0];
-        if (page == null || domain.isEmpty()) return GeckoResult.fromValue(empty);
+        if (page == null || domain == null || domain.isEmpty()) return GeckoResult.fromValue(empty);
         String host = URI.create(page).getHost();
         if (!host.equals(domain) && !host.endsWith("." + domain)) return GeckoResult.fromValue(empty);
         GeckoResult<Autocomplete.LoginEntry[]> result = new GeckoResult<>();
-        sync.fetchLogins(page, matches -> result.complete(page.equals(origin(session)) ? matches : empty));
+        sync.fetchLogins(page, matches -> result.complete(page.equals(origin(session, false)) ? matches : empty));
         return result;
     }
 
     @Override public GeckoResult<PromptResponse> onLoginSelect(GeckoSession session,
             AutocompleteRequest<Autocomplete.LoginSelectOption> request) {
-        return prompt(session, request, false);
+        return prompt(session, request, false, false);
     }
 
     @Override public GeckoResult<PromptResponse> onLoginSave(GeckoSession session,
             AutocompleteRequest<Autocomplete.LoginSaveOption> request) {
-        return prompt(session, request, true);
+        return prompt(session, request, true, false);
     }
 
-    private <T extends Autocomplete.Option<Autocomplete.LoginEntry>> GeckoResult<PromptResponse> prompt(
-            GeckoSession session, AutocompleteRequest<T> request, boolean save) {
-        String page = origin(session);
+    @Override public GeckoResult<Autocomplete.Address[]> onAddressFetch() {
+        GeckoSession session = active.get();
+        String page = origin(session, true);
+        Autocomplete.Address[] empty = new Autocomplete.Address[0];
+        if (page == null) return GeckoResult.fromValue(empty);
+        GeckoResult<Autocomplete.Address[]> result = new GeckoResult<>();
+        sync.fetchAddresses(entries -> result.complete(page.equals(origin(session, true)) ? entries : empty));
+        return result;
+    }
+
+    @Override public GeckoResult<PromptResponse> onAddressSelect(GeckoSession session,
+            AutocompleteRequest<Autocomplete.AddressSelectOption> request) {
+        return prompt(session, request, false, true);
+    }
+
+    @Override public GeckoResult<PromptResponse> onAddressSave(GeckoSession session,
+            AutocompleteRequest<Autocomplete.AddressSaveOption> request) {
+        return prompt(session, request, true, true);
+    }
+
+    private <T extends Autocomplete.Option<?>> GeckoResult<PromptResponse> prompt(
+            GeckoSession session, AutocompleteRequest<T> request, boolean save, boolean address) {
+        String page = origin(session, address);
         if (page == null) return GeckoResult.fromValue(request.dismiss());
         GeckoResult<PromptResponse> result = new GeckoResult<>();
         ZenSheet menu = null;
         for (T choice : request.options) {
-            Autocomplete.LoginEntry login = choice.value;
-            if (!matches(page, login.origin, login.formActionOrigin) || login.httpRealm != null
-                    || login.password == null || login.password.isEmpty()) continue;
-            if (!save && (login.guid == null || (choice.hint & Autocomplete.SelectOption.Hint.INSECURE_FORM) != 0)) continue;
+            if (!save && (choice.hint & Autocomplete.SelectOption.Hint.INSECURE_FORM) != 0) continue;
+            String label;
+            if (choice.value instanceof Autocomplete.LoginEntry login) {
+                if (!matches(page, login.origin, login.formActionOrigin) || login.httpRealm != null
+                        || login.password == null || login.password.isEmpty() || (!save && login.guid == null)) continue;
+                String user = login.username == null || login.username.trim().isEmpty() ? "this account" : login.username;
+                label = save ? "Save password for " + user + "?" : "Sign in as " + user;
+            } else if (choice.value instanceof Autocomplete.Address entry) {
+                if ((!save && entry.guid == null) || entry.streetAddress == null || entry.streetAddress.isEmpty()) continue;
+                label = (save ? "Save address" : "Fill address") + "\n" + entry.name + "\n" + entry.streetAddress
+                        + "\n" + entry.postalCode + " " + entry.addressLevel2 + " " + entry.country
+                        + (entry.email == null || entry.email.isEmpty() ? "" : "\n" + entry.email)
+                        + (entry.tel == null || entry.tel.isEmpty() ? "" : "\n" + entry.tel);
+            } else continue;
             if (menu == null) menu = sheets.open(page);
-            String user = login.username == null || login.username.trim().isEmpty() ? "this account" : login.username;
-            String label = save ? "Save password for " + user + "?" : "Sign in as " + user;
             menu.row(R.drawable.ic_lock, label, true, () -> {
                 if (request.isComplete()) return;
-                result.complete(page.equals(origin(session)) ? request.confirm(choice) : request.dismiss());
+                if (!page.equals(origin(session, address))) {
+                    result.complete(request.dismiss());
+                    return;
+                }
+                // Storage callbacks are runtime-wide and carry no session. Save only
+                // the choice the user confirmed on this still-visible HTTPS page.
+                if (save && choice.value instanceof Autocomplete.Address entry)
+                    sync.saveAddress(entry, ok -> saved.accept("Address", ok));
+                if (save && choice.value instanceof Autocomplete.LoginEntry login)
+                    sync.saveLogin(login, ok -> saved.accept("Password", ok));
+                result.complete(request.confirm(choice));
             });
         }
         if (menu == null) return GeckoResult.fromValue(request.dismiss());
@@ -106,8 +144,9 @@ final class LoginPrompts implements Autocomplete.StorageDelegate, GeckoSession.P
         return result;
     }
 
-    @Override public void onLoginSave(Autocomplete.LoginEntry login) {
-        if (matches(origin(active.get()), login.origin, login.formActionOrigin) && login.httpRealm == null)
-            sync.saveLogin(login, saved);
+    @Override public void onLoginUsed(Autocomplete.LoginEntry login, int fields) {
+        String page = origin(active.get(), false);
+        if (login.guid != null && matches(page, login.origin, login.formActionOrigin))
+            sync.loginUsed(login.guid, page);
     }
 }

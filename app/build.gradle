@@ -41,6 +41,8 @@ dependencies {
     implementation 'org.mozilla.appservices:fxaclient:162.0'
     implementation 'org.mozilla.appservices:syncmanager:162.0'
     implementation 'org.mozilla.appservices:tabs:162.0'
+    implementation 'org.mozilla.appservices:places:162.0'
+    implementation 'org.mozilla.appservices:autofill:162.0'
     implementation 'org.mozilla.appservices:logins:162.0'
     implementation 'org.mozilla.appservices:db-crypto:162.0'
     implementation 'org.mozilla.appservices:viaduct:162.0'

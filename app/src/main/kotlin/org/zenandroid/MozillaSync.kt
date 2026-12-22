@@ -39,6 +39,7 @@ class MozillaSync private constructor(private val context: Context) {
         private const val REDIRECT = "urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel"
         private const val SYNC = "https://identity.mozilla.com/apps/oldsync"
         private const val PASSWORD_DB = "mozilla-logins.sqlite"
+        private const val ADDRESS_KEY = "wrappedAddressKey"
         private const val LOGIN_KEY = "wrappedLoginKey"
         private const val KEY_ALIAS = "zen.mozilla.account"
         private var instance: MozillaSync? = null
@@ -48,13 +49,17 @@ class MozillaSync private constructor(private val context: Context) {
     }
 
     data class Page(val title: String, val url: String, val device: String)
+    data class LibraryItem(val guid: String, val title: String, val url: String, val folder: String,
+                           val mobileId: String? = null)
     data class Target(val id: String, val name: String)
 
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val prefs = context.getSharedPreferences("mozilla", Context.MODE_PRIVATE)
+    private val library = SyncLibrary(context, prefs)
     private val deviceName = "Zen Android on " + Build.MODEL
     private var account: FxaClient? = null
+    private var addresses: SyncAddresses? = null
     private var logins: DatabaseLoginsStorage? = null
     private var tabs: TabsStore? = null
     private var manager: SyncManager? = null
@@ -77,9 +82,22 @@ class MozillaSync private constructor(private val context: Context) {
     @Volatile var desktopStatus = prefs.getString("spacesStatus", null) ?: "Tap to sync Spaces separately"
         private set
     val connected get() = prefs.contains("account")
+    val addressesEnabled get() = connected && prefs.contains(ADDRESS_KEY)
+    val addressesStatus get() = if (!addressesEnabled) "Off · Fill contact and shipping details"
+        else prefs.getString("addressesStatus", null) ?: "On · Waiting for first sync"
     val passwordsEnabled get() = connected && prefs.contains(LOGIN_KEY)
     val passwordsStatus get() = if (!passwordsEnabled) "Off · Use saved logins from desktop Zen"
         else prefs.getString("passwordsStatus", null) ?: "On · Waiting for first sync"
+    val bookmarksEnabled get() = connected && prefs.getBoolean("bookmarks", false)
+    val historyEnabled get() = connected && prefs.getBoolean("history", false)
+    @Volatile var bookmarks: List<LibraryItem> = emptyList()
+        private set
+    @Volatile var history: List<LibraryItem> = emptyList()
+        private set
+    @Volatile var bookmarksRefreshed = false
+        private set
+    @Volatile var removedBookmarks: Set<String> = emptySet()
+        private set
     val lastSync get() = prefs.getLong("lastSync", 0)
     var automatic: Boolean
         get() = prefs.getBoolean("automatic", true)
@@ -197,13 +215,72 @@ class MozillaSync private constructor(private val context: Context) {
         }
     }
 
+    private fun addressStore(): SyncAddresses {
+        check(addressesEnabled)
+        initialize()
+        return addresses ?: SyncAddresses(context, reveal(checkNotNull(prefs.getString(ADDRESS_KEY, null))))
+            .also { addresses = it }
+    }
+
+    private fun clearAddresses() {
+        prefs.edit().remove(ADDRESS_KEY).remove("addressesStatus").commit()
+        val storage = addresses
+        addresses = null
+        try { storage?.close() } finally { context.deleteDatabase(SyncAddresses.DB) }
+    }
+
+    fun setAddresses(enabled: Boolean, done: Consumer<String?>) = run(done) {
+        check(connected)
+        if (!enabled) clearAddresses()
+        else if (!addressesEnabled) {
+            clearAddresses()
+            check(!context.getDatabasePath(SyncAddresses.DB).exists())
+            check(prefs.edit().putString(ADDRESS_KEY, protect(createKey())).commit())
+            try {
+                addressStore()
+            } catch (_: Exception) {
+                clearAddresses()
+                throw SyncFailure("Could not open address storage.")
+            }
+        }
+    }
+
+    fun fetchAddresses(done: Consumer<Array<Autocomplete.Address>>) {
+        worker.execute {
+            val result = try { addressStore().all() } catch (_: Exception) { emptyArray() }
+            main.post { done.accept(if (addressesEnabled) result else emptyArray()) }
+        }
+    }
+
+    fun saveAddress(address: Autocomplete.Address, done: Consumer<Boolean>) {
+        worker.execute {
+            val success = try {
+                addressStore().save(address)
+                prefs.edit().putString("addressesStatus", "On · Changes waiting to sync").apply()
+                true
+            } catch (_: Exception) { false }
+            main.post { done.accept(success) }
+        }
+    }
+
+    fun loginUsed(guid: String, origin: String) {
+        worker.execute {
+            if (passwordsEnabled) try {
+                val store = loginStore()
+                if (store.get(guid)?.origin == origin) store.touch(guid)
+            } catch (_: Exception) {
+                // A concurrent sync may have removed the login.
+            }
+        }
+    }
+
     fun fetchLogins(origin: String, done: Consumer<Array<Autocomplete.LoginEntry>>) {
         val domain = Uri.parse(origin).host ?: return done.accept(emptyArray())
         worker.execute {
             val matches = try {
                 if (!passwordsEnabled) emptyArray() else loginStore()
                     .getByBaseDomain(domain)
-                    .filter { it.origin == origin && it.httpRealm == null }
+                    .filter { it.httpRealm == null && LoginPrompts.matches(origin, it.origin, it.formActionOrigin) }
                     .map { Autocomplete.LoginEntry.Builder().guid(it.id).origin(it.origin)
                         .formActionOrigin(it.formActionOrigin).username(it.username)
                         .password(it.password).build() }.toTypedArray()
@@ -217,14 +294,81 @@ class MozillaSync private constructor(private val context: Context) {
     fun saveLogin(login: Autocomplete.LoginEntry, done: Consumer<Boolean>) {
         worker.execute {
             val success = try {
-                val entry = LoginEntry(login.origin, null, login.formActionOrigin ?: "",
-                    "", "", login.password, login.username)
+                val origin = checkNotNull(LoginPrompts.httpsOrigin(login.origin))
+                check(login.httpRealm == null && login.password.isNotEmpty() &&
+                    LoginPrompts.matches(origin, login.origin, login.formActionOrigin))
+                val entry = LoginEntry(origin, null, LoginPrompts.httpsOrigin(login.formActionOrigin).orEmpty(),
+                    "", "", login.password, login.username.orEmpty())
                 loginStore().addOrUpdate(entry)
                 prefs.edit().putString("passwordsStatus", "On · Changes waiting to sync").apply()
                 true
             } catch (_: Exception) { false }
             main.post { done.accept(success) }
         }
+    }
+
+    fun libraryStatus(history: Boolean): String {
+        val name = if (history) "history" else "bookmarks"
+        if (!prefs.getBoolean(name, false)) return if (history) "Off · Share new visits" else "Off · Share bookmarks"
+        return prefs.getString(name + "Status", null) ?: "On · Waiting for first sync"
+    }
+
+    fun setLibrary(isHistory: Boolean, enabled: Boolean, done: Consumer<String?>) = run(done) {
+        check(connected)
+        val name = if (isHistory) "history" else "bookmarks"
+        if (enabled) library.open()
+        check(prefs.edit().putBoolean(name, enabled).remove(name + "Status").commit())
+        if (!enabled) {
+            if (isHistory) history = emptyList() else {
+                bookmarks = emptyList()
+                removedBookmarks = emptySet()
+            }
+        }
+    }
+
+    // Queue mutations behind any active sync instead of dropping changes while busy.
+    private fun libraryTask(isHistory: Boolean, done: Consumer<Boolean>?, task: () -> Unit) {
+        fun enabled() = if (isHistory) historyEnabled else bookmarksEnabled
+        if (!enabled()) return
+        worker.execute {
+            if (!enabled()) return@execute
+            val success = try {
+                initialize()
+                task()
+                true
+            } catch (_: Exception) {
+                val key = if (isHistory) "historyStatus" else "bookmarksStatus"
+                prefs.edit().putString(key, "On · Could not update local sync storage").apply()
+                false
+            }
+            if (done != null) main.post { done.accept(success) }
+        }
+    }
+
+    fun loadLibrary(isHistory: Boolean, done: Consumer<Boolean>) = libraryTask(isHistory, done) {
+        if (isHistory) history = library.recent() else bookmarks = library.bookmarks()
+    }
+
+    fun visited(title: String, url: String) {
+        val at = System.currentTimeMillis()
+        libraryTask(true, null) { library.visit(title, url, at) }
+    }
+
+    fun forget(url: String?, done: Consumer<Boolean>) = libraryTask(true, done) {
+        library.forget(url)
+        history = library.recent()
+    }
+
+    @JvmName("editMobile")
+    internal fun editMobile(item: WorkspaceStore.Shortcut, title: String?, first: Boolean,
+                            done: Consumer<Boolean>) = libraryTask(false, done) {
+        library.editMobile(item, title, first)
+        if (!first && title == null) bookmarks = bookmarks.filterNot { it.mobileId == item.id() }
+    }
+
+    fun editBookmark(guid: String, title: String?, done: Consumer<Boolean>) = libraryTask(false, done) {
+        library.edit(guid, title, false)
+        bookmarks = library.bookmarks()
     }
 
     private fun client(): FxaClient {
@@ -318,16 +462,20 @@ class MozillaSync private constructor(private val context: Context) {
         prefs.edit().putString("spacesStatus", desktopStatus).apply()
     }
 
-    fun sync(local: List<Page>, localRecords: String, spacesOnly: Boolean, scheduled: Boolean,
-             done: Consumer<String?>) = run(done) {
+    @JvmName("sync")
+    internal fun sync(local: List<Page>, mobile: List<WorkspaceStore.Shortcut>, localRecords: String,
+                      spacesOnly: Boolean, scheduled: Boolean, done: Consumer<String?>) = run(done) {
         desktopRecords = null
         desktopAccount = null
+        bookmarksRefreshed = false
         check(connected)
         val client = client()
         val token = client.getAccessToken(SYNC)
         val scopeKey = token.key ?: throw SyncFailure("Mozilla did not grant Sync access.")
         val auth = SyncAuthInfo(scopeKey.kid, token.token, scopeKey.k, client.getTokenServerEndpointURL())
-        if (!spacesOnly) syncEngines(client, auth, local, if (scheduled) SyncReason.SCHEDULED else SyncReason.USER)
+        removedBookmarks = emptySet()
+        val failures = if (spacesOnly) emptyList() else syncEngines(client, auth, local, mobile,
+            if (scheduled) SyncReason.SCHEDULED else SyncReason.USER)
         desktopStatus = try {
             val uid = client.getProfile().uid
             desktopAccount = uid
@@ -342,18 +490,30 @@ class MozillaSync private constructor(private val context: Context) {
         prefs.edit().putString("spacesStatus", desktopStatus).apply()
         if (!spacesOnly) refreshDevices(client)
         saveAccount(client)
+        if (failures.isNotEmpty()) throw SyncFailure("Could not sync ${failures.joinToString()}. Tap Sync now to retry.")
     }
 
-    private fun syncEngines(client: FxaClient, auth: SyncAuthInfo, local: List<Page>, reason: SyncReason) {
+    private fun syncEngines(client: FxaClient, auth: SyncAuthInfo, local: List<Page>,
+                            mobile: List<WorkspaceStore.Shortcut>, reason: SyncReason): List<String> {
         val engines = mutableListOf("tabs")
-        if (passwordsEnabled) {
+        val failures = mutableListOf<String>()
+        fun prepare(name: String, enabled: Boolean, open: () -> Unit) {
+            if (!enabled) return
             try {
-                loginStore()
-                engines.add("passwords")
+                open()
+                engines.add(name)
             } catch (_: Exception) {
-                prefs.edit().putString("passwordsStatus", "On · Could not open encrypted storage").apply()
+                failures.add(name)
+                prefs.edit().putString(name + "Status", "On · Could not prepare sync storage").apply()
             }
         }
+        prepare("passwords", passwordsEnabled) { loginStore() }
+        prepare("addresses", addressesEnabled) { addressStore() }
+        prepare("bookmarks", bookmarksEnabled) {
+            library.open()
+            library.importMobile(mobile)
+        }
+        prepare("history", historyEnabled) { library.open() }
         val device = DeviceSettings(client.getCurrentDeviceId(), deviceName, DeviceType.MOBILE, engines)
         val store = tabs ?: TabsStore(context.getDatabasePath("mozilla-tabs.db").absolutePath).also {
             it.registerWithSyncManager()
@@ -368,18 +528,39 @@ class MozillaSync private constructor(private val context: Context) {
             engine.sync(SyncParams(reason, SyncEngineSelection.Some(engines),
                 EngineChoicesModel.Device, emptyMap(), auth, prefs.getString("state", null), device))
         } catch (failure: Exception) {
-            if ("passwords" in engines) prefs.edit().putString("passwordsStatus", "On · Sync interrupted").apply()
+            for (name in engines - "tabs") prefs.edit().putString(name + "Status", "On · Sync interrupted").apply()
             throw failure
         }
         prefs.edit().putString("state", result.persistedState).apply()
         saveAccount(client)
-        if ("passwords" in engines) {
-            val status = if ("passwords" in result.successful) "On · Passwords synced"
-                else "On · Password sync failed. Tap Sync now to retry."
-            prefs.edit().putString("passwordsStatus", status).apply()
+        for (name in engines - "tabs") {
+            val status = if (name !in result.successful) {
+                failures.add(name)
+                "On · Sync failed. Tap Sync now to retry."
+            } else try {
+                when (name) {
+                    "addresses" -> "On · ${addressStore().count()} saved addresses"
+                    "passwords" -> "On · ${loginStore().count()} saved logins"
+                    "bookmarks" -> {
+                        val (tree, removed) = library.reconcile(mobile)
+                        bookmarks = tree
+                        removedBookmarks = removed
+                        bookmarksRefreshed = true
+                        "On · ${bookmarks.size} web bookmarks"
+                    }
+                    else -> {
+                        history = library.recent()
+                        "On · History synced"
+                    }
+                }
+            } catch (_: Exception) {
+                failures.add(name)
+                "On · Could not read synced data"
+            }
+            prefs.edit().putString(name + "Status", status).apply()
         }
         if (result.status != ServiceStatus.OK || !result.successful.contains("tabs")) {
-            throw SyncFailure("Tab sync did not finish. Check your connection and retry.")
+            return failures + "tabs"
         }
         val remote = store.getAll().filter { it.clientId != device.fxaDeviceId }.flatMap { source ->
             source.remoteTabs.mapNotNull { tab ->
@@ -389,6 +570,7 @@ class MozillaSync private constructor(private val context: Context) {
         pages = remote
         savePages("remote", pages)
         prefs.edit().putLong("lastSync", now).apply()
+        return failures
     }
 
     private fun refreshDevices(client: FxaClient) {
@@ -431,8 +613,12 @@ class MozillaSync private constructor(private val context: Context) {
             manager = null
             tabs?.close()
             tabs = null
+            library.disconnect()
+            history = emptyList()
+            bookmarks = emptyList()
+            removedBookmarks = emptySet()
             prefs.edit().clear().commit()
-            clearPasswords()
+            try { clearPasswords() } finally { clearAddresses() }
             context.deleteDatabase("mozilla-tabs.db")
             desktopRecords = null
             desktopAccount = null

@@ -100,7 +100,7 @@ public final class BrowserActivity extends ComponentActivity {
     private MozillaSync sync;
     private AppUpdates updates;
     private AccountLogin login;
-    private LoginPrompts passwords;
+    private LoginPrompts formPrompts;
     private Screen libraryBack;
     private ProgressBar progress;
     private boolean foreground;
@@ -119,15 +119,15 @@ public final class BrowserActivity extends ComponentActivity {
         prefs.applyRuntime(runtime);
         siteIcons = new SiteIcons(this, runtime);
         sync = MozillaSync.get(this);
-        passwords = new LoginPrompts(sync, () -> foreground && screen == Screen.PAGE && privateSpace == null
+        formPrompts = new LoginPrompts(sync, () -> foreground && screen == Screen.PAGE && privateSpace == null
                 && current() != null ? current().session : null, () -> current().url,
                 title -> newSheet(ui.icon(R.drawable.ic_lock, accent(), null, null), title, true),
-                saved -> {
+                (type, saved) -> {
                     if (isDestroyed() || isFinishing()) return;
-                    toast(saved ? "Password saved" : "Could not save password");
+                    toast(saved ? type + " saved" : "Could not save " + type.toLowerCase(Locale.ROOT));
                     if (saved) scheduleChanges();
                 });
-        configurePasswords();
+        configureAutofill();
         root = ui.column();
         root.setFocusableInTouchMode(true);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -426,7 +426,7 @@ public final class BrowserActivity extends ComponentActivity {
         SpaceTabs owner = tabsFor(space);
         GeckoSession session = new GeckoSession(new GeckoSessionSettings.Builder()
                 .usePrivateMode(space == privateSpace).contextId(containerId).build());
-        if (space != privateSpace) session.setPromptDelegate(passwords);
+        if (space != privateSpace) session.setPromptDelegate(formPrompts);
         Tab tab = new Tab(session, containerId, url);
         tab.desktop = prefs.enabled("desktop", false);
         prefs.applySession(session, tab.desktop);
@@ -487,7 +487,10 @@ public final class BrowserActivity extends ComponentActivity {
                 if (!success || !owner.tabs.contains(tab) || !isWebUrl(tab.url)) return;
                 if (session.getSettings().getUsePrivateMode()) return;
                 siteIcons.visited(tab.url);
-                if (prefs.enabled("history", true)) store.visited(new Shortcut(tabTitle(tab), tab.url, tab.containerId));
+                if (prefs.enabled("history", true)) {
+                    store.visited(new Shortcut(tabTitle(tab), tab.url, tab.containerId));
+                    sync.visited(tabTitle(tab), tab.url);
+                }
                 snapshotTabs();
                 scheduleChanges();
                 if (screen == Screen.SPACE && space == store.active && !address.hasFocus()) show(screen);
@@ -658,12 +661,12 @@ public final class BrowserActivity extends ComponentActivity {
         Space space = currentSpace();
         LinearLayout header = ui.row();
         header.setPadding(ui.dp(20), ui.dp(8), ui.dp(12), ui.dp(6));
-        ImageView wordmark = new ImageView(this);
-        wordmark.setImageResource(R.drawable.zen_wordmark);
-        if (ui.light) wordmark.setColorFilter(ui.resolve(TEXT));
-        wordmark.setScaleType(ImageView.ScaleType.FIT_START);
-        wordmark.setContentDescription("Zen Android");
-        header.addView(wordmark, new LinearLayout.LayoutParams(0, ui.dp(31), 1));
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.zen_logo);
+        if (ui.light) logo.setColorFilter(ui.resolve(TEXT));
+        logo.setScaleType(ImageView.ScaleType.FIT_START);
+        logo.setContentDescription("Zen Android");
+        header.addView(logo, new LinearLayout.LayoutParams(0, ui.dp(31), 1));
         if (privateSpace == null) {
             header.addView(ui.icon(R.drawable.ic_settings, TEXT, "Settings", this::openSettings), square(48));
         }
@@ -811,14 +814,18 @@ public final class BrowserActivity extends ComponentActivity {
                 .icons(R.drawable.ic_type, R.drawable.ic_pin, R.drawable.ic_trash)
                 .setItems(new String[]{"Rename", "Move to front", "Remove"}, (dialog, index) -> {
                     if (index == 0) askName("Rename", item.title(), name -> {
+                        if (!list.contains(item)) return;
                         list.set(list.indexOf(item), new Shortcut(item.id(), name, item.url(), item.containerId()));
+                        if (list == store.bookmarks) sync.editMobile(item, name, false, this::libraryChanged);
                         saveAndRefresh();
                     });
                     else if (index == 1) {
-                        list.remove(item);
+                        if (!list.remove(item)) return;
                         list.add(0, item);
+                        if (list == store.bookmarks) sync.editMobile(item, null, true, this::libraryChanged);
                         saveAndRefresh();
-                    } else removeShortcut(list, item, "Remove shortcut");
+                    } else removeShortcut(list, item, list == store.bookmarks && sync.getBookmarksEnabled()
+                            ? "Remove bookmark from synced devices?" : "Remove shortcut");
                 }).show();
     }
 
@@ -1142,14 +1149,15 @@ public final class BrowserActivity extends ComponentActivity {
         toggle(body, R.drawable.ic_lock, "HTTPS-Only Mode", "Require encrypted connections for websites", "https", false);
         toggle(body, R.drawable.ic_eye, "Global Privacy Control", "Ask sites not to sell or share your data", "gpc", false);
         body.addView(section("On this device"));
-        toggle(body, R.drawable.ic_history, "Remember history", "Save visited pages in the local library", "history", true);
+        toggle(body, R.drawable.ic_history, "Remember history", sync.getHistoryEnabled()
+                ? "Save visited pages here and in Mozilla Sync" : "Save visited pages in the local library", "history", true);
         body.addView(settingRow(R.drawable.ic_trash, "Delete browsing data", "Choose history, cache or site data", this::clearData));
     }
 
     private void clearData() {
         boolean[] selected = new boolean[3];
         popup(R.drawable.ic_trash, "Delete browsing data?")
-                .setMultiChoiceItems(new String[]{"Local browsing history", "Cached web content",
+                .setMultiChoiceItems(new String[]{"Local browsing history (keeps synced copies)", "Cached web content",
                         "Cookies and site data in all Containers (signs you out of sites)"}, selected)
                 .cancelButton("Cancel").confirm("Delete", true, () -> {
                     if (selected[0]) {
@@ -1189,27 +1197,50 @@ public final class BrowserActivity extends ComponentActivity {
     private void openLibrary(Screen destination) {
         libraryBack = screen;
         show(destination);
+        sync.loadLibrary(destination == Screen.HISTORY, success -> {
+            if (isDestroyed() || isFinishing() || screen != destination) return;
+            if (success) show(destination);
+            else toast("Could not load synced items");
+        });
     }
 
     private void renderLibrary(boolean history) {
         LinearLayout body = settingsPage(history ? "History" : "Bookmarks", libraryBack);
         ArrayList<Shortcut> items = history ? store.history : store.bookmarks;
-        if (items.isEmpty()) {
-            body.addView(section(history ? "No recent pages" : "No saved bookmarks"));
-            return;
+        var remote = history ? sync.getHistory() : sync.getBookmarks();
+        if (history && (!items.isEmpty() || !remote.isEmpty())) {
+            body.addView(settingRow(R.drawable.ic_close, "Clear history", null, () ->
+                    popup(R.drawable.ic_history, "Clear browsing history?")
+                            .setMessage(sync.getHistoryEnabled() ? "Also clear synced history. This may remove visits on other devices." : "Clear local history on this phone.")
+                            .cancelButton("Cancel").confirm("Clear", true, () -> {
+                                items.clear();
+                                sync.forget(null, this::libraryChanged);
+                                saveAndRefresh();
+                            }).show()));
         }
-        if (history) body.addView(settingRow(R.drawable.ic_close, "Clear history", null, () ->
-                popup(R.drawable.ic_history, "Clear browsing history?")
-                        .cancelButton("Cancel").confirm("Clear", true, () -> {
-                            items.clear();
-                            saveAndRefresh();
-                        }).show()));
+        if (items.isEmpty() && remote.isEmpty()) body.addView(section(history ? "No recent pages" : "No saved bookmarks"));
+        if (!remote.isEmpty()) {
+            var localIds = new java.util.HashSet<String>();
+            for (Shortcut item : items) localIds.add(history ? item.url() : item.id());
+            var entries = new ArrayList<MozillaSync.LibraryItem>();
+            for (var item : remote) {
+                if (!localIds.contains(history ? item.getUrl() : item.getMobileId())) entries.add(item);
+            }
+            if (!entries.isEmpty()) {
+                body.addView(section(history ? "Other devices" : "Synced bookmarks"));
+                LinearLayout results = ui.column();
+                body.addView(results);
+                appendSyncedItems(results, history, entries, 0);
+                if (!items.isEmpty()) body.addView(section("On this phone"));
+            }
+        }
         for (Shortcut item : items) {
             LinearLayout row = settingRow(history ? R.drawable.ic_history : R.drawable.ic_bookmark,
                     item.title(), Uri.parse(item.url()).getHost() + "  ·  " + store.containerName(item.containerId()),
                     () -> openShortcut(item));
             row.setOnLongClickListener(view -> {
-                if (history) removeShortcut(items, item, "Remove from history");
+                if (history) removeShortcut(items, item, sync.getHistoryEnabled()
+                        ? "Remove this URL from synced history?" : "Remove from history");
                 else editShortcut(items, item);
                 return true;
             });
@@ -1217,9 +1248,84 @@ public final class BrowserActivity extends ComponentActivity {
         }
     }
 
-    private void configurePasswords() {
+    private void appendSyncedItems(LinearLayout body, boolean history,
+                                   java.util.List<MozillaSync.LibraryItem> entries, int offset) {
+        int end = Math.min(offset + 40, entries.size());
+        for (var item : entries.subList(offset, end)) {
+            String host = Uri.parse(item.getUrl()).getHost();
+            LinearLayout row = settingRow(history ? R.drawable.ic_history : R.drawable.ic_bookmark,
+                    item.getTitle(), history ? host : host + "  ·  " + item.getFolder(),
+                    () -> openShortcut(new Shortcut(item.getTitle(), item.getUrl(), store.active.containerId)));
+            row.setOnLongClickListener(view -> {
+                var dialog = popup(history ? R.drawable.ic_history : R.drawable.ic_bookmark, item.getTitle()).cancelButton("Cancel");
+                if (history) dialog.setMessage("Remove this URL from synced history?")
+                        .confirm("Remove", true, () -> sync.forget(item.getUrl(), this::libraryChanged));
+                else dialog.setItems(new String[]{"Rename", "Remove from synced devices"}, (d, which) -> {
+                    if (which == 0) askName("Rename bookmark", item.getTitle(),
+                            name -> sync.editBookmark(item.getGuid(), name, this::libraryChanged));
+                    else popup(R.drawable.ic_trash, "Remove bookmark from synced devices?")
+                            .setMessage(item.getUrl()).cancelButton("Cancel")
+                            .confirm("Remove", true, () ->
+                                    sync.editBookmark(item.getGuid(), null, this::libraryChanged)).show();
+                });
+                dialog.show();
+                return true;
+            });
+            body.addView(row);
+        }
+        if (end < entries.size()) body.addView(settingRow(R.drawable.ic_next, "Show more", null, () -> {
+            body.removeViewAt(body.getChildCount() - 1);
+            appendSyncedItems(body, history, entries, end);
+        }));
+    }
+
+    private void libraryChanged(boolean success) {
+        if (isDestroyed() || isFinishing()) return;
+        if (success) scheduleChanges();
+        else toast("Could not update synced library");
+        if (screen == Screen.HISTORY || screen == Screen.BOOKMARKS) show(screen);
+    }
+
+    private void toggleLibrary(boolean history) {
+        if (sync.getBusy()) { toast("Wait for sync to finish"); return; }
+        boolean enable = !(history ? sync.getHistoryEnabled() : sync.getBookmarksEnabled());
+        String type = history ? "history" : "bookmarks";
+        String message = history
+                ? "Share new visits from regular Spaces while Remember history is on. Show recent visits from other devices. Earlier local history stays on this phone."
+                : "Copy this phone’s bookmarks to Mobile Bookmarks and show bookmarks from other devices. Renames and removals sync across devices.";
+        popup(R.drawable.ic_sync, enable ? "Sync " + type + " with Mozilla?" : "Pause " + type + " sync?")
+                .setMessage(enable ? message : "Hide synced items and stop sharing changes. Synced data stays on this phone until sign-out.")
+                .cancelButton("Cancel")
+                .confirm(enable ? "Enable and sync" : "Pause", false, () ->
+                        sync.setLibrary(history, enable, error -> {
+                            if (isDestroyed() || isFinishing()) return;
+                            if (error == null && enable) syncNow();
+                            else syncFinished(error);
+                        })).show();
+    }
+
+    private void configureAutofill() {
         runtime.getSettings().setLoginAutofillEnabled(false);
-        runtime.setAutocompleteStorageDelegate(sync.getPasswordsEnabled() ? passwords : null);
+        runtime.setAutocompleteStorageDelegate(sync.getPasswordsEnabled() || sync.getAddressesEnabled() ? formPrompts : null);
+    }
+
+    private void toggleAddresses() {
+        if (sync.getBusy()) { toast("Wait for sync to finish"); return; }
+        boolean enable = !sync.getAddressesEnabled();
+        popup(R.drawable.ic_home, enable ? "Sync addresses with Mozilla?" : "Turn off address sync?")
+                .setMessage(enable
+                        ? "Store contact and shipping details on this phone. Choose an address to fill on supported HTTPS forms or confirm saving one to Mozilla Sync."
+                        : "Remove saved addresses from this phone, including unsynced changes. Other devices keep their addresses.")
+                .cancelButton("Cancel")
+                .confirm(enable ? "Enable and sync" : "Turn off", !enable, () ->
+                        sync.setAddresses(enable, error -> autofillChanged(enable, error))).show();
+    }
+
+    private void autofillChanged(boolean enable, String error) {
+        if (isDestroyed() || isFinishing()) return;
+        configureAutofill();
+        if (error == null && enable) syncNow();
+        else syncFinished(error);
     }
 
     private void togglePasswords() {
@@ -1231,12 +1337,7 @@ public final class BrowserActivity extends ComponentActivity {
                         : "Remove saved passwords from this phone, including any unsynced changes. Passwords on other devices stay intact.")
                 .cancelButton("Cancel")
                 .confirm(enable ? "Enable and sync" : "Turn off", !enable, () ->
-                        sync.setPasswords(enable, error -> {
-                            if (isDestroyed() || isFinishing()) return;
-                            configurePasswords();
-                            if (error == null && enable) syncNow();
-                            else syncFinished(error);
-                        })).show();
+                        sync.setPasswords(enable, error -> autofillChanged(enable, error))).show();
     }
 
     private void renderSync() {
@@ -1275,9 +1376,10 @@ public final class BrowserActivity extends ComponentActivity {
             body.addView(auto, new LinearLayout.LayoutParams(-1, ui.dp(50)));
             body.addView(settingRow(R.drawable.ic_close, "Sign out", null, () ->
                     popup(R.drawable.ic_sync, "Disconnect this device?")
+                            .setMessage("Remove synced data and encrypted passwords from this phone, including unsynced changes. Local bookmarks, history and Spaces stay here.")
                             .cancelButton("Cancel").confirm("Sign out", true, () ->
                                     sync.disconnect(error -> {
-                                        if (!isDestroyed()) configurePasswords();
+                                        if (!isDestroyed()) configureAutofill();
                                         syncFinished(error);
                                     })).show()));
         }
@@ -1289,6 +1391,12 @@ public final class BrowserActivity extends ComponentActivity {
         if (connected) {
             body.addView(settingRow(R.drawable.ic_lock, "Passwords", sync.getPasswordsStatus(),
                     this::togglePasswords, switchIndicator(sync.getPasswordsEnabled())));
+            body.addView(settingRow(R.drawable.ic_home, "Addresses", sync.getAddressesStatus(),
+                    this::toggleAddresses, switchIndicator(sync.getAddressesEnabled())));
+            body.addView(settingRow(R.drawable.ic_bookmark, "Bookmarks", sync.libraryStatus(false),
+                    () -> toggleLibrary(false), switchIndicator(sync.getBookmarksEnabled())));
+            body.addView(settingRow(R.drawable.ic_history, "History", sync.libraryStatus(true),
+                    () -> toggleLibrary(true), switchIndicator(sync.getHistoryEnabled())));
         }
         body.addView(settingRow(R.drawable.ic_space, "Zen Spaces",
                 connected ? sync.getDesktopStatus() : "Use the same Mozilla account on both devices", () -> {
@@ -1305,7 +1413,7 @@ public final class BrowserActivity extends ComponentActivity {
         }
         TextView scope = ui.text("Sync now shares open tabs and downloads desktop Spaces and Containers. "
                 + "New pins and Essentials in linked Spaces sync to desktop. Automatic sync starts after "
-                + "your first Sync now. Bookmarks and history stay local.", 14, MUTED);
+                + "your first Sync now. Cookies and active sign-ins stay on this device.", 14, MUTED);
         scope.setPadding(ui.dp(6), ui.dp(8), ui.dp(6), ui.dp(12));
         scope.setLineSpacing(ui.dp(3), 1f);
         body.addView(scope);
@@ -1377,14 +1485,20 @@ public final class BrowserActivity extends ComponentActivity {
         ArrayList<MozillaSync.Page> pages = new ArrayList<>();
         for (Space space : store.spaces) {
             for (Shortcut page : space.pages) {
-                if (isWebUrl(page.url())) pages.add(new MozillaSync.Page(page.title(), page.url(), ""));
+                if (SyncLibrary.Companion.webUrl(page.url())) pages.add(new MozillaSync.Page(page.title(), page.url(), ""));
             }
         }
         try {
             String records = ZenRecords.write(store).toString();
-            sync.sync(pages, records, spacesOnly, automatic, error -> {
+            var mobile = new ArrayList<>(store.bookmarks);
+            sync.sync(pages, mobile, records, spacesOnly, automatic, error -> {
                 if (isDestroyed() || isFinishing()) return;
-                if (error == null && sync.getDesktopRecords() != null && sync.getDesktopAccount() != null) {
+                if (!spacesOnly && sync.getBookmarksEnabled() && sync.getBookmarksRefreshed()) {
+                    if (SyncedBookmarks.merge(store.bookmarks, mobile, sync.getBookmarks(), sync.getRemovedBookmarks()))
+                        store.save();
+                }
+                if (screen == Screen.HISTORY || screen == Screen.BOOKMARKS) show(screen);
+                if (sync.getDesktopRecords() != null && sync.getDesktopAccount() != null) {
                     try {
                         snapshotTabs();
                         Space previous = store.active;
@@ -1402,7 +1516,7 @@ public final class BrowserActivity extends ComponentActivity {
                             addressIcon.setColorFilter(accent());
                             root.setBackground(backdrop(false));
                         }
-                        if (!automatic) toast("Synced " + count + (count == 1 ? " Space" : " Spaces"));
+                        if (!automatic && error == null) toast("Synced " + count + (count == 1 ? " Space" : " Spaces"));
                     } catch (org.json.JSONException invalid) {
                         sync.merged(0);
                         if (!automatic) toast("Could not read desktop Spaces");
@@ -1639,8 +1753,16 @@ public final class BrowserActivity extends ComponentActivity {
             boolean saved = store.bookmarks.stream().anyMatch(item -> item.matches(tab.url, tab.containerId));
             menu.tile(saved ? R.drawable.ic_saved : R.drawable.ic_bookmark, saved ? "Saved" : "Bookmark",
                     saved ? "Remove bookmark" : "Bookmark page", web, () -> {
-                if (saved) store.bookmarks.removeIf(item -> item.matches(tab.url, tab.containerId));
-                else store.bookmarks.add(0, new Shortcut(tabTitle(tab), tab.url, tab.containerId));
+                if (saved) {
+                    var item = store.bookmarks.stream().filter(b -> b.matches(tab.url, tab.containerId)).findFirst();
+                    if (!item.isPresent()) return;
+                    if (sync.getBookmarksEnabled()) {
+                        removeShortcut(store.bookmarks, item.get(), "Remove bookmark from synced devices?");
+                        return;
+                    }
+                    store.bookmarks.remove(item.get());
+                } else store.bookmarks.add(0, new Shortcut(tabTitle(tab), tab.url, tab.containerId));
+                scheduleChanges();
                 store.save();
                 toast(saved ? "Bookmark removed" : "Bookmark saved");
             });
@@ -1699,7 +1821,9 @@ public final class BrowserActivity extends ComponentActivity {
         popup(R.drawable.ic_trash, title).setMessage(item.title())
                 .cancelButton("Cancel")
                 .confirm("Remove", true, () -> {
-                    list.remove(item);
+                    if (!list.remove(item)) return;
+                    if (list == store.bookmarks) sync.editMobile(item, null, false, this::libraryChanged);
+                    if (list == store.history) sync.forget(item.url(), this::libraryChanged);
                     saveAndRefresh();
                 }).show();
     }
@@ -1840,7 +1964,7 @@ public final class BrowserActivity extends ComponentActivity {
     @Override protected void onDestroy() {
         updates.close();
         dismissSheet();
-        if (runtime.getAutocompleteStorageDelegate() == passwords) runtime.setAutocompleteStorageDelegate(null);
+        if (runtime.getAutocompleteStorageDelegate() == formPrompts) runtime.setAutocompleteStorageDelegate(null);
         discardPrivate();
         if (login != null) login.close();
         siteIcons.close();

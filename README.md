@@ -32,9 +32,17 @@ This preview uses the [public Firefox for Android OAuth client](https://github.c
 
 **Settings → Mozilla Sync → Passwords** is opt-in. Enable password sync on desktop Zen as well. Choose a saved login on a matching HTTPS site or confirm saving a password to sync it with your other devices. Saved logins are shared across regular Spaces, while cookies stay in their Containers. Private pages do not offer or save Mozilla logins. Mozilla’s native password store protects login fields with a key wrapped by Android Keystore. Turning password sync off or signing out removes the local password store, including unsynced changes.
 
+**Addresses**, **Bookmarks** and **History** each have their own switch under **Settings → Mozilla Sync**. Enable matching data types on desktop Zen.
+
+- **Addresses** offers contact and shipping details on supported HTTPS forms in regular Spaces. Choose an entry to fill or confirm a save. Turning this off removes the phone’s address store, including unsynced changes. Payment cards are excluded.
+- **Bookmarks** copies phone bookmarks to Mobile Bookmarks. The library shows synced web bookmarks with their folder paths. Long-press to rename or remove across devices. Phone bookmarks retain their Containers. Desktop bookmarks open in the current Space’s Container.
+- **History** shares new regular visits while **Remember history** is on. Earlier local visits stay on this phone. History shows recent visits from other devices. Clearing history in the library also clears the sync store when enabled. **Privacy and security → Delete browsing data** clears only the local list and keeps synced copies.
+
+Pausing bookmark or history sync hides synced entries and retains the sync database until sign-out. Signing out clears that database, including pending changes.
+
 After the first successful **Sync now**, automatic sync runs on launch, when returning after five minutes, and after browsing changes while the app stays open. Turn it off in Mozilla Sync to use only manual refresh. Tap Zen Spaces there to refresh only the desktop layout.
 
-**Sync now** shares open web tabs across Spaces and fetches other devices’ tabs. Send to device appears in the page menu. Enable Spaces sync on desktop Zen first. The app reads [Zen’s Spaces v3 collection](https://github.com/zen-browser/desktop/tree/dev/src/zen/sync) for Spaces, Containers, pins and Essentials and can add new pins and Essentials to existing desktop-linked Spaces. Local Space creation, renames, removals, ordering, folder structure, split views, bookmarks and history do not propagate to desktop. Container cookies stay on device. Signing out leaves local browsing data and imported Spaces on the phone.
+**Sync now** shares open web tabs across Spaces and fetches other devices’ tabs. Send to device appears in the page menu. Enable Spaces sync on desktop Zen first. The app reads [Zen’s Spaces v3 collection](https://github.com/zen-browser/desktop/tree/dev/src/zen/sync) for Spaces, Containers, pins and Essentials and can add new pins and Essentials to existing desktop-linked Spaces. Local Space creation, renames, removals, ordering, folder structure and split views do not propagate to desktop. Container cookies stay on device. Signing out leaves local browsing data and imported Spaces on the phone.
 
 Synced icons are read from embedded image data. If a web Essential has no icon, the app may request its HTTPS favicon and homepage to discover a same-origin icon, without cookies or redirects.
 
