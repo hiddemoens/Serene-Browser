@@ -62,9 +62,9 @@ final class DesktopSpaces {
                     localId(localIds, prefix, context),
                     incoming.size() % ZenChrome.COLORS.length);
             space.icon = data.isNull("icon") ? "" : data.optString("icon");
-            JSONObject theme = data.optJSONObject("theme");
-            space.gradient = gradient(theme);
-            space.texture = SpaceTexture.read(theme);
+            space.theme = data.optJSONObject("theme");
+            space.gradient = gradient(space.theme);
+            space.texture = SpaceTexture.read(space.theme);
             incoming.put(id, space);
             for (String tabId : ordered(data.optJSONArray("children"), tabs.keySet())) {
                 JSONObject tab = tabs.get(tabId);
@@ -111,6 +111,7 @@ final class DesktopSpaces {
                 existing.name = space.name;
                 existing.containerId = space.containerId;
                 existing.icon = space.icon;
+                existing.theme = space.theme;
                 existing.gradient = space.gradient;
                 existing.texture = space.texture;
                 mergeShortcuts(store, existing.pins, space.pins, uid);
@@ -154,7 +155,17 @@ final class DesktopSpaces {
         int valid = 0;
         for (int i = 0; i < colors.length; i++) {
             JSONObject stop = stops.optJSONObject(i);
-            JSONArray c = stop == null ? null : stop.optJSONArray("c");
+            if (stop == null) continue;
+            JSONArray c = stop.optJSONArray("c");
+            String hex = stop.optString("c", "");
+            if (c == null && hex.matches("#[0-9a-fA-F]{3}([0-9a-fA-F])?|#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?")) {
+                if (hex.length() <= 5) {
+                    char r = hex.charAt(1), g = hex.charAt(2), b = hex.charAt(3);
+                    hex = new String(new char[]{'#', r, r, g, g, b, b});
+                }
+                colors[valid++] = android.graphics.Color.parseColor(hex.substring(0, 7));
+                continue;
+            }
             if (c == null || c.length() < 3) continue;
             int r = c.optInt(0, -1), g = c.optInt(1, -1), b = c.optInt(2, -1);
             if ((r | g | b) >>> 8 == 0) colors[valid++] = android.graphics.Color.rgb(r, g, b);

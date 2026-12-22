@@ -24,7 +24,6 @@ final class ZenChrome {
     static final int TILE = 0x17ffffff;
     static final int SELECTED = 0x25ffffff;
     static final int[] COLORS = {0xffffc5ab, 0xff9de4d1, 0xffd0baff, 0xffefcf85, 0xffb2d8ff};
-    static final String[] COLOR_NAMES = {"Clay", "Sage", "Iris", "Ochre", "Slate"};
 
     private final Context context;
     boolean light;

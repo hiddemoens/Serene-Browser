@@ -204,6 +204,69 @@ public class DesktopSpacesTest {
         assertTrue(applied.get("w").getJSONObject("data").has("theme"));
     }
 
+    @Test public void phoneThemeEditsPreserveConcurrentDesktopSettings() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("spaceThemeSync", Context.MODE_PRIVATE);
+        WorkspaceStore store = new WorkspaceStore(prefs);
+        DesktopSpaces.merge(store, DESKTOP, "one");
+        var captured = DesktopLayoutSync.capture(store, "one");
+        var baseline = DesktopLayoutSync.baseline(captured, DESKTOP);
+        var server = index(DESKTOP);
+        var remoteTheme = server.get("p").getJSONObject("data").getJSONObject("theme");
+        remoteTheme.put("opacity", .8).put("desktopOnly", true);
+        remoteTheme.put("gradientColors", new JSONArray().put(new JSONObject().put("c", "#24C78980")));
+
+        SpaceTheme.apply(store.active, null, new SpaceTexture("denim", .625f));
+        store.save();
+        store = new WorkspaceStore(prefs);
+        assertEquals(new SpaceTexture("denim", .625f), store.active.texture);
+        var edited = DesktopLayoutSync.capture(store, "one");
+        assertFalse(captured.matches(edited));
+        var plan = DesktopLayoutSync.plan(edited, baseline, server);
+        var echoed = apply(server, plan);
+        var uploaded = index(echoed).get("p").getJSONObject("data").getJSONObject("theme");
+        assertEquals(remoteTheme.getJSONArray("gradientColors").toString(), uploaded.getJSONArray("gradientColors").toString());
+        assertEquals(.8, uploaded.getDouble("opacity"), 0);
+        assertTrue(uploaded.getBoolean("desktopOnly"));
+        assertEquals("denim", uploaded.getString("textureType"));
+        assertEquals(.625, uploaded.getDouble("texture"), 0);
+        DesktopSpaces.merge(store, echoed, "one");
+        assertArrayEquals(new int[]{0xff24c789}, store.active.gradient);
+        assertEquals(new SpaceTexture("denim", .625f), store.active.texture);
+
+        baseline = DesktopLayoutSync.baseline(DesktopLayoutSync.capture(store, "one"), echoed);
+        server = index(echoed);
+        server.get("p").getJSONObject("data").getJSONObject("theme").put("textureType", "sand");
+        int[] colors = {0xff31aa68, 0xffccb164, 0xff756ac1};
+        SpaceTheme.apply(store.active, colors, null);
+        plan = DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, server);
+        echoed = apply(server, plan);
+        uploaded = index(echoed).get("p").getJSONObject("data").getJSONObject("theme");
+        assertEquals("sand", uploaded.getString("textureType"));
+        assertEquals("explicit-lightness", uploaded.getJSONArray("gradientColors").getJSONObject(0).getString("type"));
+        DesktopSpaces.merge(store, echoed, "one");
+        assertArrayEquals(colors, store.active.gradient);
+        assertEquals(new SpaceTexture("sand", .625f), store.active.texture);
+        edited = DesktopLayoutSync.capture(store, "one");
+        baseline = DesktopLayoutSync.baseline(edited, echoed);
+        assertTrue(DesktopLayoutSync.plan(edited, baseline, index(echoed)).writes().isEmpty());
+    }
+
+    @Test public void textureEditWithLegacyBaselineKeepsDesktopColors() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("legacyStyleSync", Context.MODE_PRIVATE);
+        WorkspaceStore store = new WorkspaceStore(prefs);
+        DesktopSpaces.merge(store, DESKTOP, "one");
+        var space = store.active;
+        space.theme = null; // Earlier versions stored only the local rendering fields.
+        var baseline = DesktopLayoutSync.baseline(DesktopLayoutSync.capture(store, "one"), DESKTOP);
+        SpaceTheme.apply(space, null, new SpaceTexture("sand", .5f));
+        var server = index(DESKTOP);
+        var plan = DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, server);
+        assertEquals(1, plan.writes().size());
+        var theme = plan.writes().get(0).getJSONObject("data").getJSONObject("theme");
+        assertArrayEquals(space.gradient, DesktopSpaces.gradient(theme));
+        assertEquals("sand", theme.getString("textureType"));
+    }
+
     @Test public void concurrentDesktopMoveKeepsThePinInItsNewSpace() throws Exception {
         var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("concurrentMove", Context.MODE_PRIVATE);
         WorkspaceStore store = new WorkspaceStore(prefs);

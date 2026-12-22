@@ -5,10 +5,8 @@ import android.content.SharedPreferences;
 import android.net.Uri;
 import android.provider.Settings;
 import android.text.format.Formatter;
-import android.view.Gravity;
 import android.view.View;
-import android.widget.LinearLayout;
-import android.widget.TextView;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
@@ -22,14 +20,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
-/** Browser-owned update bar. Web content never selects the URL or starts an install. */
+/** Browser-owned update checks, downloads and installation. */
 final class AppUpdates {
     private final BrowserActivity activity;
-    private final ZenChrome ui;
     private final SharedPreferences prefs;
-    private final LinearLayout bar;
-    private final TextView label;
-    private final TextView button;
+    private final UpdateBubble bubble;
     private final File apk;
     private final ActivityResultLauncher<Intent> permission;
     // Serialize cache access even when Android recreates the activity during a download.
@@ -40,40 +35,28 @@ final class AppUpdates {
     private boolean restored;
     private String verifiedVersion;
 
-    AppUpdates(BrowserActivity activity, ZenChrome ui, LinearLayout root) {
+    AppUpdates(BrowserActivity activity, ZenChrome ui, FrameLayout host) {
         this.activity = activity;
-        this.ui = ui;
         prefs = activity.getSharedPreferences("updates", 0);
         apk = new File(activity.getCacheDir(), "updates/Zen-Android.apk");
         permission = activity.registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
             if (!activity.getPackageManager().canRequestPackageInstalls()) toast("Install permission was not granted");
             else if (verifiedVersion != null) install();
         });
-        bar = ui.row();
-        bar.setPadding(ui.dp(16), ui.dp(4), ui.dp(4), ui.dp(4));
-        label = ui.text("", 14, ZenChrome.TEXT);
-        bar.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
-        button = ui.title("", 14);
-        button.setGravity(Gravity.CENTER);
-        button.setPadding(ui.dp(12), 0, ui.dp(12), 0);
-        bar.addView(button, new LinearLayout.LayoutParams(-2, ui.dp(48)));
-        bar.addView(ui.icon(R.drawable.ic_close, ZenChrome.MUTED, "Dismiss or cancel update", this::dismiss),
-                new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
-        bar.setVisibility(View.GONE);
-        root.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        bubble = new UpdateBubble(host, ui, this::dismiss);
     }
 
-    private void show(String text, String action, Runnable click) {
-        bar.setBackgroundColor(ui.resolve(ZenChrome.PANEL));
-        label.setTextColor(ui.resolve(ZenChrome.TEXT));
-        label.setText(text);
-        button.setVisibility(click == null ? View.GONE : View.VISIBLE);
-        if (click != null) {
-            button.setText(action);
-            button.setTextColor(ui.resolve(ZenChrome.TEXT));
-            ui.action(button, ZenChrome.SELECTED, 14, click);
-        }
-        bar.setVisibility(View.VISIBLE);
+    void theme(int accent, SpaceBackdrop background) {
+        bubble.theme(accent, background);
+    }
+
+    private void showChecking() {
+        bubble.show("Checking for updates…", null, null, null);
+        bubble.setProgress(-1);
+    }
+
+    private String versionLabel(String version) {
+        return activity.getString(R.string.app_name) + " " + version;
     }
 
     private void toast(String text) {
@@ -84,7 +67,7 @@ final class AppUpdates {
         generation++;
         if (task != null) task.cancel(true);
         task = null;
-        bar.setVisibility(View.GONE);
+        bubble.hide();
     }
 
     void close() { dismiss(); }
@@ -103,7 +86,7 @@ final class AppUpdates {
     }
 
     void start(boolean automatic) {
-        if (BuildConfig.DEBUG || task != null || bar.getVisibility() == View.VISIBLE) return;
+        if (BuildConfig.DEBUG || task != null || bubble.getVisibility() == View.VISIBLE) return;
         if (!restored) {
             restored = true;
             int id = ++generation;
@@ -130,9 +113,9 @@ final class AppUpdates {
 
     void check() {
         if (task != null) {
-            if (bar.getVisibility() == View.GONE) {
+            if (bubble.getVisibility() == View.GONE) {
                 manual = true;
-                show("Checking for updates…", null, null);
+                showChecking();
             }
             return;
         }
@@ -142,31 +125,32 @@ final class AppUpdates {
     private void check(boolean requested) {
         manual = requested;
         prefs.edit().putLong("checked", System.currentTimeMillis()).apply();
-        if (manual) show("Checking for updates…", null, null);
+        if (manual) showChecking();
         int id = ++generation;
         task = worker.submit(() -> {
             try {
                 ZenRelease release = ZenRelease.latest();
                 finish(id, () -> {
                     if (release == null) {
-                        dismiss();
-                        if (manual) toast(activity.getString(R.string.app_name) + " is up to date");
+                        if (manual) bubble.showBriefly("You’re up to date",
+                                versionLabel(BuildConfig.VERSION_NAME));
                     } else if (BuildConfig.DEBUG) {
-                        dismiss();
-                        toast(activity.getString(R.string.app_name) + " " + release.version() + " is available. Debug builds can’t install release updates.");
+                        bubble.showBriefly(versionLabel(release.version()) + " is available",
+                                "Debug builds can’t install release updates.");
                     } else if (apk.isFile() && release.version().equals(verifiedVersion)) {
                         ready(release.version());
                     } else {
                         String size = Formatter.formatShortFileSize(activity, release.size());
-                        show(activity.getString(R.string.app_name) + " " + release.version() + " · " + size,
+                        bubble.show("Update available", versionLabel(release.version()) + " · " + size,
                                 "Download", () -> download(release));
                     }
                 });
             } catch (Exception error) {
                 finish(id, () -> {
-                    dismiss();
-                    if (manual) toast(error instanceof FileNotFoundException
-                            ? "No published release yet" : "Could not check GitHub for updates");
+                    if (!manual) return;
+                    String message = error instanceof FileNotFoundException
+                            ? "No published release yet" : "Couldn’t check GitHub for updates";
+                    bubble.showBriefly(message, null);
                 });
             }
         });
@@ -177,7 +161,8 @@ final class AppUpdates {
     }
 
     private void download(ZenRelease release) {
-        show("Downloading " + activity.getString(R.string.app_name) + "…", null, null);
+        bubble.show("Downloading update…", "0%", null, null);
+        bubble.setProgress(0);
         verifiedVersion = null;
         int id = ++generation;
         task = worker.submit(() -> {
@@ -187,28 +172,38 @@ final class AppUpdates {
                 if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("Cache unavailable");
                 apk.delete();
                 if (folder.getUsableSpace() < release.size()) {
-                    finish(id, () -> show("Not enough storage for update", "Retry", () -> download(release)));
+                    finish(id, () -> downloadFailed(release, "Not enough storage for update"));
                     return;
                 }
                 release.download(partial, percent -> activity.runOnUiThread(() -> {
-                    if (id == generation) label.setText(percent == 100
-                            ? "Verifying update…" : "Downloading update · " + percent + "%");
+                    if (id != generation) return;
+                    if (percent == 100) {
+                        bubble.show("Verifying update…", versionLabel(release.version()), null, null);
+                        bubble.setProgress(-1);
+                    } else {
+                        bubble.setDetail(percent + "%");
+                        bubble.setProgress(percent);
+                    }
                 }));
                 if (!release.version().equals(ZenRelease.verify(activity, partial))) throw new SecurityException();
                 if (Thread.currentThread().isInterrupted()) return;
                 if (!partial.renameTo(apk)) throw new IOException("Could not save update");
                 finish(id, () -> ready(release.version()));
             } catch (Exception error) {
-                finish(id, () -> show("Could not download or verify update", "Retry", () -> download(release)));
+                finish(id, () -> downloadFailed(release, "Couldn’t download or verify update"));
             } finally {
                 partial.delete();
             }
         });
     }
 
+    private void downloadFailed(ZenRelease release, String text) {
+        bubble.show(text, null, "Retry", () -> download(release));
+    }
+
     private void ready(String version) {
         verifiedVersion = version;
-        show(activity.getString(R.string.app_name) + " " + version + " ready", "Install", this::install);
+        bubble.show("Ready to install", versionLabel(version), "Install", this::install);
     }
 
     private void install() {

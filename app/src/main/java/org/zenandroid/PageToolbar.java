@@ -7,15 +7,15 @@ import android.view.ViewConfiguration;
 import android.widget.LinearLayout;
 
 final class PageToolbar extends LinearLayout {
-    private final DownwardSwipe swipe;
+    private final VerticalSwipe swipe;
     private final Runnable dismiss;
     private boolean swipeEnabled;
     private boolean dismissed;
 
-    PageToolbar(Context context, Runnable dismiss) {
+    PageToolbar(Context context, boolean atTop, Runnable dismiss) {
         super(context);
         setGravity(Gravity.CENTER_VERTICAL);
-        swipe = new DownwardSwipe(context);
+        swipe = new VerticalSwipe(context, atTop);
         this.dismiss = dismiss;
     }
 
@@ -38,15 +38,17 @@ final class PageToolbar extends LinearLayout {
         return true;
     }
 
-    static final class DownwardSwipe {
+    static final class VerticalSwipe {
         private final int slop;
         private final float distance;
+        private final int direction;
         private float startX, startY;
         private boolean tracking;
 
-        DownwardSwipe(Context context) {
+        VerticalSwipe(Context context, boolean upward) {
             slop = ViewConfiguration.get(context).getScaledTouchSlop();
             distance = Math.max(2 * slop, 24 * context.getResources().getDisplayMetrics().density);
+            direction = upward ? -1 : 1;
         }
 
         boolean onTouch(MotionEvent event) {
@@ -59,7 +61,7 @@ final class PageToolbar extends LinearLayout {
                 case MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
                     if (!tracking) return false;
                     float dx = Math.abs(event.getRawX() - startX);
-                    float dy = event.getRawY() - startY;
+                    float dy = (event.getRawY() - startY) * direction;
                     if (dy >= distance && dy > 1.5f * dx) {
                         tracking = false;
                         return true;

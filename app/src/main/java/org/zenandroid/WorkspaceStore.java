@@ -87,6 +87,7 @@ final class WorkspaceStore {
         int selected;
         boolean starter;
         String icon = "";
+        JSONObject theme;
         int[] gradient = new int[0];
         SpaceTexture texture = SpaceTexture.NONE;
 

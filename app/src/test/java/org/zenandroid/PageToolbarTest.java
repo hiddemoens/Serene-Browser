@@ -19,12 +19,20 @@ import org.robolectric.shadows.ShadowLooper;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public class PageToolbarTest {
-    @Test public void downwardSwipeDismissesWithoutClickingButton() {
+    @Test public void bottomToolbarDismissesOnDownwardSwipe() {
+        assertDismissSwipe(false);
+    }
+
+    @Test public void topToolbarDismissesOnUpwardSwipe() {
+        assertDismissSwipe(true);
+    }
+
+    private static void assertDismissSwipe(boolean atTop) {
         try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
             Activity activity = controller.get();
             int[] dismissals = {0};
             int[] clicks = {0};
-            var toolbar = new PageToolbar(activity, () -> dismissals[0]++);
+            var toolbar = new PageToolbar(activity, atTop, () -> dismissals[0]++);
             toolbar.setSwipeEnabled(true);
             var button = new View(activity);
             button.setOnClickListener(view -> clicks[0]++);
@@ -33,17 +41,23 @@ public class PageToolbarTest {
             int size = View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY);
             toolbar.measure(size, size);
             toolbar.layout(0, 0, 300, 300);
-            float distance = 48 * activity.getResources().getDisplayMetrics().density;
+            float startY = 100;
+            float offset = (atTop ? -48 : 48) * activity.getResources().getDisplayMetrics().density;
 
-            dispatch(toolbar, MotionEvent.ACTION_DOWN, 10, 10);
-            dispatch(toolbar, MotionEvent.ACTION_UP, 10, 10);
+            dispatch(toolbar, MotionEvent.ACTION_DOWN, 10, startY);
+            dispatch(toolbar, MotionEvent.ACTION_UP, 10, startY);
             ShadowLooper.idleMainLooper();
             assertEquals(1, clicks[0]);
             assertEquals(0, dismissals[0]);
 
-            dispatch(toolbar, MotionEvent.ACTION_DOWN, 10, 10);
-            dispatch(toolbar, MotionEvent.ACTION_MOVE, 10, 10 + distance);
-            dispatch(toolbar, MotionEvent.ACTION_UP, 10, 10 + distance);
+            dispatch(toolbar, MotionEvent.ACTION_DOWN, 10, startY);
+            dispatch(toolbar, MotionEvent.ACTION_MOVE, 10, startY - offset);
+            dispatch(toolbar, MotionEvent.ACTION_CANCEL, 10, startY - offset);
+            assertEquals(0, dismissals[0]);
+
+            dispatch(toolbar, MotionEvent.ACTION_DOWN, 10, startY);
+            dispatch(toolbar, MotionEvent.ACTION_MOVE, 10, startY + offset);
+            dispatch(toolbar, MotionEvent.ACTION_UP, 10, startY + offset);
             ShadowLooper.idleMainLooper();
             assertEquals(1, clicks[0]);
             assertEquals(1, dismissals[0]);
@@ -52,7 +66,7 @@ public class PageToolbarTest {
 
     @Test public void horizontalAndCancelledGesturesDoNotRevealBar() {
         var context = RuntimeEnvironment.getApplication();
-        var swipe = new PageToolbar.DownwardSwipe(context);
+        var swipe = new PageToolbar.VerticalSwipe(context, false);
         float distance = 48 * context.getResources().getDisplayMetrics().density;
         var view = new View(context);
         view.setOnTouchListener((target, event) -> swipe.onTouch(event));

@@ -13,7 +13,7 @@ Open the downloaded APK and tap **Install**. If Android asks, allow installs fro
 
 ## Browsing
 
-- Tap the tab counter to see Essentials, pinned tabs, and open tabs. Swipe sideways to switch Spaces.
+- Tap the Spaces icon to see Essentials, pinned tabs, and open tabs. Swipe sideways to switch Spaces.
 - Use Containers to keep work and personal site logins separate. Swipe past the last regular Space to open Private browsing.
 - Use the page menu to pin a tab, add it to Essentials, find text on the page, or request the desktop site.
 

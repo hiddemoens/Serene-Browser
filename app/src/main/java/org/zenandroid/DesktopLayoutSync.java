@@ -103,7 +103,8 @@ final class DesktopLayoutSync {
             JSONArray children = tabs(store, uid, space.pins, id, contexts, records, aliases, published);
             records.put(id, record(id, "space", new JSONObject().put("uuid", id).put("name", space.name)
                     .put("containerGuid", nullableContext(context)).put("children", children)
-                    .put("icon", space.icon.isEmpty() ? JSONObject.NULL : space.icon).put("theme", JSONObject.NULL)));
+                    .put("icon", space.icon.isEmpty() ? JSONObject.NULL : space.icon)
+                    .put("theme", space.theme == null ? JSONObject.NULL : new JSONObject(space.theme.toString()))));
             spaces.put(id);
         }
         for (var context : contexts.entrySet()) {
@@ -178,6 +179,7 @@ final class DesktopLayoutSync {
                     if ("space".equals(kind)) {
                         JSONObject space = new JSONObject(desired.toString());
                         space.put("children", new JSONArray());
+                        if (!space.isNull("theme")) space.put("theme", SpaceTheme.complete(space.getJSONObject("theme")));
                         write(id, record(id, kind, space), item, result, acknowledged, writes);
                     } else write(id, item, item, result, acknowledged, writes);
                 }
@@ -187,7 +189,10 @@ final class DesktopLayoutSync {
             JSONObject merged = new JSONObject(incoming.toString());
             switch (kind) {
                 case "container" -> change(old, desired, merged, "name", "icon", "color");
-                case "space" -> change(old, desired, merged, "name", "containerGuid", "icon");
+                case "space" -> {
+                    change(old, desired, merged, "name", "containerGuid", "icon");
+                    mergeTheme(old.optJSONObject("theme"), desired.optJSONObject("theme"), merged);
+                }
                 case "tab" -> {
                     if (!samePin(old, incoming)) continue;
                     change(old, desired, merged, "url", "icon", "hasStaticIcon");
@@ -274,6 +279,22 @@ final class DesktopLayoutSync {
 
     private static void change(JSONObject old, JSONObject desired, JSONObject remote, String... fields) throws JSONException {
         for (String field : fields) if (!same(old.opt(field), desired.opt(field))) remote.put(field, desired.get(field));
+    }
+
+    private static void mergeTheme(JSONObject old, JSONObject desired, JSONObject space) throws JSONException {
+        if (desired == null) return;
+        JSONObject empty = new JSONObject();
+        if (old == null) old = empty;
+        JSONObject incoming = space.optJSONObject("theme");
+        JSONObject merged = incoming == null ? empty : new JSONObject(incoming.toString());
+        boolean colorsChanged = desired.has("gradientColors")
+                && !same(old.opt("gradientColors"), desired.opt("gradientColors"));
+        boolean textureChanged = desired.has("texture") && desired.has("textureType")
+                && (!same(old.opt("texture"), desired.opt("texture"))
+                || !same(old.opt("textureType"), desired.opt("textureType")));
+        if (colorsChanged) merged.put("gradientColors", desired.getJSONArray("gradientColors"));
+        if (textureChanged) merged.put("texture", desired.get("texture")).put("textureType", desired.get("textureType"));
+        if (colorsChanged || textureChanged) space.put("theme", SpaceTheme.complete(merged));
     }
 
     private static void write(String id, JSONObject value, JSONObject local, Map<String, JSONObject> result,

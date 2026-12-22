@@ -17,12 +17,13 @@ record SpaceTexture(String type, float strength) {
     static SpaceTexture read(JSONObject theme) {
         if (theme == null) return NONE;
         float amount = (float) theme.optDouble("texture", 0);
-        if (!Float.isFinite(amount) || amount <= 0) return NONE;
-        String name = theme.optString("textureType", "grain");
+        if (!Float.isFinite(amount)) return NONE;
+        amount = Math.max(0, Math.min(1, amount));
+        String name = theme.optString("textureType", amount > 0 ? "grain" : "none");
         return switch (name) {
             case "none" -> NONE;
-            case "denim", "tweed", "sand" -> new SpaceTexture(name, Math.min(1, amount));
-            default -> new SpaceTexture("grain", Math.min(1, amount));
+            case "grain", "denim", "tweed", "sand" -> new SpaceTexture(name, amount);
+            default -> amount > 0 ? new SpaceTexture("grain", amount) : NONE;
         };
     }
 
