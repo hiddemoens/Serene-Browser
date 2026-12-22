@@ -1,0 +1,119 @@
+name: Android release
+
+on:
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: android-release
+  queue: max
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$sdkmanager" "cmdline-tools;latest"
+          "$sdkmanager" "platforms;android-37.0" "build-tools;36.0.0"
+          echo "$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_PATH"
+
+      - name: Resolve release version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [[ ! "$GITHUB_REF_NAME" =~ $pattern ]]; then
+            echo "Expected vMAJOR.MINOR.PATCH tag." >&2
+            exit 1
+          fi
+
+          previous=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+            --limit 1 --json tagName --jq '.[0].tagName // empty')
+          code=1
+          if [[ -n "$previous" ]]; then
+            if [[ ! "$previous" =~ $pattern || "$previous" == "$GITHUB_REF_NAME" ]] ||
+                ! printf '%s\n' "$previous" "$GITHUB_REF_NAME" | sort -V -C; then
+              echo "$GITHUB_REF_NAME must be newer than $previous." >&2
+              exit 1
+            fi
+
+            gh release download "$previous" --repo "$GITHUB_REPOSITORY" \
+              --pattern "Zen-Android-$previous.apk" --output "$RUNNER_TEMP/previous.apk"
+            old_code=$(aapt2 dump badging "$RUNNER_TEMP/previous.apk" |
+              sed -n "s/^package: name='org\.zenandroid' versionCode='\([0-9]*\)'.*/\1/p")
+            if [[ ! "$old_code" =~ ^[1-9][0-9]{0,9}$ ]] || (( old_code >= 2147483647 )); then
+              echo "Cannot increment versionCode from $previous." >&2
+              exit 1
+            fi
+            code=$((old_code + 1))
+          fi
+
+          echo "ZEN_ANDROID_VERSION_NAME=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          echo "ZEN_ANDROID_VERSION_CODE=$code" >> "$GITHUB_ENV"
+
+      - name: Test and build APK
+        run: ./gradlew --no-daemon --build-cache :app:testDebugUnitTest :app:assembleRelease
+
+      - name: Sign and verify APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          : "${ANDROID_KEYSTORE_BASE64:?Missing ANDROID_KEYSTORE_BASE64 secret}"
+          : "${ANDROID_KEYSTORE_PASSWORD:?Missing ANDROID_KEYSTORE_PASSWORD secret}"
+
+          umask 077
+          signing_dir=$(mktemp -d)
+          trap 'rm -rf "$signing_dir"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$signing_dir/zen-android.p12"
+          apk="Zen-Android-$GITHUB_REF_NAME.apk"
+          zipalign -P 16 -f 4 app/build/outputs/apk/release/app-release-unsigned.apk "$signing_dir/aligned.apk"
+          apksigner sign --ks "$signing_dir/zen-android.p12" --ks-type PKCS12 \
+            --ks-key-alias zen-android --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEYSTORE_PASSWORD --out "$apk" "$signing_dir/aligned.apk"
+
+          zipalign -c -P 16 4 "$apk"
+          package=$(aapt2 dump badging "$apk" | sed -n '/^package: /p')
+          if [[ "$package" != "package: name='org.zenandroid' versionCode='$ZEN_ANDROID_VERSION_CODE' versionName='$ZEN_ANDROID_VERSION_NAME' "* ]]; then
+            echo "Unexpected APK metadata for $GITHUB_REF_NAME: $package" >&2
+            exit 1
+          fi
+
+          signer() {
+            apksigner verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p'
+          }
+          digest=$(signer "$apk")
+          [[ -n "$digest" ]]
+          if [[ -f "$RUNNER_TEMP/previous.apk" ]]; then
+            previous_digest=$(signer "$RUNNER_TEMP/previous.apk")
+            if [[ "$digest" != "$previous_digest" ]]; then
+              echo "Signing certificate differs from previous release." >&2
+              exit 1
+            fi
+          fi
+
+      - name: Publish signed APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "Zen-Android-$GITHUB_REF_NAME.apk" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --latest --generate-notes \
+            --title "Zen Android $GITHUB_REF_NAME"

@@ -10,8 +10,8 @@ android {
         applicationId 'org.zenandroid'
         minSdk 26
         targetSdk 36
-        versionCode 7
-        versionName '0.4.0'
+        versionCode = (System.getenv('ZEN_ANDROID_VERSION_CODE') ?: '7').toInteger()
+        versionName = System.getenv('ZEN_ANDROID_VERSION_NAME') ?: '0.4.0'
     }
 
     testOptions.unitTests.includeAndroidResources = true
