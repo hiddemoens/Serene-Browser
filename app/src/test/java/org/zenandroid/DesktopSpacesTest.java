@@ -31,9 +31,57 @@ public class DesktopSpacesTest {
              "containerGuid":"builtin-2","title":"Desktop"}}]
             """;
 
+    @Test public void freshInstallHasOneEmptySpaceUntilDesktopSpacesArrive() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("freshInstall", Context.MODE_PRIVATE);
+        var fresh = new WorkspaceStore(prefs);
+        var store = new WorkspaceStore(prefs);
+
+        assertEquals(fresh.active.id, store.active.id);
+        assertEquals("Default", store.active.name);
+        assertEquals(1, store.spaces.size());
+        assertEquals(1, store.containers.size());
+        assertTrue(store.active.pages.isEmpty());
+        assertTrue(store.active.pins.isEmpty());
+        assertTrue(store.essentialsFor(store.active.containerId).isEmpty());
+        assertEquals(java.util.Set.of("layout"), DesktopLayoutSync.capture(store, "one").records().keySet());
+
+        DesktopSpaces.merge(store, DESKTOP, "one");
+        store = new WorkspaceStore(prefs);
+        assertEquals(2, store.spaces.size());
+        assertEquals(2, store.containers.size());
+        assertEquals("desktop:one:p", store.active.id);
+    }
+
+    @Test public void keepsCustomizedDefaultSpaceWhenDesktopSpacesArrive() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("customizedDefault", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        String id = store.active.id;
+        var texture = new SpaceTexture("denim", .5f);
+        SpaceTheme.apply(store.active, null, texture);
+        store.save();
+        store = new WorkspaceStore(prefs);
+
+        assertTrue(DesktopLayoutSync.capture(store, "one").records().containsKey(id));
+        DesktopSpaces.merge(store, DESKTOP, "one");
+        assertEquals(3, store.spaces.size());
+        assertEquals(id, store.active.id);
+        assertEquals(texture, store.active.texture);
+    }
+
+    @Test public void upgradingLegacyLayoutKeepsEmptyEssentials() {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("emptyLegacy", Context.MODE_PRIVATE);
+        prefs.edit().putString("layout", """
+                {"containers":[{"id":"work","name":"Work"}],
+                 "spaces":[{"name":"Office","container":"work"}]}
+                """).apply();
+        var store = new WorkspaceStore(prefs);
+        assertEquals("Office", store.active.name);
+        assertTrue(store.essentialsFor("work").isEmpty());
+    }
+
     @Test public void retiresOnlyUntouchedDemoSpacesOnUpgradeAndRepeatedSync() throws Exception {
         var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("upgrade", Context.MODE_PRIVATE);
-        WorkspaceStore store = new WorkspaceStore(prefs);
+        WorkspaceStore store = oldStarterLayout(prefs);
         // Simulate 0.3.1 with two starter Spaces and two matching desktop Spaces.
         for (var space : store.spaces) space.starter = false;
         DesktopSpaces.merge(store, DESKTOP, "one");
@@ -109,7 +157,7 @@ public class DesktopSpacesTest {
 
     @Test public void keepsUserDataAndContainersWithMatchingNames() throws Exception {
         var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("preserve", Context.MODE_PRIVATE);
-        WorkspaceStore store = new WorkspaceStore(prefs);
+        WorkspaceStore store = oldStarterLayout(prefs);
         store.active.pages.add(new WorkspaceStore.Shortcut("Page", "https://example.com", "personal"));
         store.essentialsFor("work").add(new WorkspaceStore.Shortcut("Saved", "https://example.org", "work"));
         DesktopSpaces.merge(store, DESKTOP, "one");
@@ -117,6 +165,7 @@ public class DesktopSpacesTest {
         assertEquals(4, store.spaces.size());
         assertEquals("personal", store.active.pages.get(0).containerId());
         assertEquals("Saved", store.essentialsFor("work").get(0).title());
+        assertEquals("Gmail", store.essentialsFor("personal").get(0).title());
     }
 
     @Test public void migrateAndMergeAcrossRestarts() throws Exception {
@@ -310,6 +359,20 @@ public class DesktopSpacesTest {
         assertEquals("desktop:one:p", store.active.id);
         assertEquals("desktop:one:other", store.active.pages.get(0).containerId());
         assertEquals("desktop:one:other", store.container("desktop:one:other").id());
+    }
+
+    private static WorkspaceStore oldStarterLayout(SharedPreferences prefs) {
+        prefs.edit().putString("layout", """
+                {"containers":[{"id":"personal","name":"Personal"},{"id":"work","name":"Work"}],
+                 "spaces":[{"id":"personal-space","name":"Personal","container":"personal","essentials":[
+                    {"title":"Gmail","url":"https://mail.google.com/","container":"personal"},
+                    {"title":"YouTube","url":"https://www.youtube.com/","container":"personal"},
+                    {"title":"GitHub","url":"https://github.com/","container":"personal"},
+                    {"title":"Calendar","url":"https://calendar.google.com/","container":"personal"}]},
+                 {"id":"work-space","name":"Work","container":"work"}],
+                 "starterIds":["personal-space","work-space"]}
+                """).apply();
+        return new WorkspaceStore(prefs);
     }
 
     private static Map<String, JSONObject> index(String raw) throws Exception {

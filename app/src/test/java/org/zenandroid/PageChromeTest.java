@@ -127,18 +127,4 @@ public class PageChromeTest {
             assertNotNull(new SpaceTexture(tile, .5f).paint(context.getResources()).getShader());
         }
     }
-
-    @Test public void loginSelectionRequiresMatchingSecureOriginAndAction() {
-        String origin = LoginPrompts.httpsOrigin("https://Login.Example.org:443/form?q=1");
-        assertEquals("https://login.example.org", origin);
-        assertTrue(LoginPrompts.matches(origin, origin, origin + "/submit"));
-        assertFalse(LoginPrompts.matches(origin, origin, "http://login.example.org"));
-        assertFalse(LoginPrompts.matches(origin, origin, "https://login.example.org.evil.test"));
-        assertFalse(LoginPrompts.matches(origin, origin + ":8080", origin));
-        assertFalse(LoginPrompts.matches(origin, "https://example.org", origin));
-        assertNull(LoginPrompts.httpsOrigin("https://user@login.example.org"));
-        assertNull(LoginPrompts.httpsOrigin("http://example.org"));
-        assertNull(LoginPrompts.httpsOrigin("about:blank"));
-        assertFalse(LoginPrompts.matches(null, null, null));
-    }
 }

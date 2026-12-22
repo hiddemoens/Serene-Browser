@@ -3,25 +3,26 @@ package org.zenandroid;
 import static org.zenandroid.ZenChrome.*;
 
 import android.content.res.ColorStateList;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
 import android.graphics.Outline;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.LayerDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewOutlineProvider;
-import android.widget.HorizontalScrollView;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Locale;
 import java.util.function.Consumer;
-import java.util.function.IntConsumer;
 
 /** Draft editor. Dismissing its sheet leaves the Space and its sync record untouched. */
 final class SpaceThemeEditor {
@@ -29,19 +30,21 @@ final class SpaceThemeEditor {
 
     private static final String[] TEXTURES = {"none", "grain", "sand", "denim", "tweed"};
     private static final String[] TEXTURE_NAMES = {"None", "Grain", "Sand", "Denim", "Tweed"};
+    private static final String[] PRESET_NAMES = {"Clay preset", "Lagoon preset", "Iris preset", "Dusk preset"};
+    private static final int[][] PRESETS = {{0xffffa37b, 0xffe27083}, {0xff69d3bc, 0xff637bec},
+            {0xffc48cf8, 0xffed86b0}, {0xffe3b46b, 0xffb8759e, 0xff637dc8}};
     private static final int MAX_NEW_COLORS = 3;
 
     private final ZenChrome ui;
-    private final View preview;
-    private final LinearLayout stops;
+    private final FrameLayout preview;
+    private final OrbColorPad pad;
     private final View add;
     private final View remove;
-    private final SeekBar hue;
-    private final SeekBar saturation;
     private final SeekBar brightness;
-    private final SeekBar strength;
+    private final WaveTrack wave;
+    private final TextureDial dial;
+    private final TextView textureLabel;
     private final TextView save;
-    private final TextView[] textures = new TextView[TEXTURES.length];
     private final ArrayList<Integer> colors = new ArrayList<>();
     private final int[] initialColors;
     private final SpaceTexture initialTexture;
@@ -49,7 +52,7 @@ final class SpaceThemeEditor {
     private final float[] hsv = new float[3];
     private int selected;
     private int palette;
-    private String textureType;
+    private int textureIndex;
     private float textureStrength;
     private boolean clearOverrides;
     private boolean colorsEdited;
@@ -65,83 +68,128 @@ final class SpaceThemeEditor {
         initialColors = colors.clone();
         initialTexture = texture;
         replaceColors(colors);
-        textureType = texture.type();
-        textureStrength = texture.strength();
+        setTexture(texture);
 
         LinearLayout body = sheet.body;
-        preview = new View(body.getContext());
-        clip(preview, 14);
-        body.addView(preview, new LinearLayout.LayoutParams(-1, ui.dp(82)));
-
-        body.addView(heading("Gradient colors"));
-        LinearLayout row = ui.row();
-        HorizontalScrollView swatches = new HorizontalScrollView(body.getContext());
-        swatches.setHorizontalScrollBarEnabled(false);
-        stops = ui.row();
-        swatches.addView(stops);
-        row.addView(swatches, new LinearLayout.LayoutParams(0, ui.dp(48), 1));
+        preview = new FrameLayout(body.getContext());
+        preview.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), ui.dp(22));
+            }
+        });
+        preview.setClipToOutline(true);
+        body.addView(preview, new LinearLayout.LayoutParams(-1, ui.dp(280)));
+        pad = new OrbColorPad(body.getContext(), ui, new OrbColorPad.Listener() {
+            @Override public void select(int index) {
+                if (selected == index) return;
+                selected = index;
+                loadColor();
+                refresh();
+            }
+            @Override public void move(int index, float hue, float saturation) {
+                hsv[0] = hue;
+                hsv[1] = saturation;
+                changeColor();
+            }
+        });
+        FrameLayout.LayoutParams padSize = new FrameLayout.LayoutParams(-1, -1);
+        padSize.bottomMargin = ui.dp(36);
+        preview.addView(pad, padSize);
+        LinearLayout actions = ui.row();
+        actions.setBackground(ui.surface(ui.light ? 0x9affffff : 0x700f0d16, 24));
+        remove = button("−", Color.TRANSPARENT, this::removeColor);
+        remove.setContentDescription("Remove selected color");
+        actions.addView(remove, ui.dp(48), ui.dp(46));
         add = ui.icon(R.drawable.ic_plus, TEXT, "Add color", this::addColor);
-        remove = ui.icon(R.drawable.ic_close, TEXT, "Remove selected color", this::removeColor);
-        row.addView(add, ui.dp(48), ui.dp(48));
-        row.addView(remove, ui.dp(48), ui.dp(48));
-        body.addView(row);
-        hue = slider(body, "Hue", 359, sheet.accent, value -> changeColor(0, value));
-        int[] spectrum = {Color.RED, Color.YELLOW, Color.GREEN, Color.CYAN, Color.BLUE, Color.MAGENTA, Color.RED};
-        GradientDrawable track = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, spectrum);
-        track.setCornerRadius(ui.dp(3));
-        LayerDrawable hueTrack = new LayerDrawable(new Drawable[]{track});
-        hueTrack.setLayerHeight(0, ui.dp(5));
-        hueTrack.setLayerGravity(0, Gravity.FILL_HORIZONTAL | Gravity.CENTER_VERTICAL);
-        hue.setProgressTintList(null);
-        hue.setProgressDrawable(hueTrack);
-        saturation = slider(body, "Saturation", 100, sheet.accent, value -> changeColor(1, value / 100f));
-        brightness = slider(body, "Brightness", 100, sheet.accent, value -> changeColor(2, value / 100f));
+        actions.addView(add, ui.dp(48), ui.dp(46));
+        FrameLayout.LayoutParams actionsSize = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        actionsSize.bottomMargin = ui.dp(8);
+        preview.addView(actions, actionsSize);
 
-        body.addView(heading("Texture"));
-        LinearLayout samples = ui.row();
-        for (int i = 0; i < TEXTURES.length; i++) {
-            String type = TEXTURES[i];
-            LinearLayout tile = ui.column();
-            tile.setGravity(Gravity.CENTER);
-            View swatch = new View(body.getContext());
-            swatch.setBackground(new SpaceBackdrop(palette, colors, ui.light, false,
-                    new SpaceTexture(type, .9f).paint(body.getResources())));
-            clip(swatch, 8);
-            tile.addView(swatch, new LinearLayout.LayoutParams(-1, ui.dp(24)));
-            TextView label = ui.text(TEXTURE_NAMES[i], 12, TEXT);
-            label.setGravity(Gravity.CENTER);
-            label.setPadding(0, ui.dp(5), 0, 0);
-            tile.addView(label);
-            textures[i] = label;
-            tile.setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4));
-            tile.setContentDescription(TEXTURE_NAMES[i] + " texture");
-            label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            ui.action(tile, TILE, 10, () -> chooseTexture(type));
-            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, ui.dp(62), 1);
-            if (i > 0) size.setMarginStart(ui.dp(4));
-            samples.addView(tile, size);
+        LinearLayout controls = ui.row();
+        controls.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout colorControls = ui.column();
+        controls.addView(colorControls, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout presets = ui.row();
+        for (int i = 0; i < PRESETS.length; i++) {
+            int[] preset = PRESETS[i];
+            FrameLayout target = new FrameLayout(body.getContext());
+            View orb = new View(body.getContext());
+            GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.TL_BR, preset);
+            fill.setShape(GradientDrawable.OVAL);
+            fill.setStroke(ui.dp(1), 0x75ffffff);
+            orb.setBackground(fill);
+            target.addView(orb, new FrameLayout.LayoutParams(ui.dp(27), ui.dp(27), Gravity.CENTER));
+            target.setContentDescription(PRESET_NAMES[i]);
+            ui.action(target, Color.TRANSPARENT, 20, () -> {
+                replaceColors(preset);
+                colorsEdited = true;
+                loadColor();
+                refresh();
+            });
+            presets.addView(target, new LinearLayout.LayoutParams(0, ui.dp(48), 1));
         }
-        body.addView(samples);
-        strength = slider(body, "Strength", 100, sheet.accent, value -> {
-            textureStrength = value / 100f;
+        colorControls.addView(presets, -1, ui.dp(48));
+        TextView brightnessLabel = ui.text("Brightness", 13, MUTED);
+        brightnessLabel.setPadding(ui.dp(9), ui.dp(6), 0, 0);
+        colorControls.addView(brightnessLabel);
+        brightness = new SeekBar(body.getContext());
+        brightness.setMax(100);
+        brightness.setContentDescription("Brightness");
+        int thumbOffset = ui.dp(2.5f);
+        GradientDrawable thumb = new GradientDrawable();
+        thumb.setColor(ui.resolve(TEXT));
+        thumb.setSize(thumbOffset * 2, ui.dp(22));
+        thumb.setCornerRadius(thumbOffset);
+        brightness.setThumb(thumb);
+        brightness.setThumbOffset(thumbOffset);
+        brightness.setThumbTintList(ColorStateList.valueOf(ui.resolve(TEXT)));
+        wave = new WaveTrack(ui.resolve(LINE));
+        brightness.setProgressDrawable(wave);
+        brightness.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                if (!fromUser) return;
+                hsv[2] = value / 100f;
+                changeColor();
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        colorControls.addView(brightness, -1, ui.dp(42));
+
+        LinearLayout textureControls = ui.column();
+        textureControls.setGravity(Gravity.CENTER_HORIZONTAL);
+        dial = new TextureDial(body.getContext(), ui, value -> {
+            if (textureIndex == 0 && value > 0) textureIndex = 1;
+            textureStrength = (float) value;
+            textureEdited = true;
+            refresh();
+        }, step -> {
+            textureIndex = Math.floorMod(textureIndex + step, TEXTURES.length);
+            if (textureIndex > 0 && textureStrength == 0) textureStrength = .625f;
             textureEdited = true;
             refresh();
         });
+        textureControls.addView(dial, ui.dp(106), ui.dp(106));
+        textureLabel = ui.text("", 13, MUTED);
+        textureLabel.setGravity(Gravity.CENTER);
+        textureLabel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        textureControls.addView(textureLabel, -1, -2);
+        controls.addView(textureControls, ui.dp(116), -2);
+        LinearLayout.LayoutParams controlsSize = new LinearLayout.LayoutParams(-1, -2);
+        controlsSize.topMargin = controlsSize.bottomMargin = ui.dp(9);
+        body.addView(controls, controlsSize);
 
         if (hasOverrides) {
-            TextView reset = button("Use saved Space theme", TILE, () -> {
+            body.addView(button("Use saved Space theme", TILE, () -> {
                 clearOverrides = true;
                 colorsEdited = textureEdited = false;
                 this.palette = spacePalette;
                 replaceColors(space.gradient);
-                textureType = space.texture.type();
-                textureStrength = space.texture.strength();
-                rebuildStops();
+                setTexture(space.texture);
                 loadColor();
-                refreshTextureSelection();
                 refresh();
-            });
-            body.addView(reset, -1, ui.dp(48));
+            }), -1, ui.dp(48));
         }
         save = button("Save theme", SELECTED, () -> {
             Edits edits = new Edits(colorsChanged() ? gradient() : null,
@@ -150,16 +198,8 @@ final class SpaceThemeEditor {
             onSave.accept(edits);
         });
         body.addView(save, -1, ui.dp(48));
-        rebuildStops();
         loadColor();
-        refreshTextureSelection();
         refresh();
-    }
-
-    private TextView heading(String label) {
-        TextView title = ui.title(label, 14);
-        title.setPadding(0, ui.dp(14), 0, ui.dp(5));
-        return title;
     }
 
     private TextView button(String title, int background, Runnable action) {
@@ -169,81 +209,17 @@ final class SpaceThemeEditor {
         return button;
     }
 
-    private SeekBar slider(LinearLayout body, String label, int max, int tint, IntConsumer changed) {
-        LinearLayout row = ui.row();
-        TextView title = ui.text(label, 13, MUTED);
-        title.setMinWidth(ui.dp(76));
-        row.addView(title);
-        SeekBar slider = new SeekBar(body.getContext());
-        slider.setMax(max);
-        slider.setKeyProgressIncrement(max == 359 ? 5 : 1);
-        slider.setContentDescription(label);
-        slider.setThumbTintList(ColorStateList.valueOf(tint));
-        slider.setProgressTintList(ColorStateList.valueOf(tint));
-        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
-                if (fromUser) changed.accept(value);
-            }
-            @Override public void onStartTrackingTouch(SeekBar bar) {}
-            @Override public void onStopTrackingTouch(SeekBar bar) {}
-        });
-        row.addView(slider, new LinearLayout.LayoutParams(0, -1, 1));
-        body.addView(row, -1, ui.dp(42));
-        return slider;
-    }
-
     private void replaceColors(int[] source) {
         colors.clear();
         for (int color : source) colors.add(color);
         selected = 0;
     }
 
-    private void rebuildStops() {
-        stops.removeAllViews();
-        for (int i = 0; i < Math.max(1, colors.size()); i++) {
-            int index = i;
-            TextView swatch = ui.title("", 13);
-            swatch.setGravity(Gravity.CENTER);
-            ui.action(swatch, TILE, 18, () -> {
-                selected = index;
-                loadColor();
-                refreshStops();
-            });
-            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(ui.dp(46), ui.dp(42));
-            size.setMarginEnd(ui.dp(4));
-            stops.addView(swatch, size);
-        }
-    }
-
-    private void refreshStops() {
-        for (int i = 0; i < stops.getChildCount(); i++) {
-            TextView swatch = (TextView) stops.getChildAt(i);
-            int color = colors.isEmpty() ? COLORS[palette] : colors.get(i);
-            boolean active = selected == i;
-            GradientDrawable fill = (GradientDrawable) ui.surface(color, 18);
-            fill.setStroke(ui.dp(active ? 2 : 1), active ? ui.resolve(TEXT) : ui.resolve(LINE));
-            swatch.setBackground(fill);
-            swatch.setSelected(active);
-            swatch.setText(active ? "✓" : "");
-            swatch.setTextColor(Color.luminance(color) > .3f ? 0xff161124 : Color.WHITE);
-            swatch.setContentDescription(colors.isEmpty() ? "Default color"
-                    : String.format(Locale.ROOT, "Color %d, #%06X", i + 1, color & 0xffffff));
-        }
-        add.setEnabled(colors.size() < MAX_NEW_COLORS);
-        remove.setEnabled(!colors.isEmpty());
-        add.setAlpha(add.isEnabled() ? 1f : .35f);
-        remove.setAlpha(remove.isEnabled() ? 1f : .35f);
-    }
-
     private void loadColor() {
         Color.colorToHSV(colors.isEmpty() ? COLORS[palette] : colors.get(selected), hsv);
-        hue.setProgress(Math.min(359, Math.round(hsv[0])));
-        saturation.setProgress(Math.round(hsv[1] * 100));
-        brightness.setProgress(Math.round(hsv[2] * 100));
     }
 
-    private void changeColor(int channel, float value) {
-        hsv[channel] = value;
+    private void changeColor() {
         int color = Color.HSVToColor(hsv);
         if (colors.isEmpty()) colors.add(color);
         else colors.set(selected, color);
@@ -252,17 +228,15 @@ final class SpaceThemeEditor {
     }
 
     private void addColor() {
-        float[] next = hsv.clone();
-        if (!colors.isEmpty()) {
-            next[0] = (next[0] + 85) % 360;
-            next[1] = Math.max(.4f, next[1]);
-            next[2] = Math.max(.55f, next[2]);
+        if (colors.isEmpty()) colors.add(Color.HSVToColor(hsv));
+        else {
+            hsv[0] = (hsv[0] + 125) % 360;
+            hsv[1] = Math.max(.56f, hsv[1]);
+            hsv[2] = Math.max(.65f, hsv[2]);
+            selected = colors.size();
+            colors.add(Color.HSVToColor(hsv));
         }
-        selected = colors.size();
-        colors.add(Color.HSVToColor(next));
         colorsEdited = true;
-        rebuildStops();
-        loadColor();
         refresh();
     }
 
@@ -270,22 +244,17 @@ final class SpaceThemeEditor {
         colors.remove(selected);
         selected = Math.max(0, Math.min(selected, colors.size() - 1));
         colorsEdited = true;
-        rebuildStops();
         loadColor();
         refresh();
     }
 
-    private void chooseTexture(String type) {
-        if (textureType.equals(type)) return;
-        if (textureType.equals("none") && textureStrength == 0) textureStrength = .625f;
-        textureType = type;
-        textureEdited = true;
-        refreshTextureSelection();
-        refresh();
+    private void setTexture(SpaceTexture texture) {
+        textureIndex = Math.max(0, Arrays.asList(TEXTURES).indexOf(texture.type()));
+        textureStrength = texture.strength();
     }
 
     private SpaceTexture texture() {
-        return textureType.equals("none") ? SpaceTexture.NONE : new SpaceTexture(textureType, textureStrength);
+        return textureIndex == 0 ? SpaceTexture.NONE : new SpaceTexture(TEXTURES[textureIndex], textureStrength);
     }
 
     private int[] gradient() {
@@ -301,38 +270,68 @@ final class SpaceThemeEditor {
     }
 
     private void refresh() {
-        int[] gradient = gradient();
-        int fallback = colorsChanged() ? spacePalette : palette;
         SpaceTexture texture = texture();
         if (!texture.equals(paintedTexture)) {
             paintedTexture = texture;
             texturePaint = texture.paint(preview.getResources());
         }
+        int[] gradient = gradient();
+        int fallback = colorsChanged() ? spacePalette : palette;
         preview.setBackground(new SpaceBackdrop(fallback, gradient, ui.light, false, texturePaint));
-        refreshStops();
-        strength.setProgress(Math.round(texture.strength() * 100));
+        pad.showColors(gradient, COLORS[palette], selected, hsv);
+        add.setEnabled(colors.size() < MAX_NEW_COLORS);
+        remove.setEnabled(!colors.isEmpty());
+        add.setAlpha(add.isEnabled() ? 1f : .35f);
+        remove.setAlpha(remove.isEnabled() ? 1f : .35f);
+        brightness.setProgress(Math.round(hsv[2] * 100));
+        wave.update(Color.HSVToColor(new float[]{hsv[0], hsv[1], 1}),
+                brightness.getProgress() / (float) brightness.getMax());
+        dial.showTexture(texture, TEXTURE_NAMES[textureIndex]);
+        textureLabel.setText(textureIndex == 0 ? "Texture: None"
+                : TEXTURE_NAMES[textureIndex] + " · " + Math.round(texture.strength() * 100) + "%");
         save.setEnabled(clearOverrides || colorsChanged() || textureChanged());
         save.setAlpha(save.isEnabled() ? 1f : .45f);
     }
 
-    private void refreshTextureSelection() {
-        for (int i = 0; i < textures.length; i++) {
-            boolean active = textureType.equals(TEXTURES[i]);
-            TextView label = textures[i];
-            View tile = (View) label.getParent();
-            tile.setSelected(active);
-            tile.setBackground(ui.ripple(active ? SELECTED : TILE, 10));
-            label.setTextColor(ui.resolve(active ? TEXT : MUTED));
-        }
-        strength.setEnabled(!textureType.equals("none"));
-    }
+    private final class WaveTrack extends Drawable {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+        private final int trackColor;
+        private int color;
+        private float fraction;
 
-    private void clip(View view, int radius) {
-        view.setOutlineProvider(new ViewOutlineProvider() {
-            @Override public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), ui.dp(radius));
+        WaveTrack(int trackColor) { this.trackColor = trackColor; }
+
+        void update(int color, float fraction) {
+            this.color = color;
+            this.fraction = fraction;
+            invalidateSelf();
+        }
+
+        @Override public void draw(Canvas canvas) {
+            var bounds = getBounds();
+            float w = bounds.width();
+            float y = bounds.exactCenterY();
+            path.rewind();
+            path.moveTo(bounds.left, y);
+            for (int i = 1; i <= 96; i++) {
+                float x = i / 96f;
+                path.lineTo(bounds.left + w * x, y + ui.dp(4) * (float) Math.sin(x * Math.PI * 8));
             }
-        });
-        view.setClipToOutline(true);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(ui.dp(3));
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setColor(trackColor);
+            canvas.drawPath(path, paint);
+            canvas.save();
+            canvas.clipRect(bounds.left, y - ui.dp(7), bounds.left + w * fraction, y + ui.dp(7));
+            paint.setColor(color);
+            canvas.drawPath(path, paint);
+            canvas.restore();
+        }
+
+        @Override public void setAlpha(int alpha) {}
+        @Override public void setColorFilter(ColorFilter filter) {}
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 }

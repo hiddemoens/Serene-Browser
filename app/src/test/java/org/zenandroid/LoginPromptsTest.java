@@ -34,6 +34,25 @@ public class LoginPromptsTest {
         }
     }
 
+    @Test public void passwordFormMustMatchTheVisibleHttpsOrigin() {
+        String origin = LoginPrompts.httpsOrigin("https://Login.Example.org:443/form?q=1");
+        assertEquals("https://login.example.org", origin);
+        assertNull(LoginPrompts.httpsOrigin("https://user@login.example.org"));
+        assertNull(LoginPrompts.httpsOrigin("http://login.example.org"));
+        assertNull(LoginPrompts.httpsOrigin("about:blank"));
+
+        assertTrue(LoginPrompts.matches(origin, origin, origin + "/submit"));
+        assertTrue(LoginPrompts.matches(origin, origin + ":443", ""));
+        assertFalse(LoginPrompts.matches(origin, origin, "http://login.example.org"));
+        assertFalse(LoginPrompts.matches(origin, origin, "https://example.org/"));
+        assertFalse(LoginPrompts.matches(origin, origin, "https://login.example.org.evil.test"));
+        assertFalse(LoginPrompts.matches(origin, origin + ":8080", origin));
+        assertFalse(LoginPrompts.matches(origin, origin + ":8443", ""));
+        assertFalse(LoginPrompts.matches(origin, "https://example.org", origin));
+        assertFalse(LoginPrompts.matches(null, origin, origin));
+        assertFalse(LoginPrompts.matches(null, null, null));
+    }
+
     @Test public void notNowSkipsPasswordFillUntilLeavingOrReloadingPage() {
         try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
             Activity activity = controller.get();

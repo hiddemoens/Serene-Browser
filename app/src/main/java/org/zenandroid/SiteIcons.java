@@ -129,7 +129,7 @@ final class SiteIcons {
         display(view, bitmap);
     }
 
-    void bind(ImageView view, String url, String tileId) {
+    void bind(ImageView view, String url, String tileId, boolean essential) {
         Uri uri = Uri.parse(url);
         String site = origin(uri);
         String key = tileId == null ? site : tileId;
@@ -150,7 +150,13 @@ final class SiteIcons {
         decoder.execute(() -> {
             Bitmap saved = cached(key);
             if (saved == null && tileId != null) saved = cached(site);
-            if (saved == null) return;
+            if (saved == null) {
+                if (essential && resource == 0 && fallbackAllowed(url))
+                    ui.post(() -> {
+                        if (icons.get(key) == null) requestIcon(uri, key);
+                    });
+                return;
+            }
             Bitmap result = saved;
             ui.post(() -> {
                 if (icons.get(key) == null) display(view, result);
@@ -282,17 +288,21 @@ final class SiteIcons {
     private void requestIcon(Uri uri, String key) {
         if (decoder.isShutdown() || !requested.add(key)) return;
         String site = origin(uri);
+        Runnable failed = () -> requested.remove(key);
         Runnable discover = () -> fetch(site + "/", 128 * 1024, true, bytes -> {
             String image = discoverIcon(site, new String(bytes, StandardCharsets.UTF_8));
-            if (image == null) return;
+            if (image == null) {
+                ui.post(failed);
+                return;
+            }
             if (image.startsWith("data:image/")) {
                 Bitmap glyph = textIcon(image);
                 if (glyph != null) store(key, glyph);
-                else ui.post(() -> decodeImage(key, image, () -> {}));
+                else ui.post(() -> decodeImage(key, image, failed));
             } else {
-                ui.post(() -> fetch(image, 512 * 1024, false, icon -> decodeBytes(key, icon, () -> {}), () -> {}));
+                ui.post(() -> fetch(image, 512 * 1024, false, icon -> decodeBytes(key, icon, failed), failed));
             }
-        }, () -> {});
+        }, failed);
         // No secondary request for regular page visits.
         Runnable fallback = key.equals(site) ? () -> {} : discover;
         fetch(site + "/favicon.ico", 512 * 1024, false, bytes -> decodeBytes(key, bytes, fallback), fallback);

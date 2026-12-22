@@ -81,10 +81,12 @@ final class DesktopLayoutSync {
         for (var container : store.containers) {
             String id = container.id();
             if (!eligible(store, id, uid)) continue;
-            if (("personal".equals(id) || "work".equals(id)) && !used.contains(id)
+            boolean localPreset = "personal".equals(id) || "work".equals(id)
+                    || WorkspaceStore.DEFAULT_CONTAINER_ID.equals(id);
+            if (localPreset && !used.contains(id)
                     && !uid.equals(store.desktopOwner(id))) continue;
             String guid = id.startsWith(prefix) ? id.substring(prefix.length()) : id;
-            if ("personal".equals(id) || "work".equals(id)) {
+            if (localPreset) {
                 guid = UUID.nameUUIDFromBytes((store.desktopDeviceId + ":" + id)
                         .getBytes(StandardCharsets.UTF_8)).toString();
             }

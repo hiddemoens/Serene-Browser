@@ -1002,10 +1002,7 @@ public final class BrowserActivity extends ComponentActivity {
         title.setPadding(ui.dp(5), 0, 0, 0);
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        if (privateSpace == null) {
-            heading.addView(ui.icon(R.drawable.ic_palette, MUTED, "Edit Space theme", () -> editSpaceTheme(space)), square(48));
-            heading.addView(ui.icon(R.drawable.ic_plus, MUTED, "Add Essential", this::addEssential), square(48));
-        }
+        if (privateSpace == null) heading.addView(ui.icon(R.drawable.ic_plus, MUTED, "Add Essential", this::addEssential), square(48));
         list.addView(heading);
         if (privateSpace != null) {
             TextView privateHelp = ui.text("Swipe right to end this session and clear private site data.", 14, MUTED);
@@ -1073,6 +1070,10 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private View siteIcon(String url, String title, int size, String id, String customIcon) {
+        return siteIcon(url, title, size, id, customIcon, false);
+    }
+
+    private View siteIcon(String url, String title, int size, String id, String customIcon, boolean essential) {
         FrameLayout icon = new FrameLayout(this);
         TextView label = ui.title(monogram(url, title), size * 2 / 3);
         label.setGravity(Gravity.CENTER);
@@ -1084,7 +1085,7 @@ public final class BrowserActivity extends ComponentActivity {
         image.setBackground(ui.surface(Color.TRANSPARENT, 6));
         image.setClipToOutline(true);
         icon.addView(image, new FrameLayout.LayoutParams(-1, -1));
-        if (!siteIcons.bindCustom(image, customIcon, ui.resolve(TEXT))) siteIcons.bind(image, url, id);
+        if (!siteIcons.bindCustom(image, customIcon, ui.resolve(TEXT))) siteIcons.bind(image, url, id, essential);
         return icon;
     }
 
@@ -1097,7 +1098,7 @@ public final class BrowserActivity extends ComponentActivity {
                 Shortcut item = tiles.get(i);
                 Tab attached = tabs().essentialTab(item);
                 FrameLayout tile = new FrameLayout(this);
-                tile.addView(siteIcon(item.url(), item.title(), 29, item.id(), item.customIcon()),
+                tile.addView(siteIcon(item.url(), item.title(), 29, item.id(), item.customIcon(), true),
                         new FrameLayout.LayoutParams(ui.dp(29), ui.dp(29), Gravity.CENTER));
                 tile.setContentDescription(item.title() + (attached == current() ? ", current tab" : ""));
                 tile.setTooltipText(item.title());

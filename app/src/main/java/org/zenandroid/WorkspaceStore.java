@@ -12,6 +12,8 @@ import java.util.List;
 import java.util.UUID;
 
 final class WorkspaceStore {
+    static final String DEFAULT_CONTAINER_ID = "local-default";
+
     record Container(String id, String name, String icon, String color) {
         Container(String id, String name) {
             this(id, name, switch (id) {
@@ -148,21 +150,11 @@ final class WorkspaceStore {
                         for (Space space : spaces) if (space.id.equals(id)) space.starter = true;
                     }
                 }
-                if (!legacy) {
-                    if (reconcileStarters() || !data.has("starterIds")) save();
-                    return;
-                }
+                if (legacy || reconcileStarters() || !data.has("starterIds")) save();
             } else {
                 defaults();
+                save();
             }
-            if (essentials.values().stream().allMatch(List::isEmpty)) {
-                ArrayList<Shortcut> tiles = essentialsFor(active.containerId);
-                tiles.add(new Shortcut("Gmail", "https://mail.google.com/", active.containerId));
-                tiles.add(new Shortcut("YouTube", "https://www.youtube.com/", active.containerId));
-                tiles.add(new Shortcut("GitHub", "https://github.com/", active.containerId));
-                tiles.add(new Shortcut("Calendar", "https://calendar.google.com/", active.containerId));
-            }
-            save();
         } catch (JSONException invalidLayout) {
             preferences.edit().putString("unreadableLayout", raw).apply();
             containers.clear();
@@ -174,12 +166,10 @@ final class WorkspaceStore {
     }
 
     private void defaults() {
-        containers.add(new Container("personal", "Personal"));
-        containers.add(new Container("work", "Work"));
-        spaces.add(new Space("Personal", "personal", 0));
-        spaces.add(new Space("Work", "work", 1));
-        spaces.get(0).starter = spaces.get(1).starter = true;
-        active = spaces.get(0);
+        containers.add(new Container(DEFAULT_CONTAINER_ID, "Default"));
+        active = new Space("Default", DEFAULT_CONTAINER_ID, 0);
+        active.starter = true;
+        spaces.add(active);
     }
 
     private boolean original(Space space, String name, String id, int color) {
@@ -200,7 +190,14 @@ final class WorkspaceStore {
     }
 
     boolean demoSpace(Space space) {
-        return space.starter && space.pins.isEmpty() && demoTiles(essentials.get(space.containerId))
+        if (!space.starter || !space.pins.isEmpty() || desktopOwner(space.id) != null) return false;
+        List<Shortcut> tiles = essentials.get(space.containerId);
+        if (DEFAULT_CONTAINER_ID.equals(space.containerId)) {
+            return original(space, "Default", DEFAULT_CONTAINER_ID, 0) && space.icon.isEmpty()
+                    && space.theme == null && space.gradient.length == 0 && SpaceTexture.NONE.equals(space.texture)
+                    && (tiles == null || tiles.isEmpty());
+        }
+        return demoTiles(tiles)
                 && (original(space, "Personal", "personal", 0) || original(space, "Work", "work", 1));
     }
 
@@ -227,11 +224,11 @@ final class WorkspaceStore {
     boolean reconcileStarters() {
         boolean changed = false;
         for (Space local : new ArrayList<>(spaces)) {
-            if (!local.starter || !local.pages.isEmpty() || !local.pins.isEmpty()) continue;
-            if (!original(local, "Personal", "personal", 0) && !original(local, "Work", "work", 1)) continue;
+            if (!local.pages.isEmpty() || !demoSpace(local)) continue;
             Space desktop = spaces.stream().filter(s -> s.id.startsWith("desktop:")
-                    && s.name.equalsIgnoreCase(local.name)).findFirst().orElse(null);
-            if (desktop == null || !demoTiles(essentialsFor(local.containerId))) continue;
+                    && (DEFAULT_CONTAINER_ID.equals(local.containerId) || s.name.equalsIgnoreCase(local.name)))
+                    .findFirst().orElse(null);
+            if (desktop == null) continue;
             if (active == local) active = desktop;
             spaces.remove(local);
             changed = true;

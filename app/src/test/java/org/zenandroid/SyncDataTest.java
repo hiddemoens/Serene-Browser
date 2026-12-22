@@ -81,13 +81,4 @@ public class SyncDataTest {
         assertEquals("District", fields.getAddressLevel3());
         assertEquals("1234 AB", fields.getPostalCode());
     }
-
-    @Test public void passwordFormMustMatchTheVisibleHttpsOrigin() {
-        assertTrue(LoginPrompts.matches(SITE, SITE, SITE + "/submit"));
-        assertTrue(LoginPrompts.matches(SITE, SITE + ":443", ""));
-        assertFalse(LoginPrompts.matches(SITE, SITE, "https://example.org/"));
-        assertFalse(LoginPrompts.matches(SITE, SITE, "http://accounts.example.org/"));
-        assertFalse(LoginPrompts.matches(SITE, SITE + ":8443", ""));
-        assertFalse(LoginPrompts.matches(null, SITE, SITE));
-    }
 }

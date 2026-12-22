@@ -5,7 +5,6 @@ import static org.junit.Assert.*;
 import android.app.Activity;
 import android.view.KeyEvent;
 import android.view.View;
-import android.widget.SeekBar;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -26,7 +25,7 @@ public class SpaceThemeEditorTest {
             List<SpaceThemeEditor.Edits> saved = new ArrayList<>();
 
             ZenSheet dismissed = open(activity, space, saved);
-            find(dismissed, "Grain texture").performClick();
+            find(dismissed, "Texture dial").performClick();
             dismissed.dismiss();
             assertTrue(saved.isEmpty());
 
@@ -34,13 +33,16 @@ public class SpaceThemeEditorTest {
             assertFalse(find(sheet, "Save theme").isEnabled());
             find(sheet, "Add color").performClick();
             find(sheet, "Add color").performClick();
-            find(sheet, "Sand texture").performClick();
-            var slider = find(sheet, "Strength", SeekBar.class);
-            slider.onKeyDown(KeyEvent.KEYCODE_DPAD_RIGHT, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT));
+            var orb = find(sheet, "Color orb 2");
+            orb.onKeyDown(KeyEvent.KEYCODE_DPAD_RIGHT, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT));
+            var dial = find(sheet, "Texture dial");
+            dial.performClick();
+            dial.performClick();
+            dial.onKeyDown(KeyEvent.KEYCODE_DPAD_RIGHT, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT));
             find(sheet, "Save theme").performClick();
             assertEquals(1, saved.size());
             assertEquals(2, saved.get(0).colors().length);
-            assertEquals(new SpaceTexture("sand", .64f), saved.get(0).texture());
+            assertEquals(new SpaceTexture("sand", .6875f), saved.get(0).texture());
             assertFalse(sheet.isShowing());
         }
     }
@@ -56,13 +58,8 @@ public class SpaceThemeEditorTest {
     }
 
     private static View find(ZenSheet sheet, String label) {
-        return find(sheet, label, View.class);
-    }
-
-    private static <T extends View> T find(ZenSheet sheet, String label, Class<T> type) {
         ArrayList<View> matches = new ArrayList<>();
         sheet.body.findViewsWithText(matches, label, View.FIND_VIEWS_WITH_TEXT | View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
-        return matches.stream().filter(type::isInstance).map(type::cast).findFirst()
-                .orElseThrow(() -> new AssertionError("Missing " + label));
+        return matches.stream().findFirst().orElseThrow(() -> new AssertionError("Missing " + label));
     }
 }
