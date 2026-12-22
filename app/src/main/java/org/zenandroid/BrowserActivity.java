@@ -1418,6 +1418,7 @@ public final class BrowserActivity extends ComponentActivity {
         LinearLayout body = settingsPage("Appearance", Screen.SETTINGS);
         body.addView(section("Browser theme"));
         LinearLayout themes = ui.row();
+        themes.setPadding(0, 0, 0, ui.dp(6));
         String[] names = {"Dark", "Light", "System"};
         int[] symbols = {R.drawable.ic_moon, R.drawable.ic_sun, R.drawable.ic_system};
         for (int i = 0; i < names.length; i++) {
@@ -1440,7 +1441,7 @@ public final class BrowserActivity extends ComponentActivity {
             preview.setPadding(0, ui.dp(8), 0, ui.dp(8));
             LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-            size.setMargins(ui.dp(4), 0, ui.dp(4), ui.dp(6));
+            size.setMargins(ui.dp(4), 0, ui.dp(4), 0);
             themes.addView(preview, size);
         }
         body.addView(themes);
