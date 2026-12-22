@@ -11,6 +11,9 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
@@ -58,6 +61,26 @@ public class DesktopSpacesTest {
         assertNotNull(SiteIcons.textIcon(header + java.util.Base64.getEncoder().encodeToString(svg.getBytes())));
         assertNull(SiteIcons.textIcon(header + "%%%"));
         assertNull(SiteIcons.textIcon("https://example.org/icon.png"));
+    }
+
+    @Test public void desktopPickerIconPersistsAcrossRestartsAndClearsOnSync() throws Exception {
+        var context = RuntimeEnvironment.getApplication();
+        var prefs = context.getSharedPreferences("picker", Context.MODE_PRIVATE);
+        WorkspaceStore store = new WorkspaceStore(prefs);
+        JSONArray snapshot = new JSONArray(DESKTOP);
+        JSONObject data = snapshot.getJSONObject(5).getJSONObject("data");
+        String icon = "chrome://browser/skin/zen-icons/selectable/rocket.svg";
+        data.put("hasStaticIcon", true).put("icon", icon);
+        DesktopSpaces.merge(store, snapshot.toString(), "one");
+
+        WorkspaceStore restored = new WorkspaceStore(prefs);
+        assertEquals(icon, restored.essentialsFor("desktop:one:builtin-2").get(0).customIcon());
+        assertEquals(R.drawable.zen_picker_rocket, SiteIcons.pickerDrawable(context, icon));
+        assertEquals(0, SiteIcons.pickerDrawable(context, "https://example.org/rocket.svg"));
+
+        data.put("hasStaticIcon", false);
+        DesktopSpaces.merge(restored, snapshot.toString(), "one");
+        assertEquals("", new WorkspaceStore(prefs).essentialsFor("desktop:one:builtin-2").get(0).customIcon());
     }
 
     @Test public void missingIconsRequireAnHttpsSite() {
@@ -121,17 +144,123 @@ public class DesktopSpacesTest {
         assertEquals("Desktop", store.essentialsFor(space.containerId).get(0).title());
         var tile = new WorkspaceStore.Shortcut("Phone", "https://example.net", space.containerId);
         store.essentialsFor(space.containerId).add(tile);
-        String local = ZenRecords.write(store).toString();
-        assertTrue(DesktopSpaces.additions(local, "two").isEmpty());
-        var outgoing = DesktopSpaces.additions(local, "one");
-        assertEquals(1, outgoing.size());
-        JSONObject record = outgoing.get(0);
+        assertFalse(DesktopLayoutSync.capture(store, "two").records().containsKey(tile.id()));
+        var sent = DesktopLayoutSync.capture(store, "one");
+        var remote = index(snapshot);
+        var outgoing = DesktopLayoutSync.plan(sent, new JSONArray(), remote);
+        JSONObject record = outgoing.writes().stream()
+                .filter(item -> tile.id().equals(item.optString("id"))).findFirst().orElseThrow();
         assertEquals("builtin-2", record.getJSONObject("data").getString("containerGuid"));
         assertTrue(record.getJSONObject("data").isNull("workspaceUuid"));
-        String echoed = new JSONArray(snapshot).put(record).toString();
-        DesktopSpaces.merge(store, echoed, "one");
+        String echoed = apply(remote, outgoing);
+        var aliases = DesktopLayoutSync.syncedIds(sent, echoed);
+        DesktopSpaces.merge(store, echoed, "one", aliases);
         store = new WorkspaceStore(prefs);
         assertEquals(2, store.essentialsFor(space.containerId).size());
-        assertTrue(DesktopSpaces.additions(ZenRecords.write(store).toString(), "one").isEmpty());
+        var applied = DesktopLayoutSync.capture(store, "one");
+        var baseline = DesktopLayoutSync.baseline(applied, echoed);
+        assertTrue(DesktopLayoutSync.plan(applied, baseline, index(echoed)).writes().isEmpty());
+    }
+
+    @Test public void twoWaySyncKeepsAndroidContainerIdsAndDesktopOnlyFields() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("roundTrip", Context.MODE_PRIVATE);
+        WorkspaceStore store = new WorkspaceStore(prefs);
+        DesktopSpaces.merge(store, DESKTOP, "one");
+        var container = new WorkspaceStore.Container("android-cookie-jar", "Android Work", "briefcase", "blue");
+        var space = new WorkspaceStore.Space("Android", container.id(), 1);
+        var pin = new WorkspaceStore.Shortcut("Pinned", "https://example.net", container.id());
+        space.pins.add(pin);
+        store.containers.add(container);
+        store.spaces.add(space);
+
+        var sent = DesktopLayoutSync.capture(store, "one");
+        var plan = DesktopLayoutSync.plan(sent, new JSONArray(), index(DESKTOP));
+        String echoed = apply(index(DESKTOP), plan);
+        var aliases = DesktopLayoutSync.syncedIds(sent, echoed);
+        DesktopSpaces.merge(store, echoed, "one", aliases);
+        var baseline = DesktopLayoutSync.baseline(DesktopLayoutSync.capture(store, "one"), echoed);
+        store.acknowledgeDesktop("one", baseline, aliases.values());
+        store = new WorkspaceStore(prefs);
+        assertTrue(store.spaces.stream().anyMatch(s -> s.id.equals(space.id) && s.containerId.equals(container.id())));
+        assertFalse(DesktopLayoutSync.capture(store, "other-account").records().containsKey(space.id));
+        assertFalse(DesktopLayoutSync.capture(store, "other-account").records().containsKey(container.id()));
+
+        var server = index(echoed);
+        var desktopWork = server.get("w").getJSONObject("data");
+        desktopWork.getJSONArray("children").put("folder").put("split");
+        desktopWork.put("theme", new JSONObject().put("gradientColors", new JSONArray()));
+        var localWork = store.spaces.stream().filter(s -> s.id.equals("desktop:one:w")).findFirst().orElseThrow();
+        localWork.name = "Renamed";
+        int index = store.containers.indexOf(store.container(container.id()));
+        store.containers.set(index, new WorkspaceStore.Container(container.id(), "Renamed Container", container.icon(), container.color()));
+        store.spaces.stream().filter(s -> s.id.equals(space.id)).findFirst().orElseThrow().pins.clear();
+        plan = DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, server);
+        var applied = index(apply(server, plan));
+        assertTrue(applied.get(pin.id()).getBoolean("deleted"));
+        assertEquals("[]", applied.get(space.id).getJSONObject("data").getJSONArray("children").toString());
+        assertEquals("Renamed", applied.get("w").getJSONObject("data").getString("name"));
+        assertEquals("Renamed Container", applied.get(container.id()).getJSONObject("data").getString("name"));
+        assertEquals("[\"folder\",\"split\"]", applied.get("w").getJSONObject("data").getJSONArray("children").toString());
+        assertTrue(applied.get("w").getJSONObject("data").has("theme"));
+    }
+
+    @Test public void concurrentDesktopMoveKeepsThePinInItsNewSpace() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("concurrentMove", Context.MODE_PRIVATE);
+        WorkspaceStore store = new WorkspaceStore(prefs);
+        var server = index(DESKTOP);
+        var firstSpace = server.get("p").getJSONObject("data");
+        var secondSpace = server.get("w").getJSONObject("data");
+        var tab = new JSONObject(server.get("t").toString()).put("id", "moving");
+        tab.getJSONObject("data").put("tabId", "moving").put("pinned", true).put("essential", false)
+                .put("workspaceUuid", "p");
+        server.put("moving", tab);
+        firstSpace.put("children", new JSONArray().put("moving"));
+        String downloaded = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(store, downloaded, "one");
+        var baseline = DesktopLayoutSync.baseline(DesktopLayoutSync.capture(store, "one"), downloaded);
+
+        tab.getJSONObject("data").put("workspaceUuid", "w");
+        firstSpace.put("children", new JSONArray());
+        secondSpace.put("children", new JSONArray().put("moving"));
+        var pin = new WorkspaceStore.Shortcut("New", "https://example.net", store.active.containerId);
+        store.active.pins.add(pin);
+        var plan = DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, server);
+        var updated = index(apply(server, plan));
+        assertEquals("w", updated.get("moving").getJSONObject("data").getString("workspaceUuid"));
+        assertEquals(new JSONArray().put(pin.id()).toString(),
+                updated.get("p").getJSONObject("data").getJSONArray("children").toString());
+    }
+
+    @Test public void desktopDeletionRemovesTheSyncedSpaceButKeepsItsOpenPages() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("remoteDeletion", Context.MODE_PRIVATE);
+        WorkspaceStore store = new WorkspaceStore(prefs);
+        DesktopSpaces.merge(store, DESKTOP, "one");
+        store.active = store.spaces.get(1);
+        store.active.pages.add(new WorkspaceStore.Shortcut("Open tab", "https://example.net", "desktop:one:other"));
+        var server = index(DESKTOP);
+        server.remove("w");
+        server.remove("other");
+        server.get("layout").getJSONObject("data").put("spaces", new JSONArray().put("p"));
+        DesktopSpaces.merge(store, new JSONArray(server.values()).toString(), "one");
+
+        assertEquals(1, store.spaces.size());
+        assertEquals("desktop:one:p", store.active.id);
+        assertEquals("desktop:one:other", store.active.pages.get(0).containerId());
+        assertEquals("desktop:one:other", store.container("desktop:one:other").id());
+    }
+
+    private static Map<String, JSONObject> index(String raw) throws Exception {
+        var records = new JSONArray(raw);
+        Map<String, JSONObject> result = new LinkedHashMap<>();
+        for (int i = 0; i < records.length(); i++) {
+            JSONObject item = records.getJSONObject(i);
+            result.put(item.getString("id"), item);
+        }
+        return result;
+    }
+
+    private static String apply(Map<String, JSONObject> records, DesktopLayoutSync.Plan plan) throws Exception {
+        for (JSONObject write : plan.writes()) records.put(write.getString("id"), write);
+        return new JSONArray(records.values()).toString();
     }
 }

@@ -150,15 +150,16 @@ final class AppUpdates {
                 finish(id, () -> {
                     if (release == null) {
                         dismiss();
-                        if (manual) toast("Zen Android is up to date");
+                        if (manual) toast(activity.getString(R.string.app_name) + " is up to date");
                     } else if (BuildConfig.DEBUG) {
                         dismiss();
-                        toast("Zen Android " + release.version() + " is available. Debug builds can’t install release updates.");
+                        toast(activity.getString(R.string.app_name) + " " + release.version() + " is available. Debug builds can’t install release updates.");
                     } else if (apk.isFile() && release.version().equals(verifiedVersion)) {
                         ready(release.version());
                     } else {
                         String size = Formatter.formatShortFileSize(activity, release.size());
-                        show("Zen Android " + release.version() + " · " + size, "Download", () -> download(release));
+                        show(activity.getString(R.string.app_name) + " " + release.version() + " · " + size,
+                                "Download", () -> download(release));
                     }
                 });
             } catch (Exception error) {
@@ -176,7 +177,7 @@ final class AppUpdates {
     }
 
     private void download(ZenRelease release) {
-        show("Downloading Zen Android…", null, null);
+        show("Downloading " + activity.getString(R.string.app_name) + "…", null, null);
         verifiedVersion = null;
         int id = ++generation;
         task = worker.submit(() -> {
@@ -207,7 +208,7 @@ final class AppUpdates {
 
     private void ready(String version) {
         verifiedVersion = version;
-        show("Zen Android " + version + " ready", "Install", this::install);
+        show(activity.getString(R.string.app_name) + " " + version + " ready", "Install", this::install);
     }
 
     private void install() {

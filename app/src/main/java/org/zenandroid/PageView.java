@@ -1,12 +1,17 @@
 package org.zenandroid;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.view.MotionEvent;
+import android.view.TextureView;
 import android.view.ViewConfiguration;
 import android.widget.ImageView;
 
 import org.mozilla.geckoview.GeckoView;
 import org.mozilla.geckoview.PanZoomController;
+
+import java.util.Arrays;
 
 /** Ask Gecko which scroller owns each gesture before allowing a page refresh. */
 final class PageView extends GeckoView {
@@ -17,6 +22,7 @@ final class PageView extends GeckoView {
     private float startX, startY;
     private int gesture;
     private boolean eligible, pulling;
+    private boolean fullscreen;
 
     PageView(Context context, ZenChrome ui, ImageView indicator, Runnable refresh) {
         super(context);
@@ -39,7 +45,49 @@ final class PageView extends GeckoView {
         indicator.setVisibility(GONE);
     }
 
+    void setFullscreen(boolean fullscreen) {
+        this.fullscreen = fullscreen;
+        resetPull();
+    }
+
+    Integer topEdgeColor() {
+        for (int i = 0; i < getChildCount(); i++) {
+            if (getChildAt(i) instanceof TextureView texture && texture.isAvailable()) {
+                Bitmap sample = texture.getBitmap(15, 32);
+                if (sample == null) return null;
+                try {
+                    return topEdgeColor(sample);
+                } finally {
+                    sample.recycle();
+                }
+            }
+        }
+        return null;
+    }
+
+    static Integer topEdgeColor(Bitmap sample) {
+        // A median suppresses small highlights like text and icons in the page header.
+        int width = sample.getWidth();
+        int[] red = new int[width];
+        int[] green = new int[width];
+        int[] blue = new int[width];
+        int count = 0;
+        for (int x = 0; x < width; x++) {
+            int pixel = sample.getPixel(x, 0);
+            if (Color.alpha(pixel) != 255) continue;
+            red[count] = Color.red(pixel);
+            green[count] = Color.green(pixel);
+            blue[count++] = Color.blue(pixel);
+        }
+        if (count < (width + 1) / 2) return null;
+        Arrays.sort(red, 0, count);
+        Arrays.sort(green, 0, count);
+        Arrays.sort(blue, 0, count);
+        return Color.rgb(red[count / 2], green[count / 2], blue[count / 2]);
+    }
+
     @Override public boolean onTouchEvent(MotionEvent event) {
+        if (fullscreen) return super.onTouchEvent(event);
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             resetPull();

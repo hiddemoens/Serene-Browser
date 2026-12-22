@@ -52,6 +52,7 @@ class MozillaSync private constructor(private val context: Context) {
     data class LibraryItem(val guid: String, val title: String, val url: String, val folder: String,
                            val mobileId: String? = null)
     data class Target(val id: String, val name: String)
+    data class SavedLogin(val id: String, val origin: String, val username: String, val realm: String?)
 
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
@@ -78,6 +79,8 @@ class MozillaSync private constructor(private val context: Context) {
     @Volatile var desktopRecords: String? = null
         private set
     @Volatile var desktopAccount: String? = null
+        private set
+    @Volatile var desktopAcknowledged: String? = null
         private set
     @Volatile var desktopStatus = prefs.getString("spacesStatus", null) ?: "Tap to sync Spaces separately"
         private set
@@ -291,6 +294,31 @@ class MozillaSync private constructor(private val context: Context) {
         }
     }
 
+    fun listSavedLogins(done: Consumer<List<SavedLogin>?>) {
+        worker.execute {
+            val entries = try {
+                if (!passwordsEnabled) emptyList() else loginStore().list()
+                    .map { SavedLogin(it.id, it.origin, it.username, it.httpRealm) }
+                    .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER, SavedLogin::origin)
+                        .thenBy(String.CASE_INSENSITIVE_ORDER, SavedLogin::username))
+            } catch (_: Exception) {
+                null
+            }
+            main.post { done.accept(if (passwordsEnabled) entries else emptyList()) }
+        }
+    }
+
+    fun readSavedPassword(id: String, done: Consumer<String?>) {
+        worker.execute {
+            val password = try {
+                if (passwordsEnabled) loginStore().get(id)?.password else null
+            } catch (_: Exception) {
+                null
+            }
+            main.post { done.accept(if (passwordsEnabled) password else null) }
+        }
+    }
+
     fun saveLogin(login: Autocomplete.LoginEntry, done: Consumer<Boolean>) {
         worker.execute {
             val success = try {
@@ -447,10 +475,7 @@ class MozillaSync private constructor(private val context: Context) {
         savePages("received", received)
     }
 
-    fun linked(spaceId: String): Boolean {
-        val uid = prefs.getString("uid", null) ?: return false
-        return spaceId.startsWith(DesktopSpaces.prefix(uid))
-    }
+    val desktopUid get() = if (connected) prefs.getString("uid", null) else null
 
     fun merged(count: Int) {
         desktopStatus = when (count) {
@@ -459,14 +484,17 @@ class MozillaSync private constructor(private val context: Context) {
             else -> "$count Spaces synced · Tap to refresh"
         }
         desktopRecords = null
+        desktopAcknowledged = null
         prefs.edit().putString("spacesStatus", desktopStatus).apply()
     }
 
     @JvmName("sync")
-    internal fun sync(local: List<Page>, mobile: List<WorkspaceStore.Shortcut>, localRecords: String,
+    internal fun sync(local: List<Page>, mobile: List<WorkspaceStore.Shortcut>, localLayout: DesktopLayoutSync.Snapshot?,
+                      layoutBaseline: String,
                       spacesOnly: Boolean, scheduled: Boolean, done: Consumer<String?>) = run(done) {
         desktopRecords = null
         desktopAccount = null
+        desktopAcknowledged = null
         bookmarksRefreshed = false
         check(connected)
         val client = client()
@@ -480,8 +508,10 @@ class MozillaSync private constructor(private val context: Context) {
             val uid = client.getProfile().uid
             desktopAccount = uid
             prefs.edit().putString("uid", uid).apply()
-            desktopRecords = SpacesStorage(auth).exchange(DesktopSpaces.additions(localRecords, uid))
-            "Desktop layout received"
+            val exchange = SpacesStorage(auth).exchange(localLayout?.takeIf { it.account() == uid }, layoutBaseline)
+            desktopRecords = exchange.records
+            desktopAcknowledged = exchange.acknowledged
+            "Desktop layout synced"
         } catch (unavailable: SpacesStorage.Unavailable) {
             unavailable.message ?: "Desktop Zen → Settings → Sync Settings → Spaces → Sync Now"
         } catch (failure: Exception) {

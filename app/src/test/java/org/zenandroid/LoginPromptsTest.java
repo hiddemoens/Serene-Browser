@@ -1,0 +1,93 @@
+package org.zenandroid;
+
+import static org.junit.Assert.*;
+import static org.robolectric.Shadows.shadowOf;
+
+import android.app.Activity;
+import android.content.Context;
+import android.os.Looper;
+import android.view.View;
+
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.mozilla.geckoview.Autocomplete;
+import org.mozilla.geckoview.GeckoSession;
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.AutocompleteRequest;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
+
+import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicReference;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 35)
+public class LoginPromptsTest {
+    private static final String ORIGIN = "https://example.test";
+
+    private static final class Request<T extends Autocomplete.Option<?>> extends AutocompleteRequest<T> {
+        Request(T[] options) {
+            super("test", options, null);
+        }
+    }
+
+    @Test public void notNowSkipsPasswordFillUntilLeavingOrReloadingPage() {
+        try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity activity = controller.get();
+            activity.getSharedPreferences("mozilla", Context.MODE_PRIVATE).edit()
+                    .putString("account", "test").putString("wrappedLoginKey", "test").commit();
+            GeckoSession tab = new GeckoSession();
+            var active = new AtomicReference<>(tab);
+            var url = new AtomicReference<>(ORIGIN + "/login");
+            var sheets = new ArrayList<ZenSheet>();
+            ZenChrome ui = new ZenChrome(activity);
+            LoginPrompts prompts = new LoginPrompts(MozillaSync.get(activity), active::get, url::get, title -> {
+                ZenSheet sheet = new ZenSheet(activity, ui, ZenChrome.TEXT,
+                        new SpaceBackdrop(0, new int[0], false, false, null), false, true,
+                        new View(activity), title);
+                sheets.add(sheet);
+                return sheet;
+            }, (type, saved) -> fail("No save was selected"));
+            var login = new Autocomplete.LoginEntry.Builder()
+                    .guid("login").origin(ORIGIN).username("user").password("example").build();
+            var fill = new Autocomplete.LoginSelectOption[]{new Autocomplete.LoginSelectOption(login)};
+            var first = new Request<>(fill);
+            prompts.onLoginSelect(tab, first);
+            ZenSheet sheet = sheets.get(0);
+            View notNow = sheet.body.getChildAt(2);
+            assertEquals("Not now", notNow.getContentDescription());
+            notNow.performClick();
+            shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(first.isComplete());
+            assertFalse(sheet.isShowing());
+
+            var refocus = new Request<>(fill);
+            prompts.onLoginSelect(tab, refocus);
+            assertTrue(refocus.isComplete());
+            assertEquals(1, sheets.size());
+
+            var save = new Request<>(new Autocomplete.LoginSaveOption[]{new Autocomplete.LoginSaveOption(login)});
+            prompts.onLoginSave(tab, save);
+            assertEquals(2, sheets.size());
+            sheets.get(1).dismiss();
+
+            GeckoSession otherTab = new GeckoSession();
+            active.set(otherTab);
+            prompts.onLoginSelect(otherTab, new Request<>(fill));
+            assertEquals(3, sheets.size());
+            sheets.get(2).dismiss();
+
+            active.set(tab);
+            prompts.onPageStart(tab);
+            prompts.onLoginSelect(tab, new Request<>(fill));
+            assertEquals(4, sheets.size());
+            sheets.get(3).body.getChildAt(2).performClick();
+            shadowOf(Looper.getMainLooper()).idle();
+
+            url.set(ORIGIN + "/other-login");
+            prompts.onLoginSelect(tab, new Request<>(fill));
+            assertEquals(5, sheets.size());
+            sheets.get(4).dismiss();
+        }
+    }
+}

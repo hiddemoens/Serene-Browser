@@ -63,7 +63,11 @@ final class WorkspaceStore {
             };
         }
     }
-    record Shortcut(String id, String title, String url, String containerId) {
+    record Shortcut(String id, String title, String url, String containerId, String customIcon) {
+        Shortcut(String id, String title, String url, String containerId) {
+            this(id, title, url, containerId, "");
+        }
+
         Shortcut(String title, String url, String containerId) {
             this(UUID.randomUUID().toString(), title, url, containerId);
         }
@@ -106,9 +110,13 @@ final class WorkspaceStore {
     Space active;
     String searchEngine;
     private final SharedPreferences preferences;
+    final String desktopDeviceId;
 
     WorkspaceStore(SharedPreferences preferences) {
         this.preferences = preferences;
+        String deviceId = preferences.getString("desktopDeviceId", null);
+        desktopDeviceId = deviceId != null ? deviceId : UUID.randomUUID().toString();
+        if (deviceId == null) preferences.edit().putString("desktopDeviceId", desktopDeviceId).apply();
         searchEngine = preferences.getString("search", "DuckDuckGo");
         String raw = preferences.getString("layout", null);
         try {
@@ -179,7 +187,7 @@ final class WorkspaceStore {
     }
 
     private boolean demoTiles(List<Shortcut> tiles) {
-        if (tiles.isEmpty()) return true;
+        if (tiles == null || tiles.isEmpty()) return true;
         String[] titles = {"Gmail", "YouTube", "GitHub", "Calendar"};
         String[] urls = {"https://mail.google.com/", "https://www.youtube.com/",
                 "https://github.com/", "https://calendar.google.com/"};
@@ -188,6 +196,30 @@ final class WorkspaceStore {
             if (!tiles.get(i).title().equals(titles[i]) || !tiles.get(i).url().equals(urls[i])) return false;
         }
         return true;
+    }
+
+    boolean demoSpace(Space space) {
+        return space.starter && space.pins.isEmpty() && demoTiles(essentials.get(space.containerId))
+                && (original(space, "Personal", "personal", 0) || original(space, "Work", "work", 1));
+    }
+
+    String desktopOwner(String id) { return preferences.getString("desktopOwner." + id, null); }
+
+    boolean usesContainer(String id) {
+        List<Shortcut> tiles = essentials.get(id);
+        return spaces.stream().anyMatch(s -> s.containerId.equals(id) || s.pins.stream().anyMatch(t -> t.containerId().equals(id))
+                || s.pages.stream().anyMatch(t -> t.containerId().equals(id)))
+                || history.stream().anyMatch(t -> t.containerId().equals(id))
+                || bookmarks.stream().anyMatch(t -> t.containerId().equals(id))
+                || tiles != null && !tiles.isEmpty();
+    }
+
+    String desktopBaseline(String uid) { return preferences.getString("desktopBaseline." + uid, "[]"); }
+
+    void acknowledgeDesktop(String uid, JSONArray baseline, java.util.Collection<String> localIds) {
+        var editor = preferences.edit().putString("desktopBaseline." + uid, baseline.toString());
+        for (String id : localIds) if (!id.startsWith("desktop:")) editor.putString("desktopOwner." + id, uid);
+        editor.apply();
     }
 
     // Retire only untouched placeholders. Names alone never identify a Space or a cookie jar.

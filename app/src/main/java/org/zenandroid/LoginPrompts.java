@@ -6,6 +6,7 @@ import org.mozilla.geckoview.GeckoSession;
 
 import java.net.URI;
 import java.util.Locale;
+import java.util.WeakHashMap;
 import java.util.function.Supplier;
 
 /** Gecko storage is runtime-wide. Only offer form data for the visible, non-private HTTPS page. */
@@ -16,6 +17,7 @@ final class LoginPrompts implements Autocomplete.StorageDelegate, GeckoSession.P
     private final Supplier<String> url;
     private final SheetFactory sheets;
     private final java.util.function.BiConsumer<String, Boolean> saved;
+    private final WeakHashMap<GeckoSession, String> skippedLoginFill = new WeakHashMap<>();
 
     LoginPrompts(MozillaSync sync, Supplier<GeckoSession> active, Supplier<String> url,
                  SheetFactory sheets, java.util.function.BiConsumer<String, Boolean> saved) {
@@ -68,6 +70,10 @@ final class LoginPrompts implements Autocomplete.StorageDelegate, GeckoSession.P
         return prompt(session, request, false, false);
     }
 
+    void onPageStart(GeckoSession session) {
+        skippedLoginFill.remove(session);
+    }
+
     @Override public GeckoResult<PromptResponse> onLoginSave(GeckoSession session,
             AutocompleteRequest<Autocomplete.LoginSaveOption> request) {
         return prompt(session, request, true, false);
@@ -97,6 +103,10 @@ final class LoginPrompts implements Autocomplete.StorageDelegate, GeckoSession.P
             GeckoSession session, AutocompleteRequest<T> request, boolean save, boolean address) {
         String page = origin(session, address);
         if (page == null) return GeckoResult.fromValue(request.dismiss());
+        String loginPage = !save && !address ? url.get() : null;
+        if (loginPage != null && loginPage.equals(skippedLoginFill.get(session))) {
+            return GeckoResult.fromValue(request.dismiss());
+        }
         GeckoResult<PromptResponse> result = new GeckoResult<>();
         ZenSheet menu = null;
         for (T choice : request.options) {
@@ -132,7 +142,11 @@ final class LoginPrompts implements Autocomplete.StorageDelegate, GeckoSession.P
         }
         if (menu == null) return GeckoResult.fromValue(request.dismiss());
         ZenSheet dialog = menu;
-        dialog.row(R.drawable.ic_close, "Not now", true, () -> {});
+        dialog.row(R.drawable.ic_close, "Not now", true, () -> {
+            if (loginPage != null && session == active.get() && loginPage.equals(url.get())) {
+                skippedLoginFill.put(session, loginPage);
+            }
+        });
         dialog.onClose(() -> {
             if (!request.isComplete()) result.complete(request.dismiss());
         });

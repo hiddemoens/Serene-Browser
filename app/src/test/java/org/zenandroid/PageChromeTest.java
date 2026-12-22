@@ -5,6 +5,8 @@ import static org.mozilla.geckoview.PanZoomController.*;
 
 import android.app.Activity;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.LinearLayout;
@@ -21,6 +23,29 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public class PageChromeTest {
+    @Test public void searchBubbleReturnsOnFirstUpwardScrollFarFromTop() {
+        var scroll = new BrowserActivity.ToolbarScroll();
+        scroll.reset(300);
+        assertTrue(scroll.hiddenAfterScroll(false, 304, 2, 8));
+        assertTrue(scroll.hiddenAfterScroll(true, 450, 2, 8));
+        assertTrue(scroll.hiddenAfterScroll(true, 448, 2, 8));
+        assertFalse(scroll.hiddenAfterScroll(true, 445, 2, 8));
+        assertFalse(scroll.hiddenAfterScroll(false, 445, 2, 8));
+        assertTrue(scroll.hiddenAfterScroll(false, 449, 2, 8));
+        assertFalse(scroll.hiddenAfterScroll(true, 0, 2, 8));
+    }
+
+    @Test public void systemBarColorUsesPageEdgeAndIgnoresSmallHighlights() {
+        Bitmap sample = Bitmap.createBitmap(9, 2, Bitmap.Config.ARGB_8888);
+        assertNull(PageView.topEdgeColor(sample));
+        for (int x = 0; x < sample.getWidth(); x++) sample.setPixel(x, 1, Color.RED);
+        int header = Color.rgb(27, 74, 84);
+        for (int x = 1; x < 8; x++) sample.setPixel(x, 0, header);
+        sample.setPixel(4, 0, Color.WHITE);
+        assertEquals(Integer.valueOf(header), PageView.topEdgeColor(sample));
+        sample.recycle();
+    }
+
     @Test public void onlyPullAtAnOverscrollableTop() {
         assertTrue(PageView.canPull(INPUT_RESULT_HANDLED, SCROLLABLE_FLAG_BOTTOM, OVERSCROLL_FLAG_VERTICAL));
         assertFalse(PageView.canPull(INPUT_RESULT_HANDLED, SCROLLABLE_FLAG_TOP, OVERSCROLL_FLAG_VERTICAL));

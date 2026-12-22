@@ -32,6 +32,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 final class SiteIcons {
+    private static final String PICKER = "chrome://browser/skin/zen-icons/selectable/";
+    private static final int MAX_EMBEDDED_ICON = 4194304;
     private final GeckoWebExecutor web;
     private final File cache;
     private final ExecutorService decoder = Executors.newSingleThreadExecutor();
@@ -64,7 +66,67 @@ final class SiteIcons {
 
     private static void display(ImageView view, Bitmap bitmap) {
         view.setImageBitmap(bitmap);
-        ((android.view.View) view.getTag()).setVisibility(android.view.View.INVISIBLE);
+        if (view.getTag() instanceof android.view.View placeholder)
+            placeholder.setVisibility(android.view.View.INVISIBLE);
+    }
+
+    static int pickerDrawable(Context context, String icon) {
+        if (!icon.startsWith(PICKER)) return 0;
+        String file = icon.substring(PICKER.length());
+        if (!file.matches("[a-z0-9-]+\\.svg")) return 0;
+        String resource = "zen_picker_" + file.substring(0, file.length() - 4).replace('-', '_');
+        return context.getResources().getIdentifier(resource, "drawable", context.getPackageName());
+    }
+
+    static String customIcon(String icon) {
+        return icon.startsWith(PICKER) || (icon.startsWith("data:image/") && icon.length() <= MAX_EMBEDDED_ICON)
+                ? icon : "";
+    }
+
+    boolean bindCustom(ImageView view, String icon, int tint) {
+        int resource = pickerDrawable(view.getContext(), icon);
+        if (resource != 0) {
+            view.setImageResource(resource);
+            view.setColorFilter(tint);
+            if (view.getTag() instanceof android.view.View placeholder)
+                placeholder.setVisibility(android.view.View.INVISIBLE);
+            return true;
+        }
+        if (decoder.isShutdown() || !icon.startsWith("data:image/") || icon.length() > MAX_EMBEDDED_ICON)
+            return false;
+        view.clearColorFilter();
+        String key = "custom:" + UUID.nameUUIDFromBytes(icon.getBytes(StandardCharsets.UTF_8));
+        Bitmap decoded = icons.get(key);
+        if (decoded != null) display(view, decoded);
+        else {
+            var listeners = waiting.computeIfAbsent(key, ignored -> new java.util.ArrayList<>());
+            listeners.removeIf(ref -> ref.get() == null);
+            listeners.add(new java.lang.ref.WeakReference<>(view));
+            if (requested.add(key)) decoder.execute(() -> {
+                Bitmap existing = cached(key);
+                Bitmap glyph = existing == null ? textIcon(icon) : existing;
+                if (glyph != null) store(key, glyph);
+                else ui.post(() -> decodeImage(key, icon, () -> {
+                    waiting.remove(key);
+                    requested.remove(key);
+                }));
+            });
+        }
+        return true;
+    }
+
+    void bindSpace(ImageView view, String icon, int tint) {
+        if (bindCustom(view, icon, tint)) return;
+        if (icon.isEmpty() || icon.length() > 32
+                || icon.codePoints().anyMatch(c -> c < 0x2300 && c != 0x200d)) return;
+        String key = "space:" + tint + ":" + icon;
+        Bitmap bitmap = icons.get(key);
+        if (bitmap == null) {
+            bitmap = glyph(icon, tint);
+            icons.put(key, bitmap);
+        }
+        view.clearColorFilter();
+        display(view, bitmap);
     }
 
     void bind(ImageView view, String url, String tileId) {
@@ -111,6 +173,7 @@ final class SiteIcons {
         if (bitmap == null || decoder.isShutdown()) return;
         icons.put(key, bitmap);
         ui.post(() -> {
+            if (key.startsWith("custom:")) requested.remove(key);
             var views = waiting.remove(key);
             if (views != null) for (var ref : views) {
                 ImageView view = ref.get();
@@ -127,7 +190,7 @@ final class SiteIcons {
     }
 
     // Ignore external icon URLs. Only the Essential’s own origin can supply a missing favicon.
-    void importIcons(String records, String uid) {
+    void importIcons(String records, String uid, java.util.Map<String, String> aliases) {
         if (decoder.isShutdown()) return;
         decoder.execute(() -> {
             try {
@@ -138,10 +201,12 @@ final class SiteIcons {
                     if (!"tab".equals(record.optString("kind"))) continue;
                     JSONObject data = record.optJSONObject("data");
                     if (data == null || !data.optBoolean("pinned")) continue;
-                    String key = DesktopSpaces.prefix(uid) + record.getString("id");
+                    if (data.optBoolean("hasStaticIcon") && !customIcon(data.optString("icon")).isEmpty()) continue;
+                    String id = record.getString("id");
+                    String key = aliases.getOrDefault(id, DesktopSpaces.prefix(uid) + id);
                     String icon = data.optString("icon");
                     String url = data.optString("url");
-                    if (!icon.startsWith("data:image/") || icon.length() > 4194304) {
+                    if (!icon.startsWith("data:image/") || icon.length() > MAX_EMBEDDED_ICON) {
                         missing++;
                         if (data.optBoolean("essential") && cached(key) == null && fallbackAllowed(url))
                             ui.post(() -> requestIcon(Uri.parse(url), key));
@@ -179,16 +244,21 @@ final class SiteIcons {
             if (!text.matches()) return null;
             String label = text.group(1).trim();
             if (label.isEmpty()) return null;
-            Bitmap bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
-            Canvas canvas = new Canvas(bitmap);
-            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            paint.setTextSize(80);
-            paint.setTextAlign(Paint.Align.CENTER);
-            paint.setColor(ZenChrome.TEXT);
-            if (paint.measureText(label) > 90) paint.setTextSize(80 * 90 / paint.measureText(label));
-            canvas.drawText(label, 48, 48 - (paint.ascent() + paint.descent()) / 2, paint);
-            return bitmap;
+            return glyph(label, ZenChrome.TEXT);
         } catch (IllegalArgumentException invalid) { return null; }
+    }
+
+    private static Bitmap glyph(String label, int tint) {
+        Bitmap bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setTextSize(80);
+        paint.setTextAlign(Paint.Align.CENTER);
+        paint.setColor(tint);
+        float width = paint.measureText(label);
+        if (width > 90) paint.setTextSize(80 * 90 / width);
+        canvas.drawText(label, 48, 48 - (paint.ascent() + paint.descent()) / 2, paint);
+        return bitmap;
     }
 
     static boolean fallbackAllowed(String url) {

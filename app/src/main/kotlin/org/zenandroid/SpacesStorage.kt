@@ -22,6 +22,7 @@ internal class SpacesStorage(private val auth: SyncAuthInfo) {
 
     private data class Response(val body: String, val timestamp: String?, val next: String?)
     class Unavailable(message: String? = null) : Exception(message)
+    private class StaleSnapshot : Exception()
 
     private fun connect() {
         val tokenServer = auth.tokenserverUrl.trimEnd('/')
@@ -82,7 +83,7 @@ internal class SpacesStorage(private val auth: SyncAuthInfo) {
                 200 -> Unit
                 404 -> throw Unavailable()
                 401, 403 -> throw Unavailable("Mozilla denied Spaces access. Sign in again.")
-                412 -> throw Unavailable("Desktop changed during sync. Tap to refresh.")
+                412 -> throw StaleSnapshot()
                 429, 503 -> throw Unavailable("Mozilla Sync is busy. Try again later.")
                 else -> throw Unavailable("Mozilla Sync returned HTTP $status. Tap to retry.")
             }
@@ -94,9 +95,22 @@ internal class SpacesStorage(private val auth: SyncAuthInfo) {
         }
     }
 
-    /** Fetch a consistent snapshot. Only publish newly created pins in already known desktop Spaces. */
-    fun exchange(additions: List<JSONObject>): String {
+    data class Exchange(val records: String, val acknowledged: String?)
+
+    /** Fetch a consistent snapshot and conditionally commit local edits against that version. */
+    fun exchange(local: DesktopLayoutSync.Snapshot?, baseline: String): Exchange {
         connect()
+        repeat(3) {
+            try {
+                return exchangeSnapshot(local, baseline)
+            } catch (_: StaleSnapshot) {
+                // Re-read and rebase against the latest records before attempting another write.
+            }
+        }
+        throw Unavailable("Desktop changed during sync. Tap to refresh.")
+    }
+
+    private fun exchangeSnapshot(local: DesktopLayoutSync.Snapshot?, baseline: String): Exchange {
         val records = linkedMapOf<String, JSONObject>()
         var stamp: String? = null
         var offset: String? = null
@@ -115,29 +129,17 @@ internal class SpacesStorage(private val auth: SyncAuthInfo) {
         } while (!offset.isNullOrEmpty())
         val layout = records["layout"]?.optJSONObject("data") ?: throw Unavailable(
             "No layout yet. On desktop, open Settings → Sync Settings, turn on Spaces and click Sync Now.")
-        val spaces = layout.getJSONArray("spaces")
-        val destinations = (0 until spaces.length()).map { spaces.getString(it) }.toSet()
-        val batch = JSONArray()
-        for (addition in additions) {
-            val id = addition.getString("id")
-            val tab = addition.getJSONObject("data")
-            if (id in records || tab.optString("url").isBlank()) continue
-            if (tab.getBoolean("essential")) {
-                val context = tab.optString("containerGuid")
-                if (destinations.none { records[it]?.optJSONObject("data")?.optString("containerGuid") == context }) continue
-            } else if (tab.optString("workspaceUuid") !in destinations) continue
-            // The desktop applier handles tab records independently. Its next snapshot
-            // updates the layout order, avoiding overwrites of folders or split views.
-            batch.put(bundle.seal(addition))
-            records[id] = addition
-        }
-        if (batch.length() > 0) {
+        if (layout.getJSONArray("spaces").length() == 0) throw Unavailable("Desktop Zen has no synced Spaces.")
+        val plan = local?.let { DesktopLayoutSync.plan(it, JSONArray(baseline), records) }
+        if (plan != null && plan.writes().isNotEmpty()) {
+            val batch = JSONArray(plan.writes().map { bundle.seal(it) })
             val target = url("spaces?batch=true&commit=true")
             val response = request(target, authorization(target, "POST"), timestamp = stamp, body = batch.toString())
             val result = JSONObject(response.body)
             check(result.getJSONObject("failed").length() == 0 && result.getJSONArray("success").length() == batch.length())
+            for (record in plan.writes()) records[record.getString("id")] = record
         }
-        return JSONArray(records.values.toList()).toString()
+        return Exchange(JSONArray(records.values.toList()).toString(), plan?.acknowledged()?.toString())
     }
 }
 
