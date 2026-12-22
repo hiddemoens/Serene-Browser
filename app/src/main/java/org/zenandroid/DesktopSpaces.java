@@ -1,0 +1,206 @@
+package org.zenandroid;
+
+import static org.zenandroid.WorkspaceStore.*;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/** Merge a complete Zen snapshot while isolating different Mozilla accounts' cookie jars. */
+final class DesktopSpaces {
+    private DesktopSpaces() {}
+
+    static String prefix(String uid) {
+        return "desktop:" + uid + ":";
+    }
+
+    static List<JSONObject> additions(String raw, String uid) throws JSONException {
+        String prefix = prefix(uid);
+        JSONArray records = new JSONArray(raw);
+        List<JSONObject> additions = new ArrayList<>();
+        for (int i = 0; i < records.length(); i++) {
+            JSONObject record = records.getJSONObject(i);
+            if (!"tab".equals(record.getString("kind"))) continue;
+            String id = record.getString("id");
+            if (id.startsWith("desktop:")) continue;
+            JSONObject data = record.getJSONObject("data");
+            String container = data.getString("containerGuid");
+            if (!container.startsWith(prefix) || !webUrl(data.optString("url"))) continue;
+            if (!data.getBoolean("essential")) {
+                String space = data.getString("workspaceUuid");
+                if (!space.startsWith(prefix)) continue;
+                data.put("workspaceUuid", space.substring(prefix.length()));
+            }
+            String guid = container.substring(prefix.length());
+            data.put("containerGuid", guid.equals("default") ? JSONObject.NULL : guid);
+            additions.add(record);
+        }
+        return additions;
+    }
+
+    static int merge(WorkspaceStore store, String raw, String uid) throws JSONException {
+        String prefix = prefix(uid);
+        JSONArray snapshot = new JSONArray(raw);
+        Map<String, JSONObject> spaces = new LinkedHashMap<>();
+        Map<String, JSONObject> tabs = new LinkedHashMap<>();
+        Map<String, String> containers = new LinkedHashMap<>();
+        Map<String, JSONObject> styles = new LinkedHashMap<>();
+        JSONObject layout = null;
+        for (int i = 0; i < snapshot.length(); i++) {
+            JSONObject record = snapshot.getJSONObject(i);
+            if (record.optBoolean("deleted")) continue;
+            JSONObject data = record.optJSONObject("data");
+            if (data == null) continue;
+            String id = record.getString("id");
+            switch (record.getString("kind")) {
+                case "container" -> {
+                    containers.put(id, data.getString("name"));
+                    styles.put(id, data);
+                }
+                case "space" -> spaces.put(id, data);
+                case "tab" -> {
+                    if (data.optBoolean("pinned") && webUrl(data.optString("url"))) tabs.put(id, data);
+                }
+                case "layout" -> layout = data;
+            }
+        }
+        if (layout == null || spaces.isEmpty()) throw new JSONException("No Zen Spaces");
+        Map<String, Space> incoming = new LinkedHashMap<>();
+        Map<String, ArrayList<Shortcut>> tiles = new LinkedHashMap<>();
+        for (String id : ordered(layout.optJSONArray("spaces"), spaces.keySet())) {
+            JSONObject data = spaces.get(id);
+            String context = container(data, containers);
+            Space space = new Space(prefix + id, data.getString("name"), prefix + context,
+                    incoming.size() % ZenChrome.COLORS.length);
+            space.icon = data.isNull("icon") ? "" : data.optString("icon");
+            space.gradient = gradient(data.optJSONObject("theme"));
+            incoming.put(id, space);
+            for (String tabId : ordered(data.optJSONArray("children"), tabs.keySet())) {
+                JSONObject tab = tabs.get(tabId);
+                if (tab.optBoolean("essential") || !id.equals(tab.optString("workspaceUuid"))) continue;
+                space.pins.add(shortcut(prefix, tabId, tab, containers));
+            }
+        }
+        JSONObject layoutTiles = layout.optJSONObject("essentials");
+        for (JSONObject tab : tabs.values()) {
+            if (tab.optBoolean("essential")) container(tab, containers);
+        }
+        for (String context : containers.keySet()) {
+            ArrayList<Shortcut> items = new ArrayList<>();
+            JSONArray ids = layoutTiles == null ? null : layoutTiles.optJSONArray(context);
+            for (String id : ordered(ids, tabs.keySet())) {
+                JSONObject tab = tabs.get(id);
+                if (tab.optBoolean("essential") && context.equals(contextId(tab))) {
+                    items.add(shortcut(prefix, id, tab, containers));
+                }
+            }
+            tiles.put(prefix + context, items);
+        }
+
+        // Only mutate after the whole snapshot has been validated.
+        for (Map.Entry<String, String> entry : containers.entrySet()) {
+            String id = prefix + entry.getKey();
+            Container preset = new Container(entry.getKey(), entry.getValue());
+            JSONObject style = styles.get(entry.getKey());
+            Container value = new Container(id, entry.getValue(),
+                    style == null ? preset.icon() : style.optString("icon", preset.icon()),
+                    style == null ? preset.color() : style.optString("color", preset.color()));
+            int index = -1;
+            for (int i = 0; i < store.containers.size(); i++) {
+                if (store.containers.get(i).id().equals(id)) index = i;
+            }
+            if (index < 0) store.containers.add(value);
+            else store.containers.set(index, value);
+        }
+        for (Space space : incoming.values()) {
+            Space existing = store.spaces.stream().filter(item -> item.id.equals(space.id)).findFirst().orElse(null);
+            if (existing == null) store.spaces.add(space);
+            else {
+                existing.name = space.name;
+                existing.containerId = space.containerId;
+                existing.icon = space.icon;
+                existing.gradient = space.gradient;
+                mergeShortcuts(existing.pins, space.pins, prefix);
+            }
+        }
+        tiles.forEach((id, items) -> mergeShortcuts(store.essentialsFor(id), items, prefix));
+        store.reconcileStarters();
+        store.save();
+        return incoming.size();
+    }
+
+    static int[] gradient(JSONObject theme) {
+        JSONArray stops = theme == null ? null : theme.optJSONArray("gradientColors");
+        if (stops == null) return new int[0];
+        int[] colors = new int[Math.min(stops.length(), 8)];
+        int valid = 0;
+        for (int i = 0; i < colors.length; i++) {
+            JSONObject stop = stops.optJSONObject(i);
+            JSONArray c = stop == null ? null : stop.optJSONArray("c");
+            if (c == null || c.length() < 3) continue;
+            int r = c.optInt(0, -1), g = c.optInt(1, -1), b = c.optInt(2, -1);
+            if ((r | g | b) >>> 8 == 0) colors[valid++] = android.graphics.Color.rgb(r, g, b);
+        }
+        return java.util.Arrays.copyOf(colors, valid);
+    }
+
+    private static void mergeShortcuts(List<Shortcut> current, List<Shortcut> incoming, String prefix) {
+        Set<String> imported = new HashSet<>();
+        for (Shortcut item : incoming) imported.add(item.id().substring(prefix.length()));
+        current.removeIf(item -> item.id().startsWith(prefix) || imported.contains(item.id()));
+        current.addAll(0, incoming);
+    }
+
+    private static String contextId(JSONObject data) throws JSONException {
+        return data.isNull("containerGuid") ? "default" : data.getString("containerGuid");
+    }
+
+    private static String container(JSONObject data, Map<String, String> containers) throws JSONException {
+        String id = contextId(data);
+        containers.putIfAbsent(id, switch (id) {
+            case "default" -> "Default";
+            case "builtin-1" -> "Personal";
+            case "builtin-2" -> "Work";
+            case "builtin-3" -> "Banking";
+            case "builtin-4" -> "Shopping";
+            default -> "Desktop";
+        });
+        return id;
+    }
+
+    private static Shortcut shortcut(String prefix, String id, JSONObject data, Map<String, String> containers)
+            throws JSONException {
+        String url = data.getString("url");
+        String title = data.isNull("staticLabel") ? data.optString("title") : data.getString("staticLabel");
+        if (title.isEmpty()) title = URI.create(url).getHost();
+        return new Shortcut(prefix + id, title, url, prefix + container(data, containers));
+    }
+
+    private static List<String> ordered(JSONArray order, Set<String> ids) {
+        java.util.LinkedHashSet<String> result = new java.util.LinkedHashSet<>();
+        for (int i = 0; order != null && i < order.length(); i++) {
+            String id = order.optString(i);
+            if (ids.contains(id)) result.add(id);
+        }
+        result.addAll(ids);
+        return new ArrayList<>(result);
+    }
+
+    private static boolean webUrl(String value) {
+        try {
+            URI uri = URI.create(value);
+            return uri.getHost() != null && uri.getUserInfo() == null &&
+                    ("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()));
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+}

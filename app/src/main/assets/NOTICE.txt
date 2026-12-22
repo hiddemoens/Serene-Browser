@@ -1,0 +1,17 @@
+Zen Android is an independent, unofficial, noncommercial browser.
+Zen Browser wordmark and coral icon © Zen Browser contributors.
+https://github.com/zen-browser/branding-archive/tree/main/Official
+Rendered as PNG from Zen-Color-Coral.svg and zen_logo_full_wordmark_paper.svg.
+These assets are licensed under CC BY-NC-SA 4.0.
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+Site icons from Zen Browser and Mozilla Firefox (MPL 2.0).
+https://github.com/zen-browser/desktop/tree/dev/src/zen/images/favicons
+https://github.com/mozilla-firefox/firefox/tree/main/browser/extensions/newtab
+https://mozilla.org/MPL/2.0/
+Interface icons from Lucide. See Lucide-LICENSE.txt.
+
+Space and Container icons converted from Firefox Proton usercontext SVGs
+as shipped in Zen Browser, MPL 2.0.
+https://github.com/mozilla-firefox/firefox/tree/main/browser/components/contextualidentity/content
+https://mozilla.org/MPL/2.0/

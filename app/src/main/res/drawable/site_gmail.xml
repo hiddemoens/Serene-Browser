@@ -1,0 +1,11 @@
+<!-- Adapted from Zen Browser, MPL 2.0. https://mozilla.org/MPL/2.0/ -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="28dp" android:height="28dp"
+    android:viewportWidth="32" android:viewportHeight="32">
+    <path android:fillColor="#FFFFFF" android:pathData="M6 0H26Q32 0 32 6V26Q32 32 26 32H6Q0 32 0 26V6Q0 0 6 0"/>
+    <path android:fillColor="#4285F4" android:pathData="M6.18 24h3.27v-7.95l-4.54-3.4v9.98c0 .75.57 1.37 1.27 1.37Z"/>
+    <path android:fillColor="#34A853" android:pathData="M22.55 24h3.27c.7 0 1.27-.62 1.27-1.37v-9.98l-4.54 3.4V24Z"/>
+    <path android:fillColor="#FBBC04" android:pathData="M22.55 10.25v5.8l4.54-3.4v-2.1c0-1.67-1.9-2.62-3.24-1.62l-1.3.97Z"/>
+    <path android:fillColor="#EA4335" android:pathData="M9.45 16.05v-5.8L16 15.16l6.55-4.91v5.8L16 20.96l-6.55-4.91Z"/>
+    <path android:fillColor="#C5221F" android:pathData="M4.91 10.55v2.1l4.54 3.4v-5.8l-1.3-.97c-1.34-1-3.24-.05-3.24 1.62Z"/>
+</vector>
