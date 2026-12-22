@@ -2,6 +2,8 @@ package org.zenandroid;
 
 import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
+import static org.robolectric.util.ReflectionHelpers.callConstructor;
+import static org.robolectric.util.ReflectionHelpers.ClassParameter.from;
 
 import android.app.Activity;
 import android.content.Context;
@@ -41,7 +43,8 @@ public class LoginPromptsTest {
             var url = new AtomicReference<>(ORIGIN + "/login");
             var sheets = new ArrayList<ZenSheet>();
             ZenChrome ui = new ZenChrome(activity);
-            LoginPrompts prompts = new LoginPrompts(MozillaSync.get(activity), active::get, url::get, title -> {
+            var sync = callConstructor(MozillaSync.class, from(Context.class, activity.getApplicationContext()));
+            LoginPrompts prompts = new LoginPrompts(sync, active::get, url::get, title -> {
                 ZenSheet sheet = new ZenSheet(activity, ui, ZenChrome.TEXT,
                         new SpaceBackdrop(0, new int[0], false, false, null), false, true,
                         new View(activity), title);

@@ -1,5 +1,7 @@
 package org.zenandroid;
 
+import android.content.Context;
+
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mozilla.geckoview.Autocomplete;
@@ -13,6 +15,8 @@ import java.util.List;
 import java.util.Set;
 
 import static org.junit.Assert.*;
+import static org.robolectric.util.ReflectionHelpers.callConstructor;
+import static org.robolectric.util.ReflectionHelpers.ClassParameter.from;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
@@ -22,8 +26,8 @@ public class SyncDataTest {
     @Test public void allOptionalEnginesRequireAnAccountAndExplicitOptIn() {
         var app = RuntimeEnvironment.getApplication();
         var prefs = app.getSharedPreferences("mozilla", 0);
-        var sync = MozillaSync.get(app);
         prefs.edit().clear().putString("account", "test").apply();
+        var sync = callConstructor(MozillaSync.class, from(Context.class, app));
         assertFalse(sync.getBookmarksEnabled());
         assertFalse(sync.getHistoryEnabled());
         assertFalse(sync.getPasswordsEnabled());
