@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
-    <application android:label="Zen Android" android:allowBackup="false"
+    <application android:label="Zen Android" android:icon="@drawable/ic_zen_android" android:allowBackup="false"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="true">
         <activity android:name=".BrowserActivity" android:exported="true"
