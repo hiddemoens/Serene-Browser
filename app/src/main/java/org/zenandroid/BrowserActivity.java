@@ -51,7 +51,7 @@ public final class BrowserActivity extends ComponentActivity {
     private static final String BLANK = "about:blank";
     private static GeckoRuntime runtime;
 
-    private enum Screen { PAGE, SPACE, SETTINGS, SYNC, SPACES, CONTAINERS, BOOKMARKS, HISTORY }
+    private enum Screen { PAGE, SPACE, SETTINGS, APPEARANCE, BROWSING, PRIVACY, SITES, SYNC, SPACES, CONTAINERS, BOOKMARKS, HISTORY }
 
     private static final class SpaceTabs {
         final ArrayList<Tab> tabs = new ArrayList<>();
@@ -63,6 +63,7 @@ public final class BrowserActivity extends ComponentActivity {
         final String containerId;
         String url;
         String title = "";
+        boolean desktop;
         boolean canGoBack;
         boolean canGoForward;
 
@@ -76,6 +77,10 @@ public final class BrowserActivity extends ComponentActivity {
     private final HashMap<String, SpaceTabs> sessions = new HashMap<>();
     private WorkspaceStore store;
     private ZenChrome ui;
+    private BrowserPreferences prefs;
+    private Space privateSpace;
+    private LinearLayout findBar;
+    private GeckoSession findSession;
     private Screen screen = Screen.SPACE;
     private Screen returnFromSettings = Screen.SPACE;
     private LinearLayout root;
@@ -99,9 +104,12 @@ public final class BrowserActivity extends ComponentActivity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         ui = new ZenChrome(this);
+        prefs = new BrowserPreferences(this);
+        updateColors();
         store = new WorkspaceStore(getSharedPreferences("spaces", MODE_PRIVATE));
         if (runtime == null) runtime = GeckoRuntime.create(getApplicationContext());
 
+        prefs.applyRuntime(runtime);
         siteIcons = new SiteIcons(this, runtime);
         sync = MozillaSync.get(this);
         root = ui.column();
@@ -144,7 +152,8 @@ public final class BrowserActivity extends ComponentActivity {
         root.requestFocus();
         root.requestApplyInsets();
         restoreSpace();
-        show(Screen.SPACE);
+        show(prefs.choice("startup") == 1 && !BLANK.equals(current().url) ? Screen.PAGE : Screen.SPACE);
+        if (state == null) openExternal(getIntent());
     }
 
     private void setupToolbar() {
@@ -159,8 +168,9 @@ public final class BrowserActivity extends ComponentActivity {
         address.setPadding(0, 0, ui.dp(8), 0);
         address.setSingleLine();
         address.setSelectAllOnFocus(true);
-        address.setTextColor(TEXT);
-        address.setHintTextColor(MUTED);
+        address.setTextColor(ui.resolve(TEXT));
+        address.setSaveEnabled(false);
+        address.setHintTextColor(ui.resolve(MUTED));
         address.setTextSize(15);
         address.setHint("Search or enter address");
         address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
@@ -173,7 +183,7 @@ public final class BrowserActivity extends ComponentActivity {
                 hideKeyboard();
                 String destination = addressUrl(value);
                 if (screen == Screen.SPACE && !BLANK.equals(current().url)) {
-                    openTab(destination, store.active.containerId);
+                    openTab(destination, currentSpace().containerId);
                 } else {
                     current().url = destination;
                     current().session.loadUri(destination);
@@ -198,11 +208,120 @@ public final class BrowserActivity extends ComponentActivity {
         pageMenu = ui.icon(R.drawable.ic_menu, TEXT, "Page menu", this::showPageMenu);
         toolbar.addView(pageMenu, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
 
-        root.addView(toolbar, new LinearLayout.LayoutParams(-1, ui.dp(60)));
+        root.addView(toolbar, prefs.choice("toolbar") == 0 ? -1 : 0, new LinearLayout.LayoutParams(-1, ui.dp(60)));
+    }
+
+    private Space currentSpace() {
+        return privateSpace == null ? store.active : privateSpace;
+    }
+
+    private void enterPrivate() {
+        hideKeyboard();
+        snapshotTabs();
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        String id = UUID.randomUUID().toString();
+        privateSpace = new Space(id, "Private", id, 2);
+        openTab(BLANK, id);
+        show(Screen.SPACE);
+    }
+
+    private void discardPrivate() {
+        if (privateSpace == null) return;
+        closeFinder();
+        browser.releaseSession();
+        SpaceTabs owner = sessions.remove(privateSpace.id);
+        for (Tab tab : owner.tabs) if (tab.session.isOpen()) tab.session.close();
+        owner.tabs.clear();
+        owner.selected = null;
+        runtime.getStorageController().clearDataForSessionContext(privateSpace.containerId);
+        privateSpace = null;
+        address.setText("");
+    }
+
+    private void leavePrivate() {
+        hideKeyboard();
+        discardPrivate();
+        restoreSpace();
+        show(Screen.SPACE);
+        getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+    }
+
+    @Override protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        openExternal(intent);
+    }
+
+    private void openExternal(android.content.Intent intent) {
+        if (!android.content.Intent.ACTION_VIEW.equals(intent.getAction())) return;
+        String link = intent.getDataString();
+        if (link == null || !isWebUrl(link) || Uri.parse(link).getUserInfo() != null) return;
+        hideKeyboard();
+        openTab(link, currentSpace().containerId);
+        show(Screen.PAGE);
+    }
+
+    private void openFinder(GeckoSession session) {
+        closeFinder();
+        findSession = session;
+        var finder = session.getFinder();
+        finder.setDisplayFlags(GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL);
+        findBar = ui.row();
+        findBar.setPadding(ui.dp(14), 0, ui.dp(8), 0);
+        EditText query = new EditText(this);
+        query.setHint("Find in page");
+        query.setSingleLine();
+        query.setSaveEnabled(false);
+        query.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        query.setTextColor(ui.resolve(TEXT));
+        query.setHintTextColor(ui.resolve(MUTED));
+        query.setTextSize(15);
+        query.setBackground(null);
+        TextView result = ui.text("", 13, MUTED);
+        Consumer<Boolean> search = backwards -> {
+            String term = query.getText().toString();
+            if (term.isEmpty()) {
+                result.setText("");
+                finder.clear();
+                return;
+            }
+            finder.find(term, backwards ? GeckoSession.FINDER_FIND_BACKWARDS : GeckoSession.FINDER_FIND_FORWARD)
+                    .accept(match -> runOnUiThread(() -> {
+                        if (match != null && findSession == session && query.getText().toString().equals(term))
+                            result.setText(match.current + "/" + match.total);
+                    }), failure -> runOnUiThread(() -> result.setText("")));
+        };
+        query.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence t, int s, int c, int a) {}
+            public void onTextChanged(CharSequence t, int s, int b, int c) {}
+            public void afterTextChanged(android.text.Editable t) { search.accept(false); }
+        });
+        query.setOnEditorActionListener((view, action, event) -> {
+            search.accept(false);
+            return true;
+        });
+        findBar.addView(query, new LinearLayout.LayoutParams(0, -1, 1));
+        findBar.addView(result);
+        findBar.addView(ui.icon(R.drawable.ic_back, TEXT, "Previous match", () -> search.accept(true)), square(46));
+        findBar.addView(ui.icon(R.drawable.ic_next, TEXT, "Next match", () -> search.accept(false)), square(46));
+        findBar.addView(ui.icon(R.drawable.ic_close, TEXT, "Close find", this::closeFinder), square(46));
+        toolbar.setVisibility(View.GONE);
+        root.addView(findBar, new LinearLayout.LayoutParams(-1, ui.dp(54)));
+        query.requestFocus();
+        query.post(() -> getSystemService(InputMethodManager.class).showSoftInput(query, 0));
+    }
+
+    private void closeFinder() {
+        if (findBar == null) return;
+        if (findSession.isOpen()) findSession.getFinder().clear();
+        root.removeView(findBar);
+        findBar = null;
+        findSession = null;
+        toolbar.setVisibility(View.VISIBLE);
+        hideKeyboard();
     }
 
     private SpaceTabs tabs() {
-        return tabsFor(store.active);
+        return tabsFor(currentSpace());
     }
 
     private SpaceTabs tabsFor(Space space) {
@@ -214,7 +333,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void openTab(String url, String containerId) {
-        Tab tab = createTab(store.active, url, containerId);
+        Tab tab = createTab(currentSpace(), url, containerId);
         tab.session.open(runtime);
         select(tab);
         if (!BLANK.equals(url)) tab.session.loadUri(url);
@@ -223,8 +342,10 @@ public final class BrowserActivity extends ComponentActivity {
     private Tab createTab(Space space, String url, String containerId) {
         SpaceTabs owner = tabsFor(space);
         GeckoSession session = new GeckoSession(new GeckoSessionSettings.Builder()
-                .contextId(containerId).build());
+                .usePrivateMode(space == privateSpace).contextId(containerId).build());
         Tab tab = new Tab(session, containerId, url);
+        tab.desktop = prefs.enabled("desktop", false);
+        prefs.applySession(session, tab.desktop);
         owner.tabs.add(tab);
         session.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
             @Override public void onLocationChange(GeckoSession session, String url,
@@ -244,11 +365,11 @@ public final class BrowserActivity extends ComponentActivity {
             }
 
             @Override public GeckoResult<GeckoSession> onNewSession(GeckoSession session, String uri) {
-                if (uri == null || !isWebUrl(uri)) return GeckoResult.fromValue(null);
+                if (sessions.get(space.id) != owner || uri == null || !isWebUrl(uri) || !prefs.enabled("newWindows", true)) return GeckoResult.fromValue(null);
                 Tab child = createTab(space, uri, containerId);
-                if (store.active == space && current() == tab && screen == Screen.PAGE) {
+                if (currentSpace() == space && current() == tab && screen == Screen.PAGE) {
                     browser.post(() -> {
-                        if (store.active == space && current() == tab && screen == Screen.PAGE
+                        if (currentSpace() == space && current() == tab && screen == Screen.PAGE
                                 && child.session.isOpen()) select(child);
                     });
                 }
@@ -265,8 +386,9 @@ public final class BrowserActivity extends ComponentActivity {
             @Override public void onPageStop(GeckoSession session, boolean success) {
                 if (current() == tab) progress.setVisibility(View.GONE);
                 if (!success || !owner.tabs.contains(tab) || !isWebUrl(tab.url)) return;
+                if (session.getSettings().getUsePrivateMode()) return;
                 siteIcons.visited(tab.url);
-                store.visited(new Shortcut(tabTitle(tab), tab.url, tab.containerId));
+                if (prefs.enabled("history", true)) store.visited(new Shortcut(tabTitle(tab), tab.url, tab.containerId));
                 snapshotTabs();
                 scheduleChanges();
                 if (screen == Screen.SPACE && space == store.active && !address.hasFocus()) show(screen);
@@ -278,7 +400,7 @@ public final class BrowserActivity extends ComponentActivity {
             }
 
             @Override public void onContextMenu(GeckoSession session, int x, int y, ContextElement element) {
-                if (tab != current() || screen != Screen.PAGE
+                if (privateSpace != null || tab != current() || screen != Screen.PAGE
                         || element.linkUri == null || !isWebUrl(element.linkUri)) return;
                 new AlertDialog.Builder(BrowserActivity.this).setTitle("Open link")
                         .setItems(new String[]{"New tab", "New tab in Container"}, (dialog, index) -> {
@@ -309,10 +431,10 @@ public final class BrowserActivity extends ComponentActivity {
         if (tab == null) return;
         String value = screen == Screen.SPACE || BLANK.equals(tab.url) ? "" : tab.url;
         String host = Uri.parse(value).getHost();
-        address.setText(address.hasFocus() || host == null || value.startsWith("http://") ? value : host);
+        address.setText(prefs.enabled("fullUrl", false) || address.hasFocus() || host == null || value.startsWith("http://") ? value : host);
         if (address.hasFocus()) address.selectAll();
         int count = (int) tabs().tabs.stream().filter(item -> isWebUrl(item.url)).count();
-        tabsButton.setText(NumberFormat.getIntegerInstance().format(count));
+        tabsButton.setText(privateSpace == null ? NumberFormat.getIntegerInstance().format(count) : "P " + count);
         tabsButton.setContentDescription("Spaces and tabs, " + tabs().tabs.size() + " open");
     }
 
@@ -387,24 +509,36 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void show(Screen next) {
+        closeFinder();
         screen = next;
         int color = accent();
-        root.setBackground(new SpaceBackdrop(store.active, next == Screen.SPACE && tabs().tabs.size() < 5));
+        root.setBackground(new SpaceBackdrop(prefs.palette(currentSpace()), prefs.gradient(currentSpace()), ui.light,
+                prefs.enabled("art", true) && next == Screen.SPACE && tabs().tabs.size() < 5));
         progress.setVisibility(View.GONE);
         if (!address.hasFocus()) updateToolbar();
         browser.setVisibility(next == Screen.PAGE ? View.VISIBLE : View.INVISIBLE);
         chromePage.setVisibility(next == Screen.PAGE ? View.GONE : View.VISIBLE);
         toolbar.setVisibility(next == Screen.PAGE || next == Screen.SPACE ? View.VISIBLE : View.GONE);
         toolbar.setPadding(ui.dp(13), ui.dp(4), ui.dp(8), ui.dp(4));
-        tabsButton.setVisibility(next == Screen.SPACE && BLANK.equals(current().url) ? View.GONE : View.VISIBLE);
+        tabsButton.setVisibility(next == Screen.PAGE ? View.VISIBLE : View.GONE);
+        pageMenu.setVisibility(next == Screen.PAGE ? View.VISIBLE : View.GONE);
+        if (next == Screen.SPACE) toolbar.setPadding(ui.dp(15), ui.dp(4), ui.dp(15), ui.dp(6));
+        address.setImportantForAutofill(privateSpace == null ? View.IMPORTANT_FOR_AUTOFILL_AUTO : View.IMPORTANT_FOR_AUTOFILL_NO);
+        address.setHint(privateSpace == null ? "Search or enter address" : "Private search or address");
+        address.setImeOptions(EditorInfo.IME_ACTION_GO |
+                (privateSpace != null ? EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING : 0));
         tabsButton.setBackground(ui.ripple(next == Screen.SPACE ? SELECTED : TILE, 13));
-        tabsButton.setTextColor(next == Screen.SPACE ? color : TEXT);
+        tabsButton.setTextColor(privateSpace != null ? color : ui.resolve(TEXT));
         chromePage.removeAllViews();
 
         switch (next) {
             case PAGE -> { }
             case SPACE -> renderSpace();
             case SETTINGS -> renderSettings();
+            case APPEARANCE -> renderAppearance();
+            case BROWSING -> renderBrowsing();
+            case PRIVACY -> renderPrivacy();
+            case SITES -> renderSites();
             case SYNC -> renderSync();
             case SPACES -> renderSpaceSettings();
             case CONTAINERS -> renderContainers();
@@ -413,21 +547,24 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void renderSpace() {
-        Space space = store.active;
+        Space space = currentSpace();
         LinearLayout header = ui.row();
         header.setPadding(ui.dp(20), ui.dp(8), ui.dp(12), ui.dp(6));
         ImageView wordmark = new ImageView(this);
         wordmark.setImageResource(R.drawable.zen_wordmark);
+        if (ui.light) wordmark.setColorFilter(ui.resolve(TEXT));
         wordmark.setScaleType(ImageView.ScaleType.FIT_START);
         wordmark.setContentDescription("Zen Android");
         header.addView(wordmark, new LinearLayout.LayoutParams(0, ui.dp(31), 1));
-        header.addView(ui.icon(R.drawable.ic_settings, TEXT, "Settings", this::openSettings), square(48));
+        if (privateSpace == null) {
+            header.addView(ui.icon(R.drawable.ic_settings, TEXT, "Settings", this::openSettings), square(48));
+        }
         chromePage.addView(header);
 
         SpaceGestureFrame swipe = new SpaceGestureFrame();
         LinearLayout list = scrollBody(swipe, 17);
         chromePage.addView(swipe, new LinearLayout.LayoutParams(-1, 0, 1));
-        ArrayList<Shortcut> tiles = store.essentialsFor(space.containerId);
+        ArrayList<Shortcut> tiles = privateSpace == null ? store.essentialsFor(space.containerId) : new ArrayList<>();
         LinearLayout heading = ui.row();
         heading.addView(ui.icon(spaceIcon(space), MUTED, null, null), square(34));
         TextView title = ui.title(space.name, 19);
@@ -435,9 +572,13 @@ public final class BrowserActivity extends ComponentActivity {
         title.setPadding(ui.dp(5), 0, 0, 0);
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        heading.addView(ui.icon(R.drawable.ic_plus, MUTED, "Add Essential", this::addEssential), square(48));
+        if (privateSpace == null) heading.addView(ui.icon(R.drawable.ic_plus, MUTED, "Add Essential", this::addEssential), square(48));
         list.addView(heading);
-        if (!tiles.isEmpty()) addEssentials(list, tiles);
+        if (privateSpace != null) {
+            TextView privateHelp = ui.text("Swipe right to end this session and clear private site data.", 14, MUTED);
+            privateHelp.setPadding(ui.dp(7), ui.dp(10), ui.dp(7), ui.dp(10));
+            list.addView(privateHelp);
+        } else if (!tiles.isEmpty()) addEssentials(list, tiles);
         else list.addView(settingRow(R.drawable.ic_plus, "Add an Essential", null, this::addEssential));
         addDivider(list, 12);
         for (Shortcut pin : space.pins) addPin(list, space, pin);
@@ -447,7 +588,7 @@ public final class BrowserActivity extends ComponentActivity {
         newTab.addView(ui.icon(R.drawable.ic_plus, TEXT, null, null), square(42));
         newTab.addView(ui.title("New tab", 16), new LinearLayout.LayoutParams(0, -2, 1));
         ui.action(newTab, TILE, 15, () -> startNewTab(space.containerId));
-        newTab.setOnLongClickListener(view -> {
+        if (privateSpace == null) newTab.setOnLongClickListener(view -> {
             chooseContainerId("New tab in Container", this::startNewTab);
             return true;
         });
@@ -455,17 +596,24 @@ public final class BrowserActivity extends ComponentActivity {
         for (Tab tab : tabs().tabs) {
             if (isWebUrl(tab.url)) addTab(list, tab);
         }
-        if (store.spaces.size() > 1) {
+        {
             LinearLayout dots = ui.row();
             dots.setGravity(Gravity.CENTER);
-            dots.setContentDescription("Space " + (store.spaces.indexOf(space) + 1) + " of " + store.spaces.size());
+            int total = store.spaces.size() + 1;
+            dots.setContentDescription("Space " + (privateSpace != null ? total : store.spaces.indexOf(space) + 1)
+                    + " of " + total + ", Private on the right");
             for (Space item : store.spaces) {
                 View dot = new View(this);
-                dot.setBackground(ui.surface(item == space ? TEXT : 0x55ffffff, 4));
+                dot.setBackground(ui.surface(item == space ? TEXT : ui.light ? 0x55000000 : 0x55ffffff, 4));
                 LinearLayout.LayoutParams size = square(item == space ? 7 : 5);
                 size.setMargins(ui.dp(4), 0, ui.dp(4), 0);
                 dots.addView(dot, size);
             }
+            ImageView privateDot = ui.icon(R.drawable.ic_private, privateSpace != null ? accent() : MUTED, null, null);
+            privateDot.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            privateDot.setAlpha(privateSpace == null ? .6f : 1f);
+            privateDot.setPadding(ui.dp(4), 0, 0, 0);
+            dots.addView(privateDot, new LinearLayout.LayoutParams(ui.dp(20), ui.dp(16)));
             chromePage.addView(dots, new LinearLayout.LayoutParams(-1, ui.dp(28)));
         }
     }
@@ -475,6 +623,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private int spaceIcon(Space space) {
+        if (space == privateSpace) return R.drawable.ic_private;
         if (space.icon.endsWith("/briefcase.svg")) return R.drawable.ic_work;
         if (space.icon.endsWith("/home.svg")) return R.drawable.ic_home;
         return store.container(space.containerId).drawable();
@@ -484,7 +633,7 @@ public final class BrowserActivity extends ComponentActivity {
         FrameLayout icon = new FrameLayout(this);
         TextView label = ui.title(monogram(url, title), size * 2 / 3);
         label.setGravity(Gravity.CENTER);
-        label.setBackground(ui.surface(tint(PANEL, COLORS[Math.floorMod(url.hashCode(), COLORS.length)], .35f), 8));
+        label.setBackground(ui.surface(tint(ui.resolve(PANEL), COLORS[Math.floorMod(url.hashCode(), COLORS.length)], .35f), 8));
         icon.addView(label, new FrameLayout.LayoutParams(-1, -1));
         ImageView image = new ImageView(this);
         image.setTag(label);
@@ -497,9 +646,10 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void addEssentials(LinearLayout list, ArrayList<Shortcut> tiles) {
-        for (int start = 0; start < tiles.size(); start += 4) {
+        int columns = prefs.columns();
+        for (int start = 0; start < tiles.size(); start += columns) {
             LinearLayout row = ui.row();
-            int end = Math.min(start + 4, tiles.size());
+            int end = Math.min(start + columns, tiles.size());
             for (int i = start; i < end; i++) {
                 Shortcut item = tiles.get(i);
                 FrameLayout tile = new FrameLayout(this);
@@ -578,8 +728,9 @@ public final class BrowserActivity extends ComponentActivity {
         LinearLayout open = ui.row();
         LinearLayout.LayoutParams mark = square(22);
         mark.setMargins(ui.dp(10), 0, ui.dp(11), 0);
-        open.addView(siteIcon(tab.url, tab.title, 22, null), mark);
-        LinearLayout text = rowText(tabTitle(tab), tab.containerId.equals(store.active.containerId) ? null : store.containerName(tab.containerId));
+        open.addView(privateSpace == null ? siteIcon(tab.url, tab.title, 22, null)
+                : ui.icon(R.drawable.ic_private, accent(), null, null), mark);
+        LinearLayout text = rowText(tabTitle(tab), tab.containerId.equals(currentSpace().containerId) ? null : store.containerName(tab.containerId));
         open.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
         open.setContentDescription(tabTitle(tab) + ", " + store.containerName(tab.containerId)
                 + " container" + (tab == current() ? ", current tab" : ""));
@@ -587,7 +738,7 @@ public final class BrowserActivity extends ComponentActivity {
             select(tab);
             show(Screen.PAGE);
         });
-        open.setOnLongClickListener(view -> {
+        if (privateSpace == null) open.setOnLongClickListener(view -> {
             tabActions(tab, open);
             return true;
         });
@@ -595,7 +746,7 @@ public final class BrowserActivity extends ComponentActivity {
         row.addView(ui.icon(R.drawable.ic_close, MUTED, "Close " + tabTitle(tab), () -> closeTab(tab)),
                 new LinearLayout.LayoutParams(ui.dp(48), -1));
         if (tab == current()) row.setBackground(ui.surface(SELECTED, 12));
-        list.addView(row, new LinearLayout.LayoutParams(-1, ui.dp(54)));
+        list.addView(row, new LinearLayout.LayoutParams(-1, ui.dp(prefs.enabled("compact", false) ? 48 : 56)));
     }
 
     private final class SpaceGestureFrame extends FrameLayout {
@@ -613,8 +764,8 @@ public final class BrowserActivity extends ComponentActivity {
                     super.onInitializeAccessibilityNodeInfo(host, info);
                     info.setScrollable(true);
                     info.removeAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
-                    if (store.spaces.indexOf(store.active) > 0) info.addAction(ACTION_SCROLL_BACKWARD);
-                    if (store.spaces.indexOf(store.active) + 1 < store.spaces.size()) info.addAction(ACTION_SCROLL_FORWARD);
+                    if (privateSpace != null || store.spaces.indexOf(store.active) > 0) info.addAction(ACTION_SCROLL_BACKWARD);
+                    if (privateSpace == null) info.addAction(ACTION_SCROLL_FORWARD);
                 }
 
                 @Override public boolean performAccessibilityAction(View host, int action, Bundle args) {
@@ -625,9 +776,15 @@ public final class BrowserActivity extends ComponentActivity {
         }
 
         private boolean moveBy(int step) {
-            int index = store.spaces.indexOf(store.active) + step;
-            if (index < 0 || index >= store.spaces.size()) return false;
-            switchSpace(store.spaces.get(index));
+            if (privateSpace != null) {
+                if (step > 0) return false;
+                leavePrivate();
+            } else {
+                int index = store.spaces.indexOf(store.active) + step;
+                if (index < 0) return false;
+                if (index == store.spaces.size()) enterPrivate();
+                else switchSpace(store.spaces.get(index));
+            }
             View panel = chromePage.getChildAt(1);
             panel.setTranslationX(step * ui.dp(42));
             panel.setAlpha(.5f);
@@ -677,17 +834,25 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void renderSettings() {
         LinearLayout body = settingsPage("Settings", returnFromSettings);
-        body.addView(settingRow(R.drawable.ic_sync, "Mozilla Sync",
-                sync.getConnected() ? "Connected" : "Sign in to sync tabs", () -> show(Screen.SYNC)));
+        LinearLayout syncRow = settingRow(R.drawable.ic_sync, "Mozilla Sync",
+                !sync.getConnected() ? "Sign in to sync with desktop Zen" :
+                sync.getLastSync() == 0 ? "Connected · Ready to sync" :
+                (sync.getAutomatic() ? "Automatic" : "Manual") + " · Last synced " +
+                        android.text.format.DateUtils.getRelativeTimeSpanString(sync.getLastSync()), () -> show(Screen.SYNC));
+        syncRow.setBackground(ui.ripple(TILE, 17));
+        body.addView(syncRow);
+        body.addView(section("Browser"));
+        body.addView(settingRow(R.drawable.ic_palette, "Appearance", null, () -> show(Screen.APPEARANCE)));
+        body.addView(settingRow(R.drawable.ic_sliders, "Browsing and search", null, () -> show(Screen.BROWSING)));
+        body.addView(settingRow(R.drawable.ic_shield, "Privacy and security", null, () -> show(Screen.PRIVACY)));
+        body.addView(settingRow(R.drawable.ic_globe, "Site settings", null, () -> show(Screen.SITES)));
+        addDivider(body, 10);
+        body.addView(section("Workspace"));
+        body.addView(settingRow(R.drawable.ic_space, "Spaces", null, () -> show(Screen.SPACES)));
+        body.addView(settingRow(R.drawable.ic_container, "Containers", null, () -> show(Screen.CONTAINERS)));
         body.addView(section("Library"));
         body.addView(settingRow(R.drawable.ic_bookmark, "Bookmarks", null, () -> openLibrary(Screen.BOOKMARKS)));
         body.addView(settingRow(R.drawable.ic_history, "History", null, () -> openLibrary(Screen.HISTORY)));
-        body.addView(section("Browsing"));
-        body.addView(settingRow(R.drawable.ic_search, "Search engine", store.searchEngine, this::chooseSearch));
-        body.addView(settingRow(R.drawable.ic_space, "Spaces", "Names, colors and default Containers",
-                () -> show(Screen.SPACES)));
-        body.addView(settingRow(R.drawable.ic_container, "Containers", "Separate site logins and storage",
-                () -> show(Screen.CONTAINERS)));
         addDivider(body, 20);
         TextView about = ui.text("Zen Android " + BuildConfig.VERSION_NAME + "  ·  Unofficial companion", 13, MUTED);
         about.setPadding(ui.dp(5), ui.dp(12), 0, ui.dp(12));
@@ -701,6 +866,199 @@ public final class BrowserActivity extends ComponentActivity {
             }
         });
         body.addView(about);
+    }
+
+    private void refreshPreferences(String key) {
+        updateColors();
+        prefs.applyRuntime(runtime);
+        for (SpaceTabs owner : sessions.values()) {
+            for (Tab tab : owner.tabs) {
+                if (key.equals("desktop")) tab.desktop = prefs.enabled("desktop", false);
+                prefs.applySession(tab.session, tab.desktop);
+            }
+        }
+        if (key.equals("theme") || key.equals("toolbar")) {
+            root.removeView(toolbar);
+            setupToolbar();
+        }
+        show(screen);
+    }
+
+    private void updateColors() {
+        ui.light = prefs.light(this);
+        androidx.core.view.WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView())
+                .setAppearanceLightStatusBars(ui.light);
+        androidx.core.view.WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView())
+                .setAppearanceLightNavigationBars(ui.light);
+    }
+
+    private void choose(LinearLayout body, int icon, String title, String key, String... values) {
+        int selected = prefs.choice(key);
+        body.addView(settingRow(icon, title, values[selected], () ->
+                new AlertDialog.Builder(this, ui.light ? android.R.style.Theme_Material_Light_Dialog_Alert
+                        : android.R.style.Theme_Material_Dialog_Alert)
+                        .setTitle(title).setSingleChoiceItems(values, selected, (dialog, index) -> {
+                            dialog.dismiss();
+                            prefs.choose(key, index);
+                            refreshPreferences(key);
+                        }).setNegativeButton("Cancel", null).show()));
+    }
+
+    private void toggle(LinearLayout body, int icon, String title, String subtitle, String key, boolean fallback) {
+        LinearLayout row = ui.row();
+        row.setMinimumHeight(ui.dp(subtitle == null ? 55 : 70));
+        row.setPadding(0, ui.dp(8), ui.dp(8), ui.dp(8));
+        row.addView(ui.icon(icon, accent(), null, null), new LinearLayout.LayoutParams(ui.dp(43), ui.dp(44)));
+        LinearLayout label = rowText(title, subtitle);
+        label.setPadding(0, 0, ui.dp(8), 0);
+        row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+        android.widget.Switch control = new android.widget.Switch(this);
+        boolean value = prefs.enabled(key, fallback);
+        control.setChecked(value);
+        control.setClickable(false);
+        control.setFocusable(false);
+        control.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        control.setThumbTintList(android.content.res.ColorStateList.valueOf(value ? accent() : ui.resolve(MUTED)));
+        control.setTrackTintList(android.content.res.ColorStateList.valueOf(
+                value ? (accent() & 0x00ffffff) | 0x77000000 : ui.resolve(LINE)));
+        row.addView(control);
+        row.setContentDescription(title + (value ? ", on" : ", off") + (subtitle == null ? "" : ", " + subtitle));
+        ui.action(row, Color.TRANSPARENT, 12, () -> {
+            prefs.enable(key, !value);
+            refreshPreferences(key);
+        });
+        body.addView(row);
+    }
+
+    private void renderAppearance() {
+        LinearLayout body = settingsPage("Appearance", Screen.SETTINGS);
+        body.addView(section("Browser theme"));
+        LinearLayout themes = ui.row();
+        String[] names = {"Dark", "Light", "System"};
+        int[] symbols = {R.drawable.ic_moon, R.drawable.ic_sun, R.drawable.ic_system};
+        for (int i = 0; i < names.length; i++) {
+            int index = i;
+            LinearLayout preview = ui.column();
+            preview.setGravity(Gravity.CENTER);
+            boolean selected = prefs.choice("theme") == i;
+            int color = selected ? accent() : ui.resolve(MUTED);
+            preview.addView(ui.icon(symbols[i], color, null, null), square(36));
+            TextView label = ui.text(names[i], 14, color);
+            label.setGravity(Gravity.CENTER);
+            preview.addView(label);
+            ui.action(preview, selected ? SELECTED : TILE, 15, () -> {
+                prefs.choose("theme", index);
+                refreshPreferences("theme");
+            });
+            preview.setSelected(selected);
+            preview.setContentDescription(names[i] + " theme");
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, ui.dp(82), 1);
+            size.setMargins(ui.dp(4), 0, ui.dp(4), ui.dp(6));
+            themes.addView(preview, size);
+        }
+        body.addView(themes);
+        body.addView(section(store.active.name + " · Space color"));
+        addSwatches(body, store.active);
+        toggle(body, R.drawable.ic_eye, "Landscape lines", "Show contour lines behind short tab lists", "art", true);
+        addDivider(body, 8);
+        body.addView(section("Layout"));
+        choose(body, R.drawable.ic_layout, "Essentials per row", "columns", "4", "3", "5");
+        choose(body, R.drawable.ic_toolbar, "Address bar", "toolbar", "Bottom", "Top");
+        toggle(body, R.drawable.ic_sliders, "Compact tabs", null, "compact", false);
+        body.addView(section("Websites"));
+        choose(body, R.drawable.ic_globe, "Website theme", "websiteTheme", "System", "Light", "Dark");
+        choose(body, R.drawable.ic_type, "Text size", "textSize", "System", "85%", "100%", "115%", "130%", "150%");
+    }
+
+    private void addSwatches(LinearLayout body, Space space) {
+        LinearLayout swatches = ui.row();
+        String key = "palette." + space.id;
+        for (int i = 0; i <= COLORS.length; i++) {
+            int index = i;
+            int color = i == 0 ? (space.gradient.length > 0 ? space.gradient[0] : COLORS[space.color]) : COLORS[i - 1];
+            FrameLayout target = new FrameLayout(this);
+            View circle = new View(this);
+            circle.setBackground(ui.surface(color, 19));
+            target.addView(circle, new FrameLayout.LayoutParams(ui.dp(36), ui.dp(36), Gravity.CENTER));
+            if (prefs.choice(key) == i || i == 0)
+                target.addView(ui.icon(prefs.choice(key) == i ? R.drawable.ic_check : R.drawable.ic_refresh,
+                        0xff211e2c, null, null), new FrameLayout.LayoutParams(ui.dp(36), ui.dp(36), Gravity.CENTER));
+            target.setContentDescription(i == 0 ? "Use Space default" : COLOR_NAMES[i - 1]);
+            target.setSelected(prefs.choice(key) == i);
+            ui.action(target, Color.TRANSPARENT, 20, () -> {
+                prefs.choose(key, index);
+                show(screen);
+            });
+            swatches.addView(target, new LinearLayout.LayoutParams(0, ui.dp(52), 1));
+        }
+        body.addView(swatches);
+        TextView detail = ui.text(prefs.choice(key) == 0 ?
+                (space.gradient.length > 0 ? "Using desktop colors" : "Using Space default") :
+                COLOR_NAMES[prefs.choice(key) - 1] + " · This device only", 13, MUTED);
+        detail.setPadding(ui.dp(10), 0, 0, ui.dp(8));
+        body.addView(detail);
+    }
+
+    private void renderBrowsing() {
+        LinearLayout body = settingsPage("Browsing and search", Screen.SETTINGS);
+        body.addView(section("General"));
+        body.addView(settingRow(R.drawable.ic_search, "Search engine", store.searchEngine, this::chooseSearch));
+        body.addView(settingRow(R.drawable.ic_globe, "Default browser", "Choose in Android settings", () -> {
+            try {
+                startActivity(new android.content.Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));
+            } catch (android.content.ActivityNotFoundException unavailable) {
+                toast("Open Android Settings → Apps → Default apps");
+            }
+        }));
+        body.addView(section("Tabs"));
+        choose(body, R.drawable.ic_tabs, "On startup", "startup", "Show current Space", "Continue last tab");
+        toggle(body, R.drawable.ic_toolbar, "Show full address", "Keep the complete URL visible on pages", "fullUrl", false);
+        toggle(body, R.drawable.ic_media, "Background audio", "Keep media playing when switching tabs", "backgroundAudio", true);
+        body.addView(section("Accessibility"));
+        toggle(body, R.drawable.ic_zoom, "Always allow zoom", "Allow pinch zoom even on sites that restrict it", "zoom", false);
+    }
+
+    private void renderPrivacy() {
+        LinearLayout body = settingsPage("Privacy and security", Screen.SETTINGS);
+        body.addView(section("Protection"));
+        choose(body, R.drawable.ic_shield, "Tracking protection", "tracking", "Standard", "Strict");
+        choose(body, R.drawable.ic_globe, "Cross-site cookies", "cookies", "Isolate by site", "Block third-party cookies");
+        toggle(body, R.drawable.ic_lock, "HTTPS-Only Mode", "Require encrypted connections for websites", "https", false);
+        toggle(body, R.drawable.ic_eye, "Global Privacy Control", "Ask sites not to sell or share your data", "gpc", false);
+        body.addView(section("On this device"));
+        toggle(body, R.drawable.ic_history, "Remember history", "Save visited pages in the local library", "history", true);
+        body.addView(settingRow(R.drawable.ic_trash, "Delete browsing data", "Choose history, cache or site data", this::clearData));
+    }
+
+    private void clearData() {
+        boolean[] selected = new boolean[3];
+        new AlertDialog.Builder(this).setTitle("Delete browsing data?")
+                .setMultiChoiceItems(new String[]{"Local browsing history", "Cached web content",
+                        "Cookies and site data in all Containers (signs you out of sites)"}, selected,
+                        (dialog, which, checked) -> selected[which] = checked)
+                .setNegativeButton("Cancel", null).setPositiveButton("Delete", (dialog, which) -> {
+                    if (selected[0]) {
+                        store.history.clear();
+                        store.save();
+                    }
+                    long flags = selected[1] ? org.mozilla.geckoview.StorageController.ClearFlags.ALL_CACHES : 0;
+                    if (selected[2]) flags |= org.mozilla.geckoview.StorageController.ClearFlags.SITE_DATA;
+                    if (flags != 0) runtime.getStorageController().clearData(flags)
+                            .accept(ignored -> toast("Browsing data deleted"), error -> toast("Could not clear site data"));
+                    else if (selected[0]) toast("Local history cleared");
+                }).show();
+    }
+
+    private void renderSites() {
+        LinearLayout body = settingsPage("Site settings", Screen.SETTINGS);
+        body.addView(section("Page behavior"));
+        toggle(body, R.drawable.ic_laptop, "Desktop site", "Request the desktop layout by default", "desktop", false);
+        toggle(body, R.drawable.ic_sliders, "JavaScript", "Allow sites to run scripts", "javascript", true);
+        toggle(body, R.drawable.ic_type, "Web fonts", "Use fonts supplied by websites", "fonts", true);
+        toggle(body, R.drawable.ic_tabs, "Allow new windows", "Open site requests in new tabs", "newWindows", true);
+        TextView note = ui.text("Reload open pages after changing these settings. Mozilla sign-in uses a separate session.", 14, MUTED);
+        note.setPadding(ui.dp(8), ui.dp(14), ui.dp(8), 0);
+        body.addView(note);
     }
 
     private void chooseSearch() {
@@ -756,7 +1114,7 @@ public final class BrowserActivity extends ComponentActivity {
             detail.setPadding(ui.dp(6), ui.dp(5), ui.dp(6), ui.dp(20));
             body.addView(detail);
             TextView signIn = ui.title(sync.getBusy() ? "Connecting…" : "Sign in with Mozilla", 16);
-            signIn.setTextColor(PANEL);
+            signIn.setTextColor(ui.resolve(PANEL));
             signIn.setGravity(Gravity.CENTER);
             ui.action(signIn, accent(), 16, this::startSignIn);
             signIn.setEnabled(!sync.getBusy());
@@ -770,7 +1128,7 @@ public final class BrowserActivity extends ComponentActivity {
                     last, this::syncNow));
             android.widget.Switch auto = new android.widget.Switch(this);
             auto.setText("Automatic sync");
-            auto.setTextColor(TEXT);
+            auto.setTextColor(ui.resolve(TEXT));
             auto.setTextSize(15);
             auto.setPadding(ui.dp(10), 0, ui.dp(8), 0);
             auto.setChecked(sync.getAutomatic());
@@ -889,9 +1247,9 @@ public final class BrowserActivity extends ComponentActivity {
                         Space previous = store.active;
                         int count = DesktopSpaces.merge(store, sync.getDesktopRecords(), sync.getDesktopAccount());
                         siteIcons.importIcons(sync.getDesktopRecords(), sync.getDesktopAccount());
-                        if (previous != store.active) restoreSpace();
+                        if (previous != store.active && privateSpace == null) restoreSpace();
                         for (String id : new ArrayList<>(sessions.keySet())) {
-                            if (store.spaces.stream().anyMatch(s -> s.id.equals(id))) continue;
+                            if ((privateSpace != null && id.equals(privateSpace.id)) || store.spaces.stream().anyMatch(s -> s.id.equals(id))) continue;
                             for (Tab tab : sessions.remove(id).tabs) if (tab.session.isOpen()) tab.session.close();
                         }
                         sync.merged(count);
@@ -1019,7 +1377,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void addDivider(LinearLayout list, int margin) {
         View divider = new View(this);
-        divider.setBackgroundColor(LINE);
+        divider.setBackgroundColor(ui.resolve(LINE));
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, ui.dp(1));
         size.setMargins(ui.dp(4), ui.dp(margin), ui.dp(4), ui.dp(3));
         list.addView(divider, size);
@@ -1059,10 +1417,9 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void chooseColor(Space space) {
         new AlertDialog.Builder(this).setTitle("Space color")
-                .setSingleChoiceItems(COLOR_NAMES, space.color, (dialog, index) -> {
+                .setSingleChoiceItems(COLOR_NAMES, prefs.palette(space), (dialog, index) -> {
                     dialog.dismiss();
-                    space.color = index;
-                    space.gradient = new int[0];
+                    prefs.choose("palette." + space.id, index + 1);
                     saveAndRefresh();
                 }).show();
     }
@@ -1114,27 +1471,6 @@ public final class BrowserActivity extends ComponentActivity {
         hideKeyboard();
         Tab tab = current();
         PopupMenu menu = new PopupMenu(this, pageMenu);
-        if (screen == Screen.SPACE) {
-            menu.getMenu().add("Bookmarks").setOnMenuItemClickListener(item -> {
-                openLibrary(Screen.BOOKMARKS);
-                return true;
-            });
-            menu.getMenu().add("History").setOnMenuItemClickListener(item -> {
-                openLibrary(Screen.HISTORY);
-                return true;
-            });
-            menu.getMenu().add("New Space").setOnMenuItemClickListener(item -> {
-                createSpace();
-                return true;
-            });
-            menu.getMenu().add("New tab in Container").setOnMenuItemClickListener(item -> {
-                chooseContainerId("New tab in Container", this::startNewTab);
-                return true;
-            });
-            menu.show();
-            return;
-        }
-        menu.getMenu().add(store.containerName(tab.containerId) + " container").setEnabled(false);
         menu.getMenu().add("Back").setEnabled(tab.canGoBack).setOnMenuItemClickListener(item -> {
             tab.session.goBack();
             return true;
@@ -1147,6 +1483,17 @@ public final class BrowserActivity extends ComponentActivity {
             tab.session.reload();
             return true;
         });
+        menu.getMenu().add("Find in page").setOnMenuItemClickListener(item -> {
+            openFinder(tab.session);
+            return true;
+        });
+        menu.getMenu().add("Desktop site").setCheckable(true).setChecked(tab.desktop).setOnMenuItemClickListener(item -> {
+            tab.desktop = !tab.desktop;
+            prefs.applySession(tab.session, tab.desktop);
+            tab.session.reload();
+            return true;
+        });
+        if (privateSpace != null) { menu.show(); return; }
         addTabActions(menu, tab);
         menu.getMenu().add("Share").setEnabled(isWebUrl(tab.url)).setOnMenuItemClickListener(item -> {
             android.content.Intent share = new android.content.Intent(android.content.Intent.ACTION_SEND)
@@ -1169,10 +1516,6 @@ public final class BrowserActivity extends ComponentActivity {
                 openTab(url, id);
                 show(Screen.PAGE);
             });
-            return true;
-        });
-        menu.getMenu().add("New tab in Container").setOnMenuItemClickListener(item -> {
-            chooseContainerId("New tab in Container", this::startNewTab);
             return true;
         });
         menu.show();
@@ -1265,6 +1608,7 @@ public final class BrowserActivity extends ComponentActivity {
         SpaceTabs owner = tabs();
         owner.tabs.remove(tab);
         if (tab.session.isOpen()) tab.session.close();
+        if (owner.tabs.isEmpty() && privateSpace != null) { leavePrivate(); return; }
         if (owner.tabs.isEmpty()) openTab(BLANK, store.active.containerId);
         else if (owner.selected == tab) select(owner.tabs.get(owner.tabs.size() - 1));
         snapshotTabs();
@@ -1280,8 +1624,10 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private int accent() {
-        if (store.active.gradient.length > 0) return tint(store.active.gradient[0], Color.WHITE, .52f);
-        return COLORS[Math.max(0, Math.min(COLORS.length - 1, store.active.color))];
+        int[] stops = prefs.gradient(currentSpace());
+        int color = stops.length > 0 ? stops[0] : COLORS[prefs.palette(currentSpace())];
+        if (ui.light) return tint(color, 0xff161124, .62f);
+        return stops.length > 0 ? tint(color, Color.WHITE, .52f) : color;
     }
 
     private String tabTitle(Tab tab) {
@@ -1332,12 +1678,15 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void navigateBack() {
+        if (findBar != null) { closeFinder(); return; }
+        if (address.hasFocus()) { hideKeyboard(); return; }
         switch (screen) {
-            case SYNC, SPACES, CONTAINERS -> show(Screen.SETTINGS);
+            case SYNC, SPACES, CONTAINERS, APPEARANCE, BROWSING, PRIVACY, SITES -> show(Screen.SETTINGS);
             case SETTINGS -> show(returnFromSettings);
             case HISTORY, BOOKMARKS -> show(libraryBack);
             case SPACE -> {
-                if (!BLANK.equals(current().url)) show(Screen.PAGE);
+                if (privateSpace != null) leavePrivate();
+                else if (!BLANK.equals(current().url)) show(Screen.PAGE);
                 else finish();
             }
             case PAGE -> {
@@ -1348,6 +1697,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     @Override protected void onDestroy() {
+        discardPrivate();
         if (login != null) login.close();
         siteIcons.close();
         browser.releaseSession();

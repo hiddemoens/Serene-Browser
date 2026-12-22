@@ -27,13 +27,17 @@ final class SpaceBackdrop extends Drawable {
     private final boolean landscapeArt;
     private Shader base, sun, haze, lines;
 
-    SpaceBackdrop(WorkspaceStore.Space space, boolean landscapeArt) {
-        int[] stops = space.gradient;
-        colors = stops.length == 0 ? PALETTES[Math.floorMod(space.color, PALETTES.length)] :
+    SpaceBackdrop(int palette, int[] stops, boolean light, boolean landscapeArt) {
+        int[] dark = stops.length == 0 ? PALETTES[Math.floorMod(palette, PALETTES.length)] :
                 new int[]{ZenChrome.tint(ZenChrome.PANEL, stops[0], .25f),
                         ZenChrome.tint(ZenChrome.PANEL, stops[0], .08f),
                         ZenChrome.tint(ZenChrome.PANEL, stops[stops.length - 1], .14f),
                         stops[1 % stops.length], stops[stops.length - 1]};
+        colors = light ? new int[]{
+                ZenChrome.tint(0xffffffff, stops.length == 0 ? dark[3] : stops[0], .16f),
+                0xfff9f8fb, ZenChrome.tint(0xffffffff, dark[4], .12f),
+                ZenChrome.tint(0xffffffff, dark[3], .48f), ZenChrome.tint(0xffffffff, dark[4], .45f)
+        } : dark;
         this.landscapeArt = landscapeArt;
     }
 

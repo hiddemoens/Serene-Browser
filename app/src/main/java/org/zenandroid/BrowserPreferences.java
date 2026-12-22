@@ -1,0 +1,79 @@
+package org.zenandroid;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
+
+import org.mozilla.geckoview.ContentBlocking;
+import org.mozilla.geckoview.GeckoRuntime;
+import org.mozilla.geckoview.GeckoRuntimeSettings;
+import org.mozilla.geckoview.GeckoSession;
+import org.mozilla.geckoview.GeckoSessionSettings;
+
+/** Device-local preferences. Desktop changes never overwrite phone display choices. */
+final class BrowserPreferences {
+    private final SharedPreferences prefs;
+
+    BrowserPreferences(Context context) {
+        prefs = context.getSharedPreferences("browser", Context.MODE_PRIVATE);
+    }
+
+    int choice(String key) { return prefs.getInt(key, 0); }
+    boolean enabled(String key, boolean fallback) { return prefs.getBoolean(key, fallback); }
+    void choose(String key, int index) { prefs.edit().putInt(key, index).apply(); }
+    void enable(String key, boolean value) { prefs.edit().putBoolean(key, value).apply(); }
+
+    boolean light(Context context) {
+        return switch (choice("theme")) {
+            case 1 -> true;
+            case 2 -> (context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                    == Configuration.UI_MODE_NIGHT_NO;
+            default -> false;
+        };
+    }
+
+    int columns() { return switch (choice("columns")) { case 1 -> 3; case 2 -> 5; default -> 4; }; }
+    int palette(WorkspaceStore.Space space) {
+        int override = choice("palette." + space.id);
+        return override == 0 ? space.color : override - 1;
+    }
+
+    int[] gradient(WorkspaceStore.Space space) {
+        return choice("palette." + space.id) == 0 ? space.gradient : new int[0];
+    }
+
+    void applyRuntime(GeckoRuntime runtime) {
+        GeckoRuntimeSettings settings = runtime.getSettings();
+        settings.setPreferredColorScheme(switch (choice("websiteTheme")) {
+            case 1 -> GeckoRuntimeSettings.COLOR_SCHEME_LIGHT;
+            case 2 -> GeckoRuntimeSettings.COLOR_SCHEME_DARK;
+            default -> GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM;
+        });
+        int scale = choice("textSize");
+        settings.setAutomaticFontSizeAdjustment(scale == 0);
+        if (scale != 0) settings.setFontSizeFactor(new float[]{1f, .85f, 1f, 1.15f, 1.3f, 1.5f}[scale]);
+        settings.setForceUserScalableEnabled(enabled("zoom", false));
+        settings.setWebFontsEnabled(enabled("fonts", true));
+        settings.setGlobalPrivacyControl(enabled("gpc", false));
+        settings.setAllowInsecureConnections(enabled("https", false)
+                ? GeckoRuntimeSettings.HTTPS_ONLY : GeckoRuntimeSettings.ALLOW_ALL);
+        boolean strict = choice("tracking") == 1;
+        settings.getContentBlocking()
+                .setAntiTracking(strict ? ContentBlocking.AntiTracking.STRICT : ContentBlocking.AntiTracking.DEFAULT)
+                .setEnhancedTrackingProtectionLevel(strict ? ContentBlocking.EtpLevel.STRICT : ContentBlocking.EtpLevel.DEFAULT)
+                .setEnhancedTrackingProtectionCategory(strict ? ContentBlocking.EtpCategory.STRICT : ContentBlocking.EtpCategory.STANDARD)
+                .setCookieBehavior(choice("cookies") == 1 ? ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY
+                        : ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS);
+    }
+
+    void applySession(GeckoSession session, boolean desktop) {
+        GeckoSessionSettings settings = session.getSettings();
+        settings.setAllowJavascript(enabled("javascript", true));
+        settings.setUseTrackingProtection(true);
+        settings.setSuspendMediaWhenInactive(!enabled("backgroundAudio", true));
+        settings.setUserAgentMode(desktop ? GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                : GeckoSessionSettings.USER_AGENT_MODE_MOBILE);
+        settings.setViewportMode(desktop ? GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                : GeckoSessionSettings.VIEWPORT_MODE_MOBILE);
+    }
+}

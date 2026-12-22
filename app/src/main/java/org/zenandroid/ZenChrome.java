@@ -27,6 +27,20 @@ final class ZenChrome {
     static final String[] COLOR_NAMES = {"Clay", "Sage", "Iris", "Ochre", "Slate"};
 
     private final Context context;
+    boolean light;
+
+    int resolve(int color) {
+        if (!light) return color;
+        return switch (color) {
+            case TEXT -> 0xff201e26;
+            case MUTED -> 0xff514956;
+            case PANEL -> 0xfffaf9fc;
+            case TILE -> 0x75ffffff;
+            case SELECTED -> 0xcaffffff;
+            case LINE -> 0x27000000;
+            default -> color;
+        };
+    }
 
     ZenChrome(Context context) {
         this.context = context;
@@ -51,7 +65,7 @@ final class ZenChrome {
     TextView text(String value, int size, int color) {
         TextView view = new TextView(context);
         view.setText(value);
-        view.setTextColor(color);
+        view.setTextColor(resolve(color));
         view.setTextSize(size);
         view.setIncludeFontPadding(false);
         return view;
@@ -65,8 +79,8 @@ final class ZenChrome {
 
     Drawable surface(int color, int radius) {
         GradientDrawable background = new GradientDrawable();
-        background.setColor(color);
-        if (color == TILE || color == SELECTED) background.setStroke(1, 0x21ffffff);
+        background.setColor(resolve(color));
+        if (color == TILE || color == SELECTED) background.setStroke(1, light ? 0x16000000 : 0x21ffffff);
         background.setCornerRadius(dp(radius));
         return background;
     }
@@ -89,7 +103,7 @@ final class ZenChrome {
         ImageView view = new ImageView(context);
         view.setScaleType(ImageView.ScaleType.CENTER);
         view.setImageResource(resource);
-        view.setColorFilter(color);
+        view.setColorFilter(resolve(color));
         if (description != null) view.setContentDescription(description);
         if (click != null) action(view, Color.TRANSPARENT, 14, click);
         else view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
