@@ -20,6 +20,8 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
+import java.util.List;
+
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public class PageChromeTest {
@@ -51,6 +53,32 @@ public class PageChromeTest {
         assertFalse(PageView.canPull(INPUT_RESULT_HANDLED, SCROLLABLE_FLAG_TOP, OVERSCROLL_FLAG_VERTICAL));
         assertFalse(PageView.canPull(INPUT_RESULT_HANDLED_CONTENT, 0, OVERSCROLL_FLAG_VERTICAL));
         assertFalse(PageView.canPull(INPUT_RESULT_HANDLED, 0, OVERSCROLL_FLAG_HORIZONTAL));
+    }
+
+    @Test public void essentialKeepsItsTabAfterNavigatingAwayFromItsOriginalAddress() {
+        var tabs = new BrowserActivity.SpaceTabs();
+        var tile = new WorkspaceStore.Shortcut("Mail", "https://example.test/", "work");
+        var tab = new BrowserActivity.Tab(null, "work", "https://example.test/inbox");
+        tab.id = tile.id();
+        tabs.tabs.add(tab);
+
+        assertSame(tab, tabs.essentialTab(tile));
+        assertNull(tabs.essentialTab(new WorkspaceStore.Shortcut(tile.id(), tile.title(), tile.url(), "personal")));
+    }
+
+    @Test public void openingEssentialCanAdoptExistingPageButDoesNotTakeAnotherTilesTab() {
+        var tabs = new BrowserActivity.SpaceTabs();
+        var tile = new WorkspaceStore.Shortcut("Mail", "https://example.test/", "work");
+        var other = new WorkspaceStore.Shortcut("Inbox", tile.url(), "work");
+        var attached = new BrowserActivity.Tab(null, "work", tile.url());
+        attached.id = other.id();
+        tabs.tabs.add(attached);
+        tabs.tabs.add(new BrowserActivity.Tab(null, "personal", tile.url()));
+        assertNull(tabs.matchingPage(tile, List.of(tile, other)));
+
+        var regular = new BrowserActivity.Tab(null, "work", tile.url());
+        tabs.tabs.add(regular);
+        assertSame(regular, tabs.matchingPage(tile, List.of(tile, other)));
     }
 
     @Test public void pageActionsRespectDisabledStateAndCloseOnSelection() {

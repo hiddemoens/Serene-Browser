@@ -12,6 +12,7 @@ import mozilla.appservices.fxaclient.*
 import mozilla.appservices.db_crypto.KeyManager
 import mozilla.appservices.db_crypto.createKey
 import mozilla.appservices.logins.DatabaseLoginsStorage
+import mozilla.appservices.logins.Login
 import mozilla.appservices.logins.LoginEntry
 import org.mozilla.geckoview.Autocomplete
 import mozilla.components.support.AppServicesInitializer
@@ -284,13 +285,30 @@ class MozillaSync private constructor(private val context: Context) {
                 if (!passwordsEnabled) emptyArray() else loginStore()
                     .getByBaseDomain(domain)
                     .filter { it.httpRealm == null && LoginPrompts.matches(origin, it.origin, it.formActionOrigin) }
-                    .map { Autocomplete.LoginEntry.Builder().guid(it.id).origin(it.origin)
-                        .formActionOrigin(it.formActionOrigin).username(it.username)
-                        .password(it.password).build() }.toTypedArray()
+                    .map { autocompleteLogin(it) }.toTypedArray()
             } catch (_: Exception) {
                 emptyArray()
             }
             main.post { done.accept(if (passwordsEnabled) matches else emptyArray()) }
+        }
+    }
+
+    private fun autocompleteLogin(login: Login) = Autocomplete.LoginEntry.Builder()
+        .guid(login.id).origin(login.origin).formActionOrigin(login.formActionOrigin)
+        .username(login.username).password(login.password).build()
+
+    fun resolveLoginForFill(origin: String, suggestion: Autocomplete.LoginEntry,
+                            done: Consumer<Autocomplete.LoginEntry?>) {
+        worker.execute {
+            val current = try {
+                if (!passwordsEnabled) null else suggestion.guid?.let { loginStore().get(it) }?.takeIf {
+                    it.username == suggestion.username && it.httpRealm == null && it.password.isNotEmpty() &&
+                        LoginPrompts.matches(origin, it.origin, it.formActionOrigin)
+                }?.let { autocompleteLogin(it) }
+            } catch (_: Exception) {
+                null
+            }
+            main.post { done.accept(if (passwordsEnabled) current else null) }
         }
     }
 

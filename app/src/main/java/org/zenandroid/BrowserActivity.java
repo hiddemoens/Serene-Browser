@@ -9,9 +9,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -64,19 +67,35 @@ public final class BrowserActivity extends ComponentActivity {
 
     private enum Screen { PAGE, SPACE, SETTINGS, APPEARANCE, BROWSING, PRIVACY, SITES, SYNC, SPACES, CONTAINERS, BOOKMARKS, HISTORY, PASSWORDS }
 
-    private static final class SpaceTabs {
+    static final class SpaceTabs {
         final ArrayList<Tab> tabs = new ArrayList<>();
         Tab selected;
+
+        Tab essentialTab(Shortcut tile) {
+            for (Tab tab : tabs) {
+                if (tile.id().equals(tab.id) && tile.containerId().equals(tab.containerId)) return tab;
+            }
+            return null;
+        }
+
+        Tab matchingPage(Shortcut page, List<Shortcut> claimedTiles) {
+            for (Tab tab : tabs) {
+                if (page.matches(tab.url, tab.containerId) && !tab.hasTile(claimedTiles)) return tab;
+            }
+            return null;
+        }
     }
 
-    private static final class Tab {
+    static final class Tab {
         final GeckoSession session;
         final String containerId;
+        String id = UUID.randomUUID().toString();
         String url;
         String title = "";
         boolean desktop;
         int scrollY;
         boolean hasPainted;
+        boolean loadSucceeded;
         Integer siteColor;
         boolean canGoBack;
         boolean canGoForward;
@@ -85,6 +104,10 @@ public final class BrowserActivity extends ComponentActivity {
             this.session = session;
             this.containerId = containerId;
             this.url = url;
+        }
+
+        boolean hasTile(List<Shortcut> tiles) {
+            return tiles.stream().anyMatch(tile -> tile.id().equals(id) && tile.containerId().equals(containerId));
         }
     }
 
@@ -113,15 +136,17 @@ public final class BrowserActivity extends ComponentActivity {
     private Screen screen = Screen.SPACE;
     private Screen returnFromSettings = Screen.SPACE;
     private LinearLayout root;
-    private LinearLayout toolbar;
+    private PageToolbar toolbar;
     private LinearLayout chromePage;
     private LinearLayout updateArea;
     private FrameLayout content;
     private PageView browser;
     private ZenPanel sheet;
+    private LinkPreview linkPreview;
     private ImageView addressIcon;
     private LinearLayout field;
     private boolean barHidden;
+    private boolean barDismissed;
     private final ToolbarScroll toolbarScroll = new ToolbarScroll();
     private GeckoSession fullscreenSession;
     private WindowInsetsControllerCompat systemBars;
@@ -135,13 +160,13 @@ public final class BrowserActivity extends ComponentActivity {
     private AccountLogin login;
     private LoginPrompts formPrompts;
     private Screen libraryBack;
-    private Runnable pendingPasswordReveal;
+    private Consumer<Boolean> pendingPasswordUnlock;
     private int passwordRevealGeneration;
     private final ActivityResultLauncher<Intent> passwordUnlock =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
-                Runnable reveal = pendingPasswordReveal;
-                pendingPasswordReveal = null;
-                if (result.getResultCode() == RESULT_OK && reveal != null) reveal.run();
+                Consumer<Boolean> complete = pendingPasswordUnlock;
+                pendingPasswordUnlock = null;
+                if (complete != null) root.post(() -> complete.accept(result.getResultCode() == RESULT_OK));
             });
     private ProgressBar progress;
     private boolean foreground;
@@ -165,6 +190,7 @@ public final class BrowserActivity extends ComponentActivity {
         formPrompts = new LoginPrompts(sync, () -> foreground && screen == Screen.PAGE && privateSpace == null
                 && current() != null ? current().session : null, () -> current().url,
                 title -> newSheet(ui.icon(R.drawable.ic_lock, accent(), null, null), title, true),
+                this::authenticatePasswordFill,
                 (type, saved) -> {
                     if (isDestroyed() || isFinishing()) return;
                     toast(saved ? type + " saved" : "Could not save " + type.toLowerCase(Locale.ROOT));
@@ -186,6 +212,7 @@ public final class BrowserActivity extends ComponentActivity {
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
         content.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             if (right - left != oldRight - oldLeft) sizePageBar();
+            if (linkPreview != null) linkPreview.resize(right - left, bottom - top);
         });
         ImageView pull = ui.icon(R.drawable.ic_refresh, TEXT, "Pull to refresh", null);
         pull.setBackground(ui.surface(PANEL, 22));
@@ -195,6 +222,11 @@ public final class BrowserActivity extends ComponentActivity {
             if (screen == Screen.PAGE && current().scrollY <= 0 && isWebUrl(current().url)) {
                 current().session.reload();
             }
+        });
+        var revealBar = new PageToolbar.DownwardSwipe(this);
+        browser.setOnTouchListener((view, event) -> {
+            if (barDismissed && revealBar.onTouch(event)) setBarHidden(false, true);
+            return false;
         });
         browser.setActivityContextDelegate(() -> this);
         browser.setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW);
@@ -274,7 +306,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void setupToolbar() {
-        toolbar = ui.row();
+        toolbar = new PageToolbar(this, this::dismissBar);
         toolbar.setPadding(ui.dp(13), ui.dp(4), ui.dp(8), ui.dp(4));
 
         field = ui.row();
@@ -339,6 +371,7 @@ public final class BrowserActivity extends ComponentActivity {
         toolbar.animate().cancel();
         toolbar.setTranslationY(0);
         barHidden = false;
+        barDismissed = false;
         toolbarScroll.reset(current() == null ? 0 : current().scrollY);
         if (toolbar.getParent() instanceof android.view.ViewGroup parent) parent.removeView(toolbar);
         boolean page = next == Screen.PAGE;
@@ -348,6 +381,7 @@ public final class BrowserActivity extends ComponentActivity {
         pageMenu.setVisibility(page ? View.VISIBLE : View.GONE);
         toolbar.setElevation(page ? ui.dp(9) : 0);
         toolbar.setClickable(page);
+        toolbar.setSwipeEnabled(page);
         field.setBackground(ui.surface(page ? Color.TRANSPARENT : TILE, 16));
         if (page) {
             toolbar.setPadding(ui.dp(10), 0, ui.dp(3), 0);
@@ -398,6 +432,10 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void updateBarOnScroll(GeckoSession.ScrollPositionUpdate update) {
         float offset = Math.max(0, update.scrollY);
+        if (barDismissed) {
+            toolbarScroll.reset(offset);
+            return;
+        }
         if (screen != Screen.PAGE || fullscreenSession != null || findBar != null || address.hasFocus()
                 || update.source != GeckoSession.ScrollPositionUpdate.SOURCE_USER_INTERACTION) {
             toolbarScroll.reset(offset);
@@ -407,13 +445,38 @@ public final class BrowserActivity extends ComponentActivity {
         setBarHidden(toolbarScroll.hiddenAfterScroll(barHidden, offset, update.zoom, ui.dp(8)), true);
     }
 
+    private void dismissBar() {
+        if (screen != Screen.PAGE || fullscreenSession != null || findBar != null || barHidden) return;
+        hideKeyboard();
+        barDismissed = true;
+        setBarHidden(true, true);
+    }
+
     private void setBarHidden(boolean hidden, boolean animate) {
         if (screen != Screen.PAGE || fullscreenSession != null || findBar != null || hidden == barHidden) return;
+        boolean top = prefs.choice("toolbar") == 1;
+        float offscreen = ui.dp(top ? -88 : 88);
+        PageToolbar bar = toolbar;
         barHidden = hidden;
-        float end = hidden ? ui.dp(prefs.choice("toolbar") == 1 ? -88 : 88) : 0;
-        toolbar.animate().cancel();
-        if (animate) toolbar.animate().translationY(end).setDuration(175).start();
-        else toolbar.setTranslationY(end);
+        bar.animate().cancel();
+        if (!hidden) {
+            if (barDismissed && bar.getVisibility() == View.INVISIBLE) bar.setTranslationY(offscreen);
+            barDismissed = false;
+            bar.setVisibility(View.VISIBLE);
+        }
+        float end = hidden ? offscreen : 0;
+        if (barDismissed && top) end = content.getHeight() + ui.dp(12);
+        if (animate) {
+            var animation = bar.animate().translationY(end).setDuration(175);
+            if (barDismissed) animation.withEndAction(() -> {
+                if (toolbar == bar && barDismissed && bar.getVisibility() == View.VISIBLE) {
+                    bar.setVisibility(View.INVISIBLE);
+                }
+            });
+            animation.start();
+        } else {
+            bar.setTranslationY(end);
+        }
     }
 
     private void setFullscreen(GeckoSession session) {
@@ -430,7 +493,7 @@ public final class BrowserActivity extends ComponentActivity {
         } else {
             systemBars.show(WindowInsetsCompat.Type.systemBars());
         }
-        toolbar.setVisibility(fullscreen ? View.GONE : View.VISIBLE);
+        toolbar.setVisibility(fullscreen ? View.GONE : barDismissed ? View.INVISIBLE : View.VISIBLE);
         updateArea.setVisibility(fullscreen ? View.GONE : View.VISIBLE);
         root.requestApplyInsets();
         updatePageBackground();
@@ -550,7 +613,7 @@ public final class BrowserActivity extends ComponentActivity {
         root.removeView(findBar);
         findBar = null;
         findSession = null;
-        toolbar.setVisibility(View.VISIBLE);
+        toolbar.setVisibility(barDismissed ? View.INVISIBLE : View.VISIBLE);
         hideKeyboard();
     }
 
@@ -568,6 +631,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void openTab(String url, String containerId) {
         Tab tab = createTab(currentSpace(), url, containerId);
+        tabs().tabs.add(tab);
         tab.session.open(runtime);
         select(tab);
         if (!BLANK.equals(url)) tab.session.loadUri(url);
@@ -581,7 +645,6 @@ public final class BrowserActivity extends ComponentActivity {
         Tab tab = new Tab(session, containerId, url);
         tab.desktop = prefs.enabled("desktop", false);
         prefs.applySession(session, tab.desktop);
-        owner.tabs.add(tab);
         session.setScrollDelegate(new GeckoSession.ScrollDelegate() {
             @Override public void onScrollChanged(GeckoSession session, int x, int y) {
                 tab.scrollY = Math.max(0, y);
@@ -599,6 +662,7 @@ public final class BrowserActivity extends ComponentActivity {
                 if (url == null) return;
                 if (screen == Screen.PAGE && current() == tab && !url.equals(tab.url)) dismissSheet();
                 tab.url = url;
+                if (linkPreview != null && linkPreview.session == session) linkPreview.setAddress(url);
                 if (current() == tab && !address.hasFocus()) updateToolbar();
             }
 
@@ -611,13 +675,16 @@ public final class BrowserActivity extends ComponentActivity {
             }
 
             @Override public GeckoResult<GeckoSession> onNewSession(GeckoSession session, String uri) {
-                if (sessions.get(space.id) != owner || uri == null || !isWebUrl(uri) || !prefs.enabled("newWindows", true)) return GeckoResult.fromValue(null);
+                if (sessions.get(space.id) != owner || !owner.tabs.contains(tab) || uri == null
+                        || !isWebUrl(uri) || !prefs.enabled("newWindows", true)) return GeckoResult.fromValue(null);
                 Tab child = createTab(space, uri, containerId);
-                if (currentSpace() == space && current() == tab && screen == Screen.PAGE) {
-                    browser.post(() -> {
-                        if (currentSpace() == space && current() == tab && screen == Screen.PAGE
-                                && child.session.isOpen()) select(child);
-                    });
+                owner.tabs.add(child);
+                if (foreground && currentSpace() == space && owner.selected == tab && screen == Screen.PAGE
+                        && linkPreview == null) {
+                    closeFinder();
+                    hideKeyboard();
+                    // Attach the view now. Gecko opens the returned session and starts the original request.
+                    attachTab(child);
                 }
                 return GeckoResult.fromValue(child.session);
             }
@@ -627,6 +694,7 @@ public final class BrowserActivity extends ComponentActivity {
                 formPrompts.onPageStart(session);
                 tab.scrollY = 0;
                 tab.hasPainted = false;
+                tab.loadSucceeded = false;
                 tab.siteColor = null;
                 if (screen == Screen.PAGE && current() == tab) {
                     leaveFullscreen();
@@ -644,6 +712,7 @@ public final class BrowserActivity extends ComponentActivity {
             }
 
             @Override public void onPageStop(GeckoSession session, boolean success) {
+                tab.loadSucceeded = success;
                 if (current() == tab) progress.setVisibility(View.GONE);
                 if (success) {
                     tab.hasPainted = true;
@@ -651,13 +720,7 @@ public final class BrowserActivity extends ComponentActivity {
                 }
                 if (!success || !owner.tabs.contains(tab) || !isWebUrl(tab.url)) return;
                 if (session.getSettings().getUsePrivateMode()) return;
-                siteIcons.visited(tab.url);
-                if (prefs.enabled("history", true)) {
-                    store.visited(new Shortcut(tabTitle(tab), tab.url, tab.containerId));
-                    sync.visited(tabTitle(tab), tab.url);
-                }
-                snapshotTabs();
-                scheduleChanges();
+                rememberVisit(tab);
                 if (screen == Screen.SPACE && space == store.active && !address.hasFocus()) show(screen);
             }
         });
@@ -694,26 +757,71 @@ public final class BrowserActivity extends ComponentActivity {
             @Override public void onContextMenu(GeckoSession session, int x, int y, ContextElement element) {
                 if (privateSpace != null || tab != current() || screen != Screen.PAGE || fullscreenSession != null
                         || element.linkUri == null || !isWebUrl(element.linkUri)) return;
-                popup(R.drawable.ic_globe, "Open link").icons(R.drawable.ic_plus, R.drawable.ic_container)
-                        .setItems(new String[]{"New tab", "New tab in Container"}, (dialog, index) -> {
-                            if (index == 0) openTab(element.linkUri, tab.containerId);
-                            else chooseContainerId("Open link in Container",
-                                    id -> openTab(element.linkUri, id));
+                popup(R.drawable.ic_globe, "Open link").icons(R.drawable.ic_eye, R.drawable.ic_plus, R.drawable.ic_container)
+                        .setItems(new String[]{"Preview link", "New tab", "New tab in Container"}, (dialog, index) -> {
+                            switch (index) {
+                                case 0 -> showLinkPreview(tab, element.linkUri);
+                                case 1 -> openTab(element.linkUri, tab.containerId);
+                                case 2 -> chooseContainerId("Open link in Container", id -> openTab(element.linkUri, id));
+                            }
                         }).show();
             }
         });
         return tab;
     }
 
-    private void select(Tab tab) {
+    private void rememberVisit(Tab tab) {
+        siteIcons.visited(tab.url);
+        if (prefs.enabled("history", true)) {
+            store.visited(new Shortcut(tabTitle(tab), tab.url, tab.containerId));
+            sync.visited(tabTitle(tab), tab.url);
+        }
+        snapshotTabs();
+        scheduleChanges();
+    }
+
+    private void showLinkPreview(Tab source, String url) {
         dismissSheet();
-        browser.resetPull();
+        hideKeyboard();
+        Tab tab = createTab(currentSpace(), url, source.containerId);
+        tab.desktop = source.desktop;
+        prefs.applySession(tab.session, tab.desktop);
+        tab.session.open(runtime);
+        LinkPreview preview = new LinkPreview(this, ui, tab.session, url, () -> {
+            tabs().tabs.add(tab);
+            select(tab);
+            if (tab.loadSucceeded && isWebUrl(tab.url)) rememberVisit(tab);
+        });
+        linkPreview = preview;
+        preview.setOnDismissListener(dialog -> {
+            if (linkPreview == preview) linkPreview = null;
+        });
+        preview.show();
+        preview.resize(content.getWidth(), content.getHeight());
+        tab.session.loadUri(url);
+    }
+
+    private void dismissLinkPreview() {
+        if (linkPreview == null) return;
+        linkPreview.dismiss();
+        linkPreview = null;
+    }
+
+    private void select(Tab tab) {
         if (!tab.session.isOpen()) {
             tab.session.open(runtime);
             if (isWebUrl(tab.url)) tab.session.loadUri(tab.url);
         }
+        attachTab(tab);
+    }
+
+    private void attachTab(Tab tab) {
+        dismissLinkPreview();
+        dismissSheet();
+        browser.resetPull();
         if (browser.getSession() != tab.session) {
             leaveFullscreen();
+            progress.setVisibility(View.GONE);
             browser.releaseSession();
             browser.setSession(tab.session);
         }
@@ -742,15 +850,23 @@ public final class BrowserActivity extends ComponentActivity {
         Space space = store.active;
         if (tabs().tabs.isEmpty()) {
             for (Shortcut page : space.pages) {
-                if (!isWebUrl(page.url())) continue;
-                Tab tab = createTab(space, page.url(), page.containerId());
-                tab.title = page.title();
+                restoreTab(space, page);
             }
         }
         if (tabs().tabs.isEmpty()) openTab(BLANK, space.containerId);
         else if (current() == null) {
             select(tabs().tabs.get(Math.max(0, Math.min(space.selected, tabs().tabs.size() - 1))));
         } else select(current());
+    }
+
+    private void restoreTab(Space space, Shortcut page) {
+        if (!isWebUrl(page.url())) return;
+        SpaceTabs owner = tabsFor(space);
+        Tab tab = createTab(space, page.url(), page.containerId());
+        // A saved Essential uses the tile's ID even after navigation changes its URL.
+        if (owner.essentialTab(page) == null) tab.id = page.id();
+        tab.title = page.title();
+        owner.tabs.add(tab);
     }
 
     private void snapshotTabs() {
@@ -762,7 +878,7 @@ public final class BrowserActivity extends ComponentActivity {
             for (Tab tab : owner.tabs) {
                 if (!isWebUrl(tab.url)) continue;
                 if (tab == owner.selected) space.selected = space.pages.size();
-                space.pages.add(new Shortcut(tabTitle(tab), tab.url, tab.containerId));
+                space.pages.add(new Shortcut(tab.id, tabTitle(tab), tab.url, tab.containerId));
             }
         }
         store.save();
@@ -802,6 +918,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     @Override protected void onStop() {
         foreground = false;
+        dismissLinkPreview();
         dismissSheet();
         root.removeCallbacks(automaticSync);
         snapshotTabs();
@@ -817,7 +934,9 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void show(Screen next) {
+        if (screen == Screen.PASSWORDS && next != Screen.PASSWORDS) hideKeyboard();
         if (next != Screen.PAGE) leaveFullscreen();
+        dismissLinkPreview();
         dismissSheet();
         browser.resetPull();
         closeFinder();
@@ -911,7 +1030,7 @@ public final class BrowserActivity extends ComponentActivity {
         });
         list.addView(newTab, new LinearLayout.LayoutParams(-1, ui.dp(51)));
         for (Tab tab : tabs().tabs) {
-            if (isWebUrl(tab.url)) addTab(list, tab);
+            if (isWebUrl(tab.url) && !tab.hasTile(tiles)) addTab(list, tab);
         }
         {
             LinearLayout dots = ui.row();
@@ -979,15 +1098,16 @@ public final class BrowserActivity extends ComponentActivity {
             int end = Math.min(start + columns, tiles.size());
             for (int i = start; i < end; i++) {
                 Shortcut item = tiles.get(i);
+                Tab attached = tabs().essentialTab(item);
                 FrameLayout tile = new FrameLayout(this);
                 tile.addView(siteIcon(item.url(), item.title(), 29, item.id(), item.customIcon()),
                         new FrameLayout.LayoutParams(ui.dp(29), ui.dp(29), Gravity.CENTER));
-                tile.setContentDescription(item.title());
+                tile.setContentDescription(item.title() + (attached == current() ? ", current tab" : ""));
                 tile.setTooltipText(item.title());
-                ui.action(tile, item.matches(current().url, current().containerId) ? SELECTED : TILE, 15,
-                        () -> openShortcut(item));
+                ui.action(tile, attached == current() ? SELECTED : TILE, 15,
+                        () -> openShortcut(item, true));
                 tile.setOnLongClickListener(view -> {
-                    editShortcut(tiles, item);
+                    editShortcut(tiles, item, attached);
                     return true;
                 });
                 LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, ui.dp(62), 1);
@@ -1026,9 +1146,14 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void editShortcut(ArrayList<Shortcut> list, Shortcut item) {
+        editShortcut(list, item, null);
+    }
+
+    private void editShortcut(ArrayList<Shortcut> list, Shortcut item, Tab attached) {
         popup(R.drawable.ic_bookmark, item.title())
-                .icons(R.drawable.ic_type, R.drawable.ic_pin, R.drawable.ic_trash)
-                .setItems(new String[]{"Rename", "Move to front", "Remove"}, (dialog, index) -> {
+                .icons(R.drawable.ic_type, R.drawable.ic_pin, R.drawable.ic_trash, R.drawable.ic_close)
+                .setItems(attached == null ? new String[]{"Rename", "Move to front", "Remove"}
+                        : new String[]{"Rename", "Move to front", "Remove", "Close tab"}, (dialog, index) -> {
                     if (index == 0) askName("Rename", item.title(), name -> {
                         if (!list.contains(item)) return;
                         list.set(list.indexOf(item), new Shortcut(item.id(), name, item.url(), item.containerId(),
@@ -1041,13 +1166,13 @@ public final class BrowserActivity extends ComponentActivity {
                         list.add(0, item);
                         if (list == store.bookmarks) sync.editMobile(item, null, true, this::libraryChanged);
                         saveAndRefresh();
-                    } else {
+                    } else if (index == 2) {
                         String uid = sync.getDesktopUid();
                         boolean shared = uid != null && DesktopSpaces.linked(store, item.id(), uid);
                         removeShortcut(list, item, list == store.bookmarks && sync.getBookmarksEnabled()
                                 ? "Remove bookmark from synced devices?"
                                 : shared ? "Remove shortcut from synced devices?" : "Remove shortcut");
-                    }
+                    } else closeTab(attached);
                 }).show();
     }
 
@@ -1444,9 +1569,54 @@ public final class BrowserActivity extends ComponentActivity {
             } else if (entries.isEmpty()) {
                 body.addView(section("No saved passwords yet"));
             } else {
-                appendSavedPasswords(body, entries, 0);
+                addSavedPasswordSearch(body, entries);
             }
         });
+    }
+
+    private void addSavedPasswordSearch(LinearLayout body, List<MozillaSync.SavedLogin> entries) {
+        LinearLayout search = ui.row();
+        search.setBackground(ui.surface(TILE, 16));
+        search.addView(ui.icon(R.drawable.ic_search, MUTED, null, null),
+                new LinearLayout.LayoutParams(ui.dp(42), ui.dp(48)));
+        EditText query = new EditText(this);
+        query.setHint("Search sites or usernames");
+        query.setSingleLine();
+        query.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        query.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        query.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        if (Build.VERSION.SDK_INT >= 29) query.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO);
+        query.setSaveEnabled(false);
+        query.setTextColor(ui.resolve(TEXT));
+        query.setHintTextColor(ui.resolve(MUTED));
+        query.setTextSize(15);
+        query.setBackground(null);
+        query.setPaddingRelative(0, 0, ui.dp(12), 0);
+        search.addView(query, new LinearLayout.LayoutParams(0, ui.dp(48), 1));
+        LinearLayout.LayoutParams row = new LinearLayout.LayoutParams(-1, -2);
+        row.setMargins(ui.dp(16), 0, ui.dp(16), ui.dp(8));
+        chromePage.addView(search, chromePage.getChildCount() - 1, row);
+        query.setOnEditorActionListener((view, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_SEARCH) return false;
+            hideKeyboard();
+            return true;
+        });
+        query.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
+                String term = value.toString().trim().toLowerCase(Locale.ROOT);
+                List<MozillaSync.SavedLogin> matches = term.isEmpty() ? entries : entries.stream()
+                        .filter(entry -> entry.getOrigin().toLowerCase(Locale.ROOT).contains(term)
+                                || entry.getUsername().toLowerCase(Locale.ROOT).contains(term))
+                        .collect(java.util.stream.Collectors.toList());
+                body.removeAllViews();
+                ((ScrollView) body.getParent()).scrollTo(0, 0);
+                if (matches.isEmpty()) body.addView(section("No matching passwords"));
+                else appendSavedPasswords(body, matches, 0);
+            }
+            @Override public void afterTextChanged(android.text.Editable value) {}
+        });
+        appendSavedPasswords(body, entries, 0);
     }
 
     private void appendSavedPasswords(LinearLayout body, List<MozillaSync.SavedLogin> entries, int offset) {
@@ -1463,24 +1633,57 @@ public final class BrowserActivity extends ComponentActivity {
         }));
     }
 
-    @SuppressWarnings("deprecation") // Device credential confirmation also supports Android 8 and 9.
     private void unlockSavedPassword(LinearLayout body, MozillaSync.SavedLogin entry) {
-        if (pendingPasswordReveal != null || !sync.getPasswordsEnabled()) return;
+        if (pendingPasswordUnlock != null || !sync.getPasswordsEnabled()) return;
+        hideKeyboard();
+        passwordRevealGeneration++;
+        confirmPasswordDeviceCredential("Show saved password", "Confirm your screen lock to view this password.",
+                verified -> { if (verified) revealSavedPassword(body, entry); });
+    }
+
+    @SuppressWarnings("deprecation") // Device credential confirmation also supports older Android releases.
+    private void confirmPasswordDeviceCredential(String title, String description, Consumer<Boolean> done) {
         KeyguardManager keyguard = getSystemService(KeyguardManager.class);
-        Intent unlock = keyguard == null ? null : keyguard.createConfirmDeviceCredentialIntent("Show saved password",
-                "Confirm your screen lock to view this password.");
+        Intent unlock = keyguard == null ? null : keyguard.createConfirmDeviceCredentialIntent(title, description);
         if (unlock == null) {
-            toast("Set an Android screen lock to view saved passwords");
+            toast("Set an Android screen lock to use saved passwords");
+            done.accept(false);
             return;
         }
-        passwordRevealGeneration++;
-        pendingPasswordReveal = () -> revealSavedPassword(body, entry);
+        pendingPasswordUnlock = done;
         try {
             passwordUnlock.launch(unlock);
         } catch (ActivityNotFoundException unavailable) {
-            pendingPasswordReveal = null;
+            pendingPasswordUnlock = null;
             toast("Could not open Android screen lock confirmation");
+            done.accept(false);
         }
+    }
+
+    private void authenticatePasswordFill(CancellationSignal cancel, Consumer<Boolean> done) {
+        if (pendingPasswordUnlock != null) {
+            done.accept(false);
+            return;
+        }
+        String title = "Unlock password autofill";
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            int allowed = BiometricManager.Authenticators.BIOMETRIC_STRONG
+                    | BiometricManager.Authenticators.DEVICE_CREDENTIAL;
+            BiometricManager biometrics = getSystemService(BiometricManager.class);
+            if (biometrics != null && biometrics.canAuthenticate(allowed) == BiometricManager.BIOMETRIC_SUCCESS) {
+                new BiometricPrompt.Builder(this).setTitle(title).setAllowedAuthenticators(allowed).build()
+                        .authenticate(cancel, getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
+                            @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                                done.accept(true);
+                            }
+                            @Override public void onAuthenticationError(int code, CharSequence message) {
+                                done.accept(false);
+                            }
+                        });
+                return;
+            }
+        }
+        confirmPasswordDeviceCredential(title, "Confirm your screen lock to fill this password.", done);
     }
 
     private void revealSavedPassword(LinearLayout body, MozillaSync.SavedLogin entry) {
@@ -1840,9 +2043,7 @@ public final class BrowserActivity extends ComponentActivity {
                         if (sessions.containsKey(active.id)) {
                             int saved = pageCounts.getOrDefault(active.id, 0);
                             for (int i = saved; i < active.pages.size(); i++) {
-                                Shortcut page = active.pages.get(i);
-                                Tab tab = createTab(active, page.url(), page.containerId());
-                                tab.title = page.title();
+                                restoreTab(active, active.pages.get(i));
                             }
                         }
                         if (previous != store.active && privateSpace == null) restoreSpace();
@@ -2154,12 +2355,17 @@ public final class BrowserActivity extends ComponentActivity {
     private void saveShortcut(Tab tab, boolean essential) {
         if (!isWebUrl(tab.url)) return;
         ArrayList<Shortcut> list = essential ? store.essentialsFor(tab.containerId) : store.active.pins;
-        boolean present = list.stream().anyMatch(item ->
-                item.url().equals(tab.url) && item.containerId().equals(tab.containerId));
-        if (!present) {
-            list.add(new Shortcut(tabTitle(tab), tab.url, tab.containerId));
+        Shortcut item = list.stream().filter(shortcut -> shortcut.matches(tab.url, tab.containerId))
+                .findFirst().orElse(null);
+        if (item == null) {
+            item = new Shortcut(tabTitle(tab), tab.url, tab.containerId);
+            list.add(item);
             store.save();
             scheduleChanges();
+        }
+        if (essential && tabs().essentialTab(item) == null && !tab.hasTile(list)) {
+            tab.id = item.id();
+            snapshotTabs();
         }
         show(Screen.SPACE);
     }
@@ -2176,20 +2382,27 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void openShortcut(Shortcut item) {
-        for (Tab tab : tabs().tabs) {
-            if (tab.url.equals(item.url()) && tab.containerId.equals(item.containerId())) {
-                select(tab);
-                show(Screen.PAGE);
-                return;
-            }
+        openShortcut(item, false);
+    }
+
+    private void openShortcut(Shortcut item, boolean essential) {
+        SpaceTabs owner = tabs();
+        Tab tab = essential ? owner.essentialTab(item) : null;
+        if (tab == null) {
+            tab = owner.matchingPage(item, essential ? store.essentialsFor(item.containerId()) : List.of());
         }
-        Tab tab = current();
-        if (BLANK.equals(tab.url) && tab.containerId.equals(item.containerId())) {
+        if (tab == null && BLANK.equals(current().url) && current().containerId.equals(item.containerId())) {
+            tab = current();
             tab.url = item.url();
             tab.session.loadUri(item.url());
-        } else {
-            openTab(item.url(), item.containerId());
         }
+        if (tab == null) {
+            tab = createTab(currentSpace(), item.url(), item.containerId());
+            owner.tabs.add(tab);
+        }
+        if (essential) tab.id = item.id();
+        select(tab);
+        if (essential) snapshotTabs();
         show(Screen.PAGE);
     }
 
@@ -2316,6 +2529,7 @@ public final class BrowserActivity extends ComponentActivity {
     @Override protected void onDestroy() {
         browser.removeCallbacks(sampleSiteColor);
         updates.close();
+        dismissLinkPreview();
         dismissSheet();
         if (runtime.getAutocompleteStorageDelegate() == formPrompts) runtime.setAutocompleteStorageDelegate(null);
         discardPrivate();

@@ -1,5 +1,7 @@
 package org.zenandroid;
 
+import android.os.CancellationSignal;
+
 import org.mozilla.geckoview.Autocomplete;
 import org.mozilla.geckoview.GeckoResult;
 import org.mozilla.geckoview.GeckoSession;
@@ -7,24 +9,28 @@ import org.mozilla.geckoview.GeckoSession;
 import java.net.URI;
 import java.util.Locale;
 import java.util.WeakHashMap;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** Gecko storage is runtime-wide. Only offer form data for the visible, non-private HTTPS page. */
 final class LoginPrompts implements Autocomplete.StorageDelegate, GeckoSession.PromptDelegate {
     interface SheetFactory { ZenSheet open(String title); }
+    interface PasswordUnlock { void authenticate(CancellationSignal cancel, Consumer<Boolean> done); }
     private final MozillaSync sync;
     private final Supplier<GeckoSession> active;
     private final Supplier<String> url;
     private final SheetFactory sheets;
+    private final PasswordUnlock unlock;
     private final java.util.function.BiConsumer<String, Boolean> saved;
     private final WeakHashMap<GeckoSession, String> skippedLoginFill = new WeakHashMap<>();
 
     LoginPrompts(MozillaSync sync, Supplier<GeckoSession> active, Supplier<String> url,
-                 SheetFactory sheets, java.util.function.BiConsumer<String, Boolean> saved) {
+                 SheetFactory sheets, PasswordUnlock unlock, java.util.function.BiConsumer<String, Boolean> saved) {
         this.sync = sync;
         this.active = active;
         this.url = url;
         this.sheets = sheets;
+        this.unlock = unlock;
         this.saved = saved;
     }
 
@@ -108,6 +114,7 @@ final class LoginPrompts implements Autocomplete.StorageDelegate, GeckoSession.P
             return GeckoResult.fromValue(request.dismiss());
         }
         GeckoResult<PromptResponse> result = new GeckoResult<>();
+        CancellationSignal[] pendingUnlock = {null};
         ZenSheet menu = null;
         for (T choice : request.options) {
             if (!save && (choice.hint & Autocomplete.SelectOption.Hint.INSECURE_FORM) != 0) continue;
@@ -131,6 +138,31 @@ final class LoginPrompts implements Autocomplete.StorageDelegate, GeckoSession.P
                     result.complete(request.dismiss());
                     return;
                 }
+                if (choice instanceof Autocomplete.LoginSelectOption selection) {
+                    if (pendingUnlock[0] != null) return;
+                    CancellationSignal cancel = new CancellationSignal();
+                    pendingUnlock[0] = cancel;
+                    unlock.authenticate(cancel, verified -> {
+                        if (request.isComplete() || cancel.isCanceled()) return;
+                        if (!verified || !loginPage.equals(url.get()) || !page.equals(origin(session, false))) {
+                            if (!verified && session == active.get() && loginPage.equals(url.get())) {
+                                skippedLoginFill.put(session, loginPage);
+                            }
+                            result.complete(request.dismiss());
+                            return;
+                        }
+                        // Gecko can reuse suggestions fetched before the latest sync.
+                        sync.resolveLoginForFill(page, selection.value, current -> {
+                            if (request.isComplete() || cancel.isCanceled()) return;
+                            if (current != null && loginPage.equals(url.get()) && page.equals(origin(session, false))) {
+                                result.complete(request.confirm(new Autocomplete.LoginSelectOption(current, selection.hint)));
+                            } else {
+                                result.complete(request.dismiss());
+                            }
+                        });
+                    });
+                    return;
+                }
                 // Storage callbacks are runtime-wide and carry no session. Save only
                 // the choice the user confirmed on this still-visible HTTPS page.
                 if (save && choice.value instanceof Autocomplete.Address entry)
@@ -148,11 +180,19 @@ final class LoginPrompts implements Autocomplete.StorageDelegate, GeckoSession.P
             }
         });
         dialog.onClose(() -> {
-            if (!request.isComplete()) result.complete(request.dismiss());
+            if (pendingUnlock[0] == null && !request.isComplete()) result.complete(request.dismiss());
         });
         request.setDelegate(new PromptInstanceDelegate() {
-            @Override public void onPromptDismiss(BasePrompt prompt) { dialog.dismiss(); }
-            @Override public void onPromptUpdate(BasePrompt prompt) { dialog.dismiss(); }
+            @Override public void onPromptDismiss(BasePrompt prompt) { close(); }
+            @Override public void onPromptUpdate(BasePrompt prompt) { close(); }
+
+            private void close() {
+                if (pendingUnlock[0] != null) {
+                    pendingUnlock[0].cancel();
+                    if (!request.isComplete()) result.complete(request.dismiss());
+                }
+                dialog.dismiss();
+            }
         });
         dialog.show();
         return result;

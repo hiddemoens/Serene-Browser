@@ -21,6 +21,7 @@ import org.robolectric.annotation.Config;
 
 import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
@@ -42,6 +43,7 @@ public class LoginPromptsTest {
             var active = new AtomicReference<>(tab);
             var url = new AtomicReference<>(ORIGIN + "/login");
             var sheets = new ArrayList<ZenSheet>();
+            var unlock = new AtomicReference<Consumer<Boolean>>();
             ZenChrome ui = new ZenChrome(activity);
             var sync = callConstructor(MozillaSync.class, from(Context.class, activity.getApplicationContext()));
             LoginPrompts prompts = new LoginPrompts(sync, active::get, url::get, title -> {
@@ -50,7 +52,7 @@ public class LoginPromptsTest {
                         new View(activity), title);
                 sheets.add(sheet);
                 return sheet;
-            }, (type, saved) -> fail("No save was selected"));
+            }, (cancel, done) -> unlock.set(done), (type, saved) -> fail("No save was selected"));
             var login = new Autocomplete.LoginEntry.Builder()
                     .guid("login").origin(ORIGIN).username("user").password("example").build();
             var fill = new Autocomplete.LoginSelectOption[]{new Autocomplete.LoginSelectOption(login)};
@@ -63,6 +65,7 @@ public class LoginPromptsTest {
             shadowOf(Looper.getMainLooper()).idle();
             assertTrue(first.isComplete());
             assertFalse(sheet.isShowing());
+            assertNull(unlock.get());
 
             var refocus = new Request<>(fill);
             prompts.onLoginSelect(tab, refocus);
@@ -88,9 +91,17 @@ public class LoginPromptsTest {
             shadowOf(Looper.getMainLooper()).idle();
 
             url.set(ORIGIN + "/other-login");
+            var requiresUnlock = new Request<>(fill);
+            prompts.onLoginSelect(tab, requiresUnlock);
+            assertEquals(5, sheets.size());
+            sheets.get(4).body.getChildAt(1).performClick();
+            shadowOf(Looper.getMainLooper()).idle();
+            assertFalse(requiresUnlock.isComplete());
+            assertNotNull(unlock.get());
+            unlock.get().accept(false);
+            assertTrue(requiresUnlock.isComplete());
             prompts.onLoginSelect(tab, new Request<>(fill));
             assertEquals(5, sheets.size());
-            sheets.get(4).dismiss();
         }
     }
 }
