@@ -14,6 +14,16 @@ android {
         versionName = System.getenv('ZEN_ANDROID_VERSION_NAME') ?: '0.4.0'
     }
 
+    // Keep local development builds universal. Publish one standalone APK per GeckoView ABI.
+    splits {
+        abi {
+            enable = providers.gradleProperty('splitApks').isPresent()
+            reset()
+            include 'arm64-v8a', 'armeabi-v7a', 'x86_64'
+            universalApk = false
+        }
+    }
+
     testOptions.unitTests.includeAndroidResources = true
     buildFeatures.buildConfig = true
 
