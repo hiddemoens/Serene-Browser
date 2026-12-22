@@ -99,6 +99,7 @@ public final class BrowserActivity extends ComponentActivity {
     private View pageMenu;
     private SiteIcons siteIcons;
     private MozillaSync sync;
+    private AppUpdates updates;
     private AccountLogin login;
     private LoginPrompts passwords;
     private Screen libraryBack;
@@ -164,6 +165,7 @@ public final class BrowserActivity extends ComponentActivity {
         progress.setVisibility(View.GONE);
         content.addView(progress, new FrameLayout.LayoutParams(-1, ui.dp(3), Gravity.TOP));
         setupToolbar();
+        updates = new AppUpdates(this, ui, root);
         setContentView(root);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
@@ -572,6 +574,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     @Override protected void onStart() {
         super.onStart();
+        if (privateSpace == null) updates.start(prefs.enabled("updateChecks", true));
         foreground = true;
         if (firstStart || changesPending || System.currentTimeMillis() - sync.getLastSync() >= 300000L)
             scheduleSync(1500L);
@@ -959,6 +962,10 @@ public final class BrowserActivity extends ComponentActivity {
         body.addView(section("Library"));
         body.addView(settingRow(R.drawable.ic_bookmark, "Bookmarks", null, () -> openLibrary(Screen.BOOKMARKS)));
         body.addView(settingRow(R.drawable.ic_history, "History", null, () -> openLibrary(Screen.HISTORY)));
+        body.addView(section("App updates"));
+        body.addView(settingRow(R.drawable.ic_refresh, "Check for updates", "GitHub Releases", updates::check));
+        if (!BuildConfig.DEBUG) toggle(body, R.drawable.ic_history, "Automatic checks",
+                "Check GitHub once a day when you open Zen", "updateChecks", true);
         addDivider(body, 20);
         TextView about = ui.text("Zen Android " + BuildConfig.VERSION_NAME + "  ·  Unofficial companion", 13, MUTED);
         about.setPadding(ui.dp(5), ui.dp(12), 0, ui.dp(12));
@@ -1847,6 +1854,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     @Override protected void onDestroy() {
+        updates.close();
         dismissSheet();
         if (runtime.getAutocompleteStorageDelegate() == passwords) runtime.setAutocompleteStorageDelegate(null);
         discardPrivate();

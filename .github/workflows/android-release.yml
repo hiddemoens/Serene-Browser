@@ -1,6 +1,7 @@
 name: Android release
 
 on:
+  workflow_dispatch:
   push:
     tags: ['v*']
 
@@ -13,6 +14,7 @@ permissions:
 
 jobs:
   release:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -39,6 +41,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Manual runs exercise the same packaging and signing path without creating a release.
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            echo "ZEN_ANDROID_VERSION_NAME=0.0.0" >> "$GITHUB_ENV"
+            echo "ZEN_ANDROID_VERSION_CODE=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
           pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
           if [[ ! "$GITHUB_REF_NAME" =~ $pattern ]]; then
             echo "Expected vMAJOR.MINOR.PATCH tag." >&2
@@ -56,7 +65,7 @@ jobs:
             fi
 
             gh release download "$previous" --repo "$GITHUB_REPOSITORY" \
-              --pattern "Zen-Android-$previous.apk" --output "$RUNNER_TEMP/previous.apk"
+              --pattern "Zen-Android-$previous-arm64-v8a.apk" --output "$RUNNER_TEMP/previous.apk"
             old_code=$(aapt2 dump badging "$RUNNER_TEMP/previous.apk" |
               sed -n "s/^package: name='org\.zenandroid' versionCode='\([0-9]*\)'.*/\1/p")
             if [[ ! "$old_code" =~ ^[1-9][0-9]{0,9}$ ]] || (( old_code >= 2147483647 )); then
@@ -69,10 +78,10 @@ jobs:
           echo "ZEN_ANDROID_VERSION_NAME=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
           echo "ZEN_ANDROID_VERSION_CODE=$code" >> "$GITHUB_ENV"
 
-      - name: Test and build APK
-        run: ./gradlew --no-daemon --build-cache :app:testDebugUnitTest :app:assembleRelease
+      - name: Test and build architecture-specific APKs
+        run: ./gradlew --no-daemon --build-cache -PsplitApks :app:testDebugUnitTest :app:assembleRelease
 
-      - name: Sign and verify APK
+      - name: Sign and verify each APK
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -84,36 +93,48 @@ jobs:
           signing_dir=$(mktemp -d)
           trap 'rm -rf "$signing_dir"' EXIT
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$signing_dir/zen-android.p12"
-          apk="Zen-Android-$GITHUB_REF_NAME.apk"
-          zipalign -P 16 -f 4 app/build/outputs/apk/release/app-release-unsigned.apk "$signing_dir/aligned.apk"
-          apksigner sign --ks "$signing_dir/zen-android.p12" --ks-type PKCS12 \
-            --ks-key-alias zen-android --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
-            --key-pass env:ANDROID_KEYSTORE_PASSWORD --out "$apk" "$signing_dir/aligned.apk"
-
-          zipalign -c -P 16 4 "$apk"
-          package=$(aapt2 dump badging "$apk" | sed -n '/^package: /p')
-          if [[ "$package" != "package: name='org.zenandroid' versionCode='$ZEN_ANDROID_VERSION_CODE' versionName='$ZEN_ANDROID_VERSION_NAME' "* ]]; then
-            echo "Unexpected APK metadata for $GITHUB_REF_NAME: $package" >&2
-            exit 1
-          fi
-
           signer() {
             apksigner verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p'
           }
-          digest=$(signer "$apk")
-          [[ -n "$digest" ]]
+          expected=""
           if [[ -f "$RUNNER_TEMP/previous.apk" ]]; then
-            previous_digest=$(signer "$RUNNER_TEMP/previous.apk")
-            if [[ "$digest" != "$previous_digest" ]]; then
-              echo "Signing certificate differs from previous release." >&2
-              exit 1
-            fi
+            expected=$(signer "$RUNNER_TEMP/previous.apk")
+            [[ -n "$expected" ]]
           fi
 
-      - name: Publish signed APK
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            unsigned="app/build/outputs/apk/release/app-$abi-release-unsigned.apk"
+            apk="Zen-Android-v$ZEN_ANDROID_VERSION_NAME-$abi.apk"
+            zipalign -P 16 -f 4 "$unsigned" "$signing_dir/aligned.apk"
+            apksigner sign --ks "$signing_dir/zen-android.p12" --ks-type PKCS12 \
+              --ks-key-alias zen-android --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+              --key-pass env:ANDROID_KEYSTORE_PASSWORD --out "$apk" "$signing_dir/aligned.apk"
+
+            zipalign -c -P 16 4 "$apk"
+            digest=$(signer "$apk")
+            if [[ -z "$digest" || ( -n "$expected" && "$digest" != "$expected" ) ]]; then
+              echo "Unexpected signing certificate for $apk." >&2
+              exit 1
+            fi
+            expected=$digest
+            aapt2 dump badging "$apk" > "$signing_dir/badging"
+            grep -F "package: name='org.zenandroid' versionCode='$ZEN_ANDROID_VERSION_CODE' versionName='$ZEN_ANDROID_VERSION_NAME' " "$signing_dir/badging"
+            grep -Fx "native-code: '$abi'" "$signing_dir/badging"
+            unzip -Z1 "$apk" > "$signing_dir/entries"
+            grep -Fx "lib/$abi/libxul.so" "$signing_dir/entries"
+            grep -Fx "lib/$abi/libmegazord.so" "$signing_dir/entries"
+            ls -lh "$apk"
+          done
+
+      - name: Publish signed APKs
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "Zen-Android-$GITHUB_REF_NAME.apk" \
+          gh release create "$GITHUB_REF_NAME" \
+            "Zen-Android-$GITHUB_REF_NAME-arm64-v8a.apk" \
+            "Zen-Android-$GITHUB_REF_NAME-armeabi-v7a.apk" \
+            "Zen-Android-$GITHUB_REF_NAME-x86_64.apk" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --latest --generate-notes \
+            --notes 'Choose **arm64-v8a** for most phones, **armeabi-v7a** for 32-bit ARM devices, or **x86_64** for 64-bit Intel/AMD devices and emulators. For updates, open **Settings → App updates → Check for updates** in Zen to select the correct APK automatically.' \
             --title "Zen Android $GITHUB_REF_NAME"
