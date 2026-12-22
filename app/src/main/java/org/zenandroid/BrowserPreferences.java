@@ -42,6 +42,17 @@ final class BrowserPreferences {
         return choice("palette." + space.id) == 0 ? space.gradient : new int[0];
     }
 
+    SpaceTexture texture(WorkspaceStore.Space space) {
+        return switch (choice("texture." + space.id)) {
+            case 1 -> SpaceTexture.NONE;
+            case 2 -> new SpaceTexture("grain", .55f);
+            case 3 -> new SpaceTexture("sand", .55f);
+            case 4 -> new SpaceTexture("denim", .55f);
+            case 5 -> new SpaceTexture("tweed", .55f);
+            default -> space.texture;
+        };
+    }
+
     void applyRuntime(GeckoRuntime runtime) {
         GeckoRuntimeSettings settings = runtime.getSettings();
         settings.setPreferredColorScheme(switch (choice("websiteTheme")) {

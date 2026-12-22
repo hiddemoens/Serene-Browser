@@ -10,8 +10,8 @@ android {
         applicationId 'org.zenandroid'
         minSdk 26
         targetSdk 36
-        versionCode = (System.getenv('ZEN_ANDROID_VERSION_CODE') ?: '7').toInteger()
-        versionName = System.getenv('ZEN_ANDROID_VERSION_NAME') ?: '0.4.0'
+        versionCode = (System.getenv('ZEN_ANDROID_VERSION_CODE') ?: '8').toInteger()
+        versionName = System.getenv('ZEN_ANDROID_VERSION_NAME') ?: '0.4.1'
     }
 
     testOptions.unitTests.includeAndroidResources = true
@@ -31,6 +31,8 @@ dependencies {
     implementation 'org.mozilla.appservices:fxaclient:162.0'
     implementation 'org.mozilla.appservices:syncmanager:162.0'
     implementation 'org.mozilla.appservices:tabs:162.0'
+    implementation 'org.mozilla.appservices:logins:162.0'
+    implementation 'org.mozilla.appservices:db-crypto:162.0'
     implementation 'org.mozilla.appservices:viaduct:162.0'
     implementation 'org.mozilla.components:lib-fetch-httpurlconnection:162.0.2'
     implementation 'androidx.activity:activity:1.11.0'

@@ -15,3 +15,7 @@ Space and Container icons converted from Firefox Proton usercontext SVGs
 as shipped in Zen Browser, MPL 2.0.
 https://github.com/mozilla-firefox/firefox/tree/main/browser/components/contextualidentity/content
 https://mozilla.org/MPL/2.0/
+
+Grain, sand, denim and tweed texture tiles from Zen Browser 1.27.1b.
+https://github.com/zen-browser/desktop/tree/dev/src/zen/images
+https://mozilla.org/MPL/2.0/

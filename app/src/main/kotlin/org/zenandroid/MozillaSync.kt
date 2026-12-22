@@ -9,6 +9,11 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import mozilla.appservices.fxaclient.*
+import mozilla.appservices.db_crypto.KeyManager
+import mozilla.appservices.db_crypto.createKey
+import mozilla.appservices.logins.DatabaseLoginsStorage
+import mozilla.appservices.logins.LoginEntry
+import org.mozilla.geckoview.Autocomplete
 import mozilla.components.support.AppServicesInitializer
 import mozilla.appservices.remotetabs.RemoteTabRecord
 import mozilla.appservices.remotetabs.TabsStore
@@ -33,6 +38,8 @@ class MozillaSync private constructor(private val context: Context) {
         private const val CLIENT_ID = "a2270f727f45f648"
         private const val REDIRECT = "urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel"
         private const val SYNC = "https://identity.mozilla.com/apps/oldsync"
+        private const val PASSWORD_DB = "mozilla-logins.sqlite"
+        private const val LOGIN_KEY = "wrappedLoginKey"
         private const val KEY_ALIAS = "zen.mozilla.account"
         private var instance: MozillaSync? = null
 
@@ -48,6 +55,7 @@ class MozillaSync private constructor(private val context: Context) {
     private val prefs = context.getSharedPreferences("mozilla", Context.MODE_PRIVATE)
     private val deviceName = "Zen Android on " + Build.MODEL
     private var account: FxaClient? = null
+    private var logins: DatabaseLoginsStorage? = null
     private var tabs: TabsStore? = null
     private var manager: SyncManager? = null
     private var networkingReady = false
@@ -69,10 +77,21 @@ class MozillaSync private constructor(private val context: Context) {
     @Volatile var desktopStatus = prefs.getString("spacesStatus", null) ?: "Tap to sync Spaces separately"
         private set
     val connected get() = prefs.contains("account")
+    val passwordsEnabled get() = connected && prefs.contains(LOGIN_KEY)
+    val passwordsStatus get() = if (!passwordsEnabled) "Off · Use saved logins from desktop Zen"
+        else prefs.getString("passwordsStatus", null) ?: "On · Waiting for first sync"
     val lastSync get() = prefs.getLong("lastSync", 0)
     var automatic: Boolean
         get() = prefs.getBoolean("automatic", true)
         set(value) { prefs.edit().putBoolean("automatic", value).apply() }
+
+    private fun initialize() {
+        if (!networkingReady) {
+            AppServicesInitializer.init(AppServicesInitializer.Config(null))
+            RustHttpConfig.setClient(lazy { HttpURLConnectionClient() })
+            networkingReady = true
+        }
+    }
 
     private fun run(done: Consumer<String?>, operation: () -> Unit) {
         if (busy) {
@@ -83,11 +102,7 @@ class MozillaSync private constructor(private val context: Context) {
         worker.execute {
             var error: String? = null
             try {
-                if (!networkingReady) {
-                    AppServicesInitializer.init(AppServicesInitializer.Config(null))
-                    RustHttpConfig.setClient(lazy { HttpURLConnectionClient() })
-                    networkingReady = true
-                }
+                initialize()
                 operation()
             } catch (failure: Exception) {
                 android.util.Log.w("ZenSync", failure.javaClass.simpleName + " " +
@@ -132,6 +147,84 @@ class MozillaSync private constructor(private val context: Context) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes, 0, 12))
         return String(cipher.doFinal(bytes, 12, bytes.size - 12), Charsets.UTF_8)
+    }
+
+    // Only the serialized account worker opens, syncs or removes the local login store.
+    private fun loginStore(): DatabaseLoginsStorage {
+        check(passwordsEnabled)
+        initialize()
+        logins?.let { return it }
+        val secret = reveal(checkNotNull(prefs.getString(LOGIN_KEY, null)))
+        val manager = object : KeyManager {
+            override fun getKey() = secret.toByteArray()
+        }
+        val storage = DatabaseLoginsStorage(context.getDatabasePath(PASSWORD_DB).absolutePath, manager)
+        try {
+            storage.registerWithSyncManager()
+            logins = storage
+            return storage
+        } catch (failure: Exception) {
+            storage.close()
+            throw failure
+        }
+    }
+
+    private fun clearPasswords() {
+        prefs.edit().remove(LOGIN_KEY).remove("passwordsStatus").commit()
+        val storage = logins
+        logins = null
+        try {
+            storage?.close()
+        } finally {
+            context.deleteDatabase(PASSWORD_DB)
+        }
+    }
+
+    fun setPasswords(enabled: Boolean, done: Consumer<String?>) = run(done) {
+        check(connected)
+        if (!enabled) {
+            clearPasswords()
+        } else if (!passwordsEnabled) {
+            clearPasswords()
+            check(!context.getDatabasePath(PASSWORD_DB).exists())
+            check(prefs.edit().putString(LOGIN_KEY, protect(createKey())).commit())
+            try {
+                loginStore()
+            } catch (failure: Exception) {
+                clearPasswords()
+                throw SyncFailure("Could not open encrypted password storage.")
+            }
+        }
+    }
+
+    fun fetchLogins(origin: String, done: Consumer<Array<Autocomplete.LoginEntry>>) {
+        val domain = Uri.parse(origin).host ?: return done.accept(emptyArray())
+        worker.execute {
+            val matches = try {
+                if (!passwordsEnabled) emptyArray() else loginStore()
+                    .getByBaseDomain(domain)
+                    .filter { it.origin == origin && it.httpRealm == null }
+                    .map { Autocomplete.LoginEntry.Builder().guid(it.id).origin(it.origin)
+                        .formActionOrigin(it.formActionOrigin).username(it.username)
+                        .password(it.password).build() }.toTypedArray()
+            } catch (_: Exception) {
+                emptyArray()
+            }
+            main.post { done.accept(if (passwordsEnabled) matches else emptyArray()) }
+        }
+    }
+
+    fun saveLogin(login: Autocomplete.LoginEntry, done: Consumer<Boolean>) {
+        worker.execute {
+            val success = try {
+                val entry = LoginEntry(login.origin, null, login.formActionOrigin ?: "",
+                    "", "", login.password, login.username)
+                loginStore().addOrUpdate(entry)
+                prefs.edit().putString("passwordsStatus", "On · Changes waiting to sync").apply()
+                true
+            } catch (_: Exception) { false }
+            main.post { done.accept(success) }
+        }
     }
 
     private fun client(): FxaClient {
@@ -234,7 +327,7 @@ class MozillaSync private constructor(private val context: Context) {
         val token = client.getAccessToken(SYNC)
         val scopeKey = token.key ?: throw SyncFailure("Mozilla did not grant Sync access.")
         val auth = SyncAuthInfo(scopeKey.kid, token.token, scopeKey.k, client.getTokenServerEndpointURL())
-        if (!spacesOnly) syncTabs(client, auth, local, if (scheduled) SyncReason.SCHEDULED else SyncReason.USER)
+        if (!spacesOnly) syncEngines(client, auth, local, if (scheduled) SyncReason.SCHEDULED else SyncReason.USER)
         desktopStatus = try {
             val uid = client.getProfile().uid
             desktopAccount = uid
@@ -251,8 +344,17 @@ class MozillaSync private constructor(private val context: Context) {
         saveAccount(client)
     }
 
-    private fun syncTabs(client: FxaClient, auth: SyncAuthInfo, local: List<Page>, reason: SyncReason) {
-        val device = DeviceSettings(client.getCurrentDeviceId(), deviceName, DeviceType.MOBILE, listOf("tabs"))
+    private fun syncEngines(client: FxaClient, auth: SyncAuthInfo, local: List<Page>, reason: SyncReason) {
+        val engines = mutableListOf("tabs")
+        if (passwordsEnabled) {
+            try {
+                loginStore()
+                engines.add("passwords")
+            } catch (_: Exception) {
+                prefs.edit().putString("passwordsStatus", "On · Could not open encrypted storage").apply()
+            }
+        }
+        val device = DeviceSettings(client.getCurrentDeviceId(), deviceName, DeviceType.MOBILE, engines)
         val store = tabs ?: TabsStore(context.getDatabasePath("mozilla-tabs.db").absolutePath).also {
             it.registerWithSyncManager()
             tabs = it
@@ -262,10 +364,20 @@ class MozillaSync private constructor(private val context: Context) {
             RemoteTabRecord(page.title, listOf(page.url), null, now, index = index.toUInt())
         })
         val engine = manager ?: SyncManager().also { manager = it }
-        val result = engine.sync(SyncParams(reason, SyncEngineSelection.Some(listOf("tabs")),
-            EngineChoicesModel.Device, emptyMap(), auth, prefs.getString("state", null), device))
+        val result = try {
+            engine.sync(SyncParams(reason, SyncEngineSelection.Some(engines),
+                EngineChoicesModel.Device, emptyMap(), auth, prefs.getString("state", null), device))
+        } catch (failure: Exception) {
+            if ("passwords" in engines) prefs.edit().putString("passwordsStatus", "On · Sync interrupted").apply()
+            throw failure
+        }
         prefs.edit().putString("state", result.persistedState).apply()
         saveAccount(client)
+        if ("passwords" in engines) {
+            val status = if ("passwords" in result.successful) "On · Passwords synced"
+                else "On · Password sync failed. Tap Sync now to retry."
+            prefs.edit().putString("passwordsStatus", status).apply()
+        }
         if (result.status != ServiceStatus.OK || !result.successful.contains("tabs")) {
             throw SyncFailure("Tab sync did not finish. Check your connection and retry.")
         }
@@ -320,6 +432,7 @@ class MozillaSync private constructor(private val context: Context) {
             tabs?.close()
             tabs = null
             prefs.edit().clear().commit()
+            clearPasswords()
             context.deleteDatabase("mozilla-tabs.db")
             desktopRecords = null
             desktopAccount = null

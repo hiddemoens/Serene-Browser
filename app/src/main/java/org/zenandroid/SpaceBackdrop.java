@@ -21,13 +21,15 @@ final class SpaceBackdrop extends Drawable {
         {0xff293951, 0xff181f30, 0xff1a2336, 0xff3b73ba, 0xff7460af}
     };
 
+    private final Paint texture;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path contours = new Path();
     private final int[] colors;
     private final boolean landscapeArt;
     private Shader base, sun, haze, lines;
 
-    SpaceBackdrop(int palette, int[] stops, boolean light, boolean landscapeArt) {
+    SpaceBackdrop(int palette, int[] stops, boolean light, boolean landscapeArt, Paint texture) {
+        this.texture = texture;
         int[] dark = stops.length == 0 ? PALETTES[Math.floorMod(palette, PALETTES.length)] :
                 new int[]{ZenChrome.tint(ZenChrome.PANEL, stops[0], .25f),
                         ZenChrome.tint(ZenChrome.PANEL, stops[0], .08f),
@@ -74,6 +76,7 @@ final class SpaceBackdrop extends Drawable {
         paint.setShader(haze);
         paint.setAlpha(landscapeArt ? 100 : 42);
         canvas.drawRect(getBounds(), paint);
+        if (texture != null) canvas.drawRect(getBounds(), texture);
         if (landscapeArt) {
             paint.setShader(lines);
             paint.setStyle(Paint.Style.STROKE);

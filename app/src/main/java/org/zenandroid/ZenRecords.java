@@ -49,6 +49,7 @@ final class ZenRecords {
                     .put("containerGuid", guid(space.containerId)).put("icon", space.icon)
                     .put("theme", JSONObject.NULL).put("children", tabs(result, space.pins, space.id));
             result.put(record(space.id, "space", data).put("localColor", space.color)
+                    .put("textureType", space.texture.type()).put("texture", space.texture.strength())
                     .put("gradient", new JSONArray(space.gradient)));
         }
         result.put(record("layout", "layout", new JSONObject().put("spaces", order)
@@ -94,6 +95,7 @@ final class ZenRecords {
             Space space = new Space(id, data.getString("name"), context(data.getString("containerGuid")),
                     records.get(id).optInt("localColor", i % ZenChrome.COLORS.length));
             space.icon = data.isNull("icon") ? "" : data.optString("icon");
+            space.texture = SpaceTexture.read(records.get(id));
             JSONArray gradient = records.get(id).optJSONArray("gradient");
             if (gradient != null) {
                 space.gradient = new int[gradient.length()];

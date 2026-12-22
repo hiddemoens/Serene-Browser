@@ -84,6 +84,7 @@ final class WorkspaceStore {
         boolean starter;
         String icon = "";
         int[] gradient = new int[0];
+        SpaceTexture texture = SpaceTexture.NONE;
 
         Space(String name, String containerId, int color) {
             this(UUID.randomUUID().toString(), name, containerId, color);

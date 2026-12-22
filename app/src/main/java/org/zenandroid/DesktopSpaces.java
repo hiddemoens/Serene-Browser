@@ -81,7 +81,9 @@ final class DesktopSpaces {
             Space space = new Space(prefix + id, data.getString("name"), prefix + context,
                     incoming.size() % ZenChrome.COLORS.length);
             space.icon = data.isNull("icon") ? "" : data.optString("icon");
-            space.gradient = gradient(data.optJSONObject("theme"));
+            JSONObject theme = data.optJSONObject("theme");
+            space.gradient = gradient(theme);
+            space.texture = SpaceTexture.read(theme);
             incoming.put(id, space);
             for (String tabId : ordered(data.optJSONArray("children"), tabs.keySet())) {
                 JSONObject tab = tabs.get(tabId);
@@ -128,6 +130,7 @@ final class DesktopSpaces {
                 existing.containerId = space.containerId;
                 existing.icon = space.icon;
                 existing.gradient = space.gradient;
+                existing.texture = space.texture;
                 mergeShortcuts(existing.pins, space.pins, prefix);
             }
         }

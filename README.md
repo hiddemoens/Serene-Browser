@@ -14,17 +14,23 @@ Open the tab counter to see Essentials, pins and open tabs. Swipe horizontally a
 
 ## Settings and Private
 
-Settings groups browser and website themes, per-Space color overrides, Essential density, address bar position, search, startup, media, zoom, tracking protection, cookies, HTTPS, local history and site behavior. The page menu includes Find in page and a desktop-site override. HTTP and HTTPS links can open in Zen Android when selected in Android’s default apps.
+Settings groups browser and website themes, per-Space color overrides, Essential density, address bar position, search, startup, media, zoom, tracking protection, cookies, HTTPS, local history and site behavior. Pages fill the available screen. Scroll down to hide the floating address bar and return to the top to show it. Pull down at the top and release to refresh. The numbered tab button opens the overview. A mask beside the address identifies Private browsing.
+
+The floating bar, page menu and Space background share desktop Zen’s colors and texture. Choose **Settings → Appearance → Texture → Space default** to follow the desktop texture and strength. Choosing None, Grain, Sand, Denim or Tweed overrides texture on this device for the current Space.
+
+The page menu includes Find in page and a desktop-site override. HTTP and HTTPS links can open in Zen Android when selected in Android’s default apps.
 
 Private is the last Space. Swipe left from the last regular Space to enter. On a private page, open the tab overview and swipe right to leave. Private tabs run in a separate, temporary Gecko context. They are excluded from tab restoration, local history, the icon cache and Mozilla Sync. Leaving closes all private sessions and requests that Gecko clear their context. Private browsing does not hide traffic from websites or network operators.
 
-GeckoView supports Android autofill. This build has no password vault or password sync engine. Browser passkey access depends on credential-provider approval.
+GeckoView supports Android autofill. Browser passkey access depends on credential-provider approval.
 
 ## Mozilla Sync
 
 Open Settings → Mozilla Sync. Sign in with the Mozilla account used on desktop Zen, or select Pair with desktop Zen and scan the QR from firefox.com/pair. QR scanning uses Google Play services. Restart in the login header starts a new authorization attempt. Passkey availability depends on the Android credential provider.
 
 This preview uses the [public Firefox for Android OAuth client](https://github.com/mozilla-firefox/firefox/blob/main/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/FxaServer.kt). Mozilla may display Firefox for Android at sign-in. This project has no dedicated client registration or official support from Mozilla or Zen. OAuth state is kept in Android Keystore-encrypted storage. Sign-in uses an isolated Gecko session limited to accounts.firefox.com.
+
+**Settings → Mozilla Sync → Passwords** is opt-in. Enable password sync on desktop Zen as well. Choose a saved login on a matching HTTPS site or confirm saving a password to sync it with your other devices. Saved logins are shared across regular Spaces, while cookies stay in their Containers. Private pages do not offer or save Mozilla logins. Mozilla’s native password store protects login fields with a key wrapped by Android Keystore. Turning password sync off or signing out removes the local password store, including unsynced changes.
 
 After the first successful **Sync now**, automatic sync runs on launch, when returning after five minutes, and after browsing changes while the app stays open. Turn it off in Mozilla Sync to use only manual refresh. Tap Zen Spaces there to refresh only the desktop layout.
 
