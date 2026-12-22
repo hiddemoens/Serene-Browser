@@ -27,6 +27,6 @@ Enable Spaces sync on desktop Zen, then tap **Sync now** on your phone to sync S
 
 Original Zen Android source code is licensed under the [Mozilla Public License 2.0](LICENSE). Bundled dependencies, artwork, and icons carry their own licenses. [Third-party notices and source links](app/src/main/assets/NOTICE.txt)
 
-For source matching a published APK, use the source link on its [release page](https://github.com/hiddemoens/ZenBrowser-Mobile/releases). Installed APKs show source links and license notices under **Settings → Licenses and source**.
+For source matching a published APK, use the source link on its [release page](https://github.com/hiddemoens/ZenBrowser-Mobile/releases). In the app, tap the version and **Unofficial companion** text at the bottom of **Settings** to view licenses and source links.
 
 [Privacy Policy](PRIVACY.md) · [Terms and Conditions](TERMS.md)

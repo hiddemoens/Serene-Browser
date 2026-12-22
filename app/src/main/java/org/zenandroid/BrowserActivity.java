@@ -1341,8 +1341,7 @@ public final class BrowserActivity extends ComponentActivity {
         addDivider(body, 20);
         TextView about = ui.text(getString(R.string.app_name) + " " + BuildConfig.VERSION_NAME + "  ·  Unofficial companion", 13, MUTED);
         about.setPadding(ui.dp(5), ui.dp(12), 0, ui.dp(12));
-        body.addView(about);
-        body.addView(settingRow(R.drawable.ic_bookmark, "Licenses and source", null, () -> {
+        ui.action(about, Color.TRANSPARENT, 12, () -> {
             try (java.io.InputStream stream = getAssets().open("NOTICE.txt")) {
                 String notice = new java.util.Scanner(stream, "UTF-8").useDelimiter("\\A").next();
                 popup(R.drawable.ic_space, "Licenses and source")
@@ -1355,7 +1354,8 @@ public final class BrowserActivity extends ComponentActivity {
             } catch (java.io.IOException ignored) {
                 toast("Could not load license notices");
             }
-        }));
+        });
+        body.addView(about);
     }
 
     private void refreshPreferences(String key) {
@@ -1577,6 +1577,7 @@ public final class BrowserActivity extends ComponentActivity {
         sync.listSavedLogins(entries -> {
             if (isFinishing() || !body.isAttachedToWindow()) return;
             body.removeAllViews();
+            addPasswordAction(body);
             if (entries == null) {
                 body.addView(settingRow(R.drawable.ic_refresh, "Could not load saved passwords",
                         "Try again", () -> show(Screen.PASSWORDS)));
@@ -1625,12 +1626,20 @@ public final class BrowserActivity extends ComponentActivity {
                         .collect(java.util.stream.Collectors.toList());
                 body.removeAllViews();
                 ((ScrollView) body.getParent()).scrollTo(0, 0);
+                addPasswordAction(body);
                 if (matches.isEmpty()) body.addView(section("No matching passwords"));
                 else appendSavedPasswords(body, matches, 0);
             }
             @Override public void afterTextChanged(android.text.Editable value) {}
         });
         appendSavedPasswords(body, entries, 0);
+    }
+
+    private void addPasswordAction(LinearLayout body) {
+        body.addView(settingRow(R.drawable.ic_plus, "Add password", null, () -> {
+            hideKeyboard();
+            editSavedPassword(body, null, null);
+        }));
     }
 
     private void appendSavedPasswords(LinearLayout body, List<MozillaSync.SavedLogin> entries, int offset) {
@@ -1712,10 +1721,7 @@ public final class BrowserActivity extends ComponentActivity {
             }
             ZenDialog dialog = trackPanel(new ZenDialog(this, ui, accent(), backdrop(false),
                     true, R.drawable.ic_lock, entry.getOrigin()));
-            dialog.body.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-            if (Build.VERSION.SDK_INT >= 29) {
-                dialog.body.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS);
-            }
+            excludePasswordContent(dialog);
             if (!entry.getUsername().isEmpty()) dialog.setMessage("Username\n" + entry.getUsername());
             dialog.body.addView(section("Password"));
             TextView secret = ui.text(password, 17, TEXT);
@@ -1725,8 +1731,89 @@ public final class BrowserActivity extends ComponentActivity {
             secret.setPadding(ui.dp(5), 0, ui.dp(5), ui.dp(5));
             dialog.body.addView(secret);
             dialog.onClose(() -> secret.setText(null));
-            dialog.cancelButton("Done").show();
+            dialog.cancelButton("Done")
+                    .confirm("Edit", false, () -> editSavedPassword(body, entry, password)).show();
         });
+    }
+
+    private void editSavedPassword(LinearLayout body, MozillaSync.SavedLogin entry, String previousPassword) {
+        if (!foreground || isFinishing() || !body.isAttachedToWindow() || !sync.getPasswordsEnabled()) return;
+        boolean adding = entry == null;
+        ZenDialog dialog = trackPanel(new ZenDialog(this, ui, accent(), backdrop(false),
+                true, R.drawable.ic_lock, adding ? "Add password" : "Edit password"));
+        excludePasswordContent(dialog);
+        EditText website = adding ? passwordEditorField(dialog, "Website", "", InputType.TYPE_TEXT_VARIATION_URI) : null;
+        if (adding) website.setHint("https://example.com");
+        else dialog.setMessage(entry.getOrigin());
+        EditText username = passwordEditorField(dialog, "Username", adding ? "" : entry.getUsername(),
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        EditText password = passwordEditorField(dialog, "Password", adding ? "" : previousPassword,
+                InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        dialog.onClose(() -> password.setText(null));
+        dialog.cancelButton("Cancel");
+        dialog.submitButton("Save", () -> {
+            String origin = adding ? LoginPrompts.httpsOrigin(website.getText().toString().trim()) : entry.getOrigin();
+            if (origin == null) {
+                website.setError("Enter an HTTPS website");
+                website.requestFocus();
+                return;
+            }
+            String user = username.getText().toString();
+            String secret = password.getText().toString();
+            if (secret.isEmpty()) {
+                password.setError("Enter a password");
+                password.requestFocus();
+                return;
+            }
+            if (!adding && user.equals(entry.getUsername()) && secret.equals(previousPassword)) {
+                dialog.dismiss();
+                return;
+            }
+            dialog.setSubmitEnabled(false);
+            Consumer<String> saved = error -> {
+                if (isDestroyed() || isFinishing()) return;
+                if (error == null) {
+                    if (sheet == dialog) dismissSheet();
+                    scheduleChanges();
+                    if (body.isAttachedToWindow() && sheet == null) show(Screen.PASSWORDS);
+                    toast("Password saved");
+                } else if (dialog.isShowing()) {
+                    dialog.setSubmitEnabled(true);
+                    toast(error);
+                }
+            };
+            if (adding) sync.addSavedLogin(origin, user, secret, saved);
+            else sync.updateSavedLogin(entry, previousPassword, user, secret, saved);
+        });
+        dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        dialog.show();
+    }
+
+    private void excludePasswordContent(ZenDialog dialog) {
+        dialog.body.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        if (Build.VERSION.SDK_INT >= 29) {
+            dialog.body.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS);
+        }
+    }
+
+    private EditText passwordEditorField(ZenDialog dialog, String label, String value, int inputType) {
+        TextView heading = section(label);
+        EditText field = new EditText(dialog.getContext());
+        field.setId(View.generateViewId());
+        heading.setLabelFor(field.getId());
+        field.setSingleLine();
+        field.setInputType(InputType.TYPE_CLASS_TEXT | inputType);
+        field.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        field.setSaveEnabled(false);
+        field.setTextSize(16);
+        field.setTextColor(ui.resolve(TEXT));
+        field.setHintTextColor(ui.resolve(MUTED));
+        field.setBackground(ui.surface(TILE, 12));
+        field.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+        field.setText(value);
+        dialog.body.addView(heading);
+        dialog.body.addView(field);
+        return field;
     }
 
     private void renderLibrary(boolean history) {

@@ -218,6 +218,15 @@ final class ZenDialog extends ZenPanel {
         return this;
     }
 
+    void submitButton(String label, Runnable action) {
+        primary = button(label, accent, action);
+    }
+
+    void setSubmitEnabled(boolean enabled) {
+        primary.setEnabled(enabled);
+        primary.setAlpha(enabled ? 1f : .45f);
+    }
+
     ZenDialog input(String initial, boolean address, Consumer<String> save) {
         EditText field = new EditText(getContext());
         field.setSingleLine();

@@ -346,11 +346,57 @@ class MozillaSync private constructor(private val context: Context) {
                 val entry = LoginEntry(origin, null, LoginPrompts.httpsOrigin(login.formActionOrigin).orEmpty(),
                     "", "", login.password, login.username.orEmpty())
                 loginStore().addOrUpdate(entry)
-                prefs.edit().putString("passwordsStatus", "On · Changes waiting to sync").apply()
+                markPasswordChanges()
                 true
             } catch (_: Exception) { false }
             main.post { done.accept(success) }
         }
+    }
+
+    fun addSavedLogin(website: String, username: String, password: String, done: Consumer<String?>) {
+        changeSavedLogin(done) { store ->
+            val origin = checkNotNull(LoginPrompts.httpsOrigin(website))
+            val entry = LoginEntry(origin, null, "", "", "", password, username)
+            store.add(entry)
+        }
+    }
+
+    fun updateSavedLogin(saved: SavedLogin, previousPassword: String, username: String, password: String,
+                         done: Consumer<String?>) {
+        changeSavedLogin(done) { store ->
+            val current = store.get(saved.id)
+            if (current == null || current.origin != saved.origin || current.httpRealm != saved.realm ||
+                current.username != saved.username || current.password != previousPassword) {
+                throw SyncFailure("This login changed. Reopen Saved passwords and try again.")
+            }
+            if (current.username != username || current.password != password) {
+                store.update(current.id, LoginEntry(current.origin, current.httpRealm, current.formActionOrigin,
+                    current.usernameField, current.passwordField, password, username))
+            }
+        }
+    }
+
+    private fun changeSavedLogin(done: Consumer<String?>, change: (DatabaseLoginsStorage) -> Unit) {
+        val key = prefs.getString(LOGIN_KEY, null)
+        worker.execute {
+            val error = try {
+                check(key != null && prefs.getString(LOGIN_KEY, null) == key)
+                change(loginStore())
+                markPasswordChanges()
+                null
+            } catch (failure: SyncFailure) {
+                failure.message
+            } catch (_: mozilla.appservices.logins.LoginsApiException.InvalidRecord) {
+                "Could not save this login. Check for an existing login with the same website and username."
+            } catch (_: Exception) {
+                "Could not save this login."
+            }
+            main.post { done.accept(error) }
+        }
+    }
+
+    private fun markPasswordChanges() {
+        prefs.edit().putString("passwordsStatus", "On · Changes waiting to sync").apply()
     }
 
     fun libraryStatus(history: Boolean): String {
