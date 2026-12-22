@@ -3,7 +3,6 @@ package org.zenandroid;
 import static org.zenandroid.ZenChrome.*;
 import static org.zenandroid.WorkspaceStore.*;
 
-import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Color;
 import android.net.Uri;
@@ -89,7 +88,7 @@ public final class BrowserActivity extends ComponentActivity {
     private LinearLayout chromePage;
     private FrameLayout content;
     private PageView browser;
-    private ZenSheet sheet;
+    private ZenPanel sheet;
     private ImageView addressIcon;
     private LinearLayout field;
     private boolean barHidden;
@@ -443,7 +442,7 @@ public final class BrowserActivity extends ComponentActivity {
                     java.util.List<GeckoSession.PermissionDelegate.ContentPermission> permissions,
                     Boolean hasUserGesture) {
                 if (url == null) return;
-                if (current() == tab && !url.equals(tab.url)) dismissSheet();
+                if (screen == Screen.PAGE && current() == tab && !url.equals(tab.url)) dismissSheet();
                 tab.url = url;
                 if (current() == tab && !address.hasFocus()) updateToolbar();
             }
@@ -471,7 +470,7 @@ public final class BrowserActivity extends ComponentActivity {
         session.setProgressDelegate(new GeckoSession.ProgressDelegate() {
             @Override public void onPageStart(GeckoSession session, String url) {
                 tab.scrollY = 0;
-                if (current() == tab) {
+                if (screen == Screen.PAGE && current() == tab) {
                     dismissSheet();
                     updateBar(true);
                 }
@@ -502,7 +501,7 @@ public final class BrowserActivity extends ComponentActivity {
             @Override public void onContextMenu(GeckoSession session, int x, int y, ContextElement element) {
                 if (privateSpace != null || tab != current() || screen != Screen.PAGE
                         || element.linkUri == null || !isWebUrl(element.linkUri)) return;
-                new AlertDialog.Builder(BrowserActivity.this).setTitle("Open link")
+                popup(R.drawable.ic_globe, "Open link").icons(R.drawable.ic_plus, R.drawable.ic_container)
                         .setItems(new String[]{"New tab", "New tab in Container"}, (dialog, index) -> {
                             if (index == 0) openTab(element.linkUri, tab.containerId);
                             else chooseContainerId("Open link in Container",
@@ -783,7 +782,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void addEssential() {
         if (isWebUrl(current().url)) {
-            new AlertDialog.Builder(this).setTitle("Add Essential")
+            popup(R.drawable.ic_layout, "Add Essential").icons(R.drawable.ic_tabs, R.drawable.ic_globe)
                     .setItems(new String[]{"Current page", "Enter address"}, (dialog, index) -> {
                         if (index == 0) saveShortcut(current(), true);
                         else enterEssential();
@@ -792,7 +791,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void enterEssential() {
-        askName("Website address", "", value -> {
+        popup(R.drawable.ic_globe, "Website address").input("", true, value -> {
             String url = isWebUrl(value) ? value : "https://" + value;
             if (!isWebUrl(url) || value.contains(" ") || Uri.parse(url).getUserInfo() != null) {
                 toast("Enter a website address");
@@ -804,12 +803,13 @@ public final class BrowserActivity extends ComponentActivity {
                 tiles.add(new Shortcut(Uri.parse(url).getHost(), url, context));
                 saveAndRefresh();
             }
-        });
+        }).show();
     }
 
     private void editShortcut(ArrayList<Shortcut> list, Shortcut item) {
-        new AlertDialog.Builder(this).setTitle(item.title()).setItems(
-                new String[]{"Rename", "Move to front", "Remove"}, (dialog, index) -> {
+        popup(R.drawable.ic_bookmark, item.title())
+                .icons(R.drawable.ic_type, R.drawable.ic_pin, R.drawable.ic_trash)
+                .setItems(new String[]{"Rename", "Move to front", "Remove"}, (dialog, index) -> {
                     if (index == 0) askName("Rename", item.title(), name -> {
                         list.set(list.indexOf(item), new Shortcut(item.id(), name, item.url(), item.containerId()));
                         saveAndRefresh();
@@ -972,8 +972,8 @@ public final class BrowserActivity extends ComponentActivity {
         ui.action(about, Color.TRANSPARENT, 12, () -> {
             try (java.io.InputStream stream = getAssets().open("NOTICE.txt")) {
                 String notice = new java.util.Scanner(stream, "UTF-8").useDelimiter("\\A").next();
-                new AlertDialog.Builder(this).setTitle("Zen Android").setMessage(notice)
-                        .setPositiveButton("Close", null).show();
+                popup(R.drawable.ic_space, "Zen Android").setMessage(notice)
+                        .cancelButton("Close").show();
             } catch (java.io.IOException ignored) {
                 toast("Could not load credits");
             }
@@ -1008,13 +1008,10 @@ public final class BrowserActivity extends ComponentActivity {
     private void choose(LinearLayout body, int icon, String title, String key, String... values) {
         int selected = prefs.choice(key);
         body.addView(settingRow(icon, title, values[selected], () ->
-                new AlertDialog.Builder(this, ui.light ? android.R.style.Theme_Material_Light_Dialog_Alert
-                        : android.R.style.Theme_Material_Dialog_Alert)
-                        .setTitle(title).setSingleChoiceItems(values, selected, (dialog, index) -> {
-                            dialog.dismiss();
-                            prefs.choose(key, index);
-                            refreshPreferences(key);
-                        }).setNegativeButton("Cancel", null).show()));
+                popup(icon, title).setSingleChoiceItems(values, selected, (dialog, index) -> {
+                    prefs.choose(key, index);
+                    refreshPreferences(key);
+                }).show()));
     }
 
     private void toggle(LinearLayout body, int icon, String title, String subtitle, String key, boolean fallback) {
@@ -1151,11 +1148,10 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void clearData() {
         boolean[] selected = new boolean[3];
-        new AlertDialog.Builder(this).setTitle("Delete browsing data?")
+        popup(R.drawable.ic_trash, "Delete browsing data?")
                 .setMultiChoiceItems(new String[]{"Local browsing history", "Cached web content",
-                        "Cookies and site data in all Containers (signs you out of sites)"}, selected,
-                        (dialog, which, checked) -> selected[which] = checked)
-                .setNegativeButton("Cancel", null).setPositiveButton("Delete", (dialog, which) -> {
+                        "Cookies and site data in all Containers (signs you out of sites)"}, selected)
+                .cancelButton("Cancel").confirm("Delete", true, () -> {
                     if (selected[0]) {
                         store.history.clear();
                         store.save();
@@ -1182,11 +1178,10 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void chooseSearch() {
         String[] engines = {"DuckDuckGo", "Google", "Bing", "Brave"};
-        new AlertDialog.Builder(this).setTitle("Search engine")
+        popup(R.drawable.ic_search, "Search engine")
                 .setSingleChoiceItems(engines, java.util.Arrays.asList(engines).indexOf(store.searchEngine),
                         (dialog, index) -> {
                             store.searchEngine = engines[index];
-                            dialog.dismiss();
                             saveAndRefresh();
                         }).show();
     }
@@ -1204,8 +1199,8 @@ public final class BrowserActivity extends ComponentActivity {
             return;
         }
         if (history) body.addView(settingRow(R.drawable.ic_close, "Clear history", null, () ->
-                new AlertDialog.Builder(this).setTitle("Clear browsing history?")
-                        .setNegativeButton("Cancel", null).setPositiveButton("Clear", (dialog, which) -> {
+                popup(R.drawable.ic_history, "Clear browsing history?")
+                        .cancelButton("Cancel").confirm("Clear", true, () -> {
                             items.clear();
                             saveAndRefresh();
                         }).show()));
@@ -1230,14 +1225,12 @@ public final class BrowserActivity extends ComponentActivity {
     private void togglePasswords() {
         if (sync.getBusy()) { toast("Wait for sync to finish"); return; }
         boolean enable = !sync.getPasswordsEnabled();
-        new AlertDialog.Builder(this, ui.light ? android.R.style.Theme_Material_Light_Dialog_Alert
-                : android.R.style.Theme_Material_Dialog_Alert)
-                .setTitle(enable ? "Sync passwords with Mozilla?" : "Turn off password sync?")
+        popup(R.drawable.ic_lock, enable ? "Sync passwords with Mozilla?" : "Turn off password sync?")
                 .setMessage(enable
                         ? "Save an encrypted copy on this phone. Choose a login on matching HTTPS pages in regular Spaces. Passwords you choose to save also sync to your other devices."
                         : "Remove saved passwords from this phone, including any unsynced changes. Passwords on other devices stay intact.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton(enable ? "Enable and sync" : "Turn off", (dialog, which) ->
+                .cancelButton("Cancel")
+                .confirm(enable ? "Enable and sync" : "Turn off", !enable, () ->
                         sync.setPasswords(enable, error -> {
                             if (isDestroyed() || isFinishing()) return;
                             configurePasswords();
@@ -1281,8 +1274,8 @@ public final class BrowserActivity extends ComponentActivity {
             });
             body.addView(auto, new LinearLayout.LayoutParams(-1, ui.dp(50)));
             body.addView(settingRow(R.drawable.ic_close, "Sign out", null, () ->
-                    new AlertDialog.Builder(this).setTitle("Disconnect this device?")
-                            .setNegativeButton("Cancel", null).setPositiveButton("Sign out", (dialog, which) ->
+                    popup(R.drawable.ic_sync, "Disconnect this device?")
+                            .cancelButton("Cancel").confirm("Sign out", true, () ->
                                     sync.disconnect(error -> {
                                         if (!isDestroyed()) configurePasswords();
                                         syncFinished(error);
@@ -1438,7 +1431,7 @@ public final class BrowserActivity extends ComponentActivity {
             return;
         }
         String[] names = devices.stream().map(MozillaSync.Target::getName).toArray(String[]::new);
-        new AlertDialog.Builder(this).setTitle("Send tab to device")
+        popup(R.drawable.ic_send, "Send tab to device")
                 .setItems(names, (dialog, index) -> sync.send(devices.get(index).getId(),
                         tabTitle(tab), tab.url, error -> toast(error == null ? "Tab sent" : error))).show();
     }
@@ -1551,7 +1544,8 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void editSpace(Space space) {
-        new AlertDialog.Builder(this).setTitle(space.name)
+        popup(spaceIcon(space), space.name)
+                .icons(R.drawable.ic_type, R.drawable.ic_palette, R.drawable.ic_container)
                 .setItems(new String[]{"Rename Space", "Space color", "Default Container"}, (dialog, index) -> {
                     switch (index) {
                         case 0 -> askName("Rename Space", space.name, name -> {
@@ -1575,9 +1569,8 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void chooseColor(Space space) {
-        new AlertDialog.Builder(this).setTitle("Space color")
+        popup(R.drawable.ic_palette, "Space color").colors(COLORS)
                 .setSingleChoiceItems(COLOR_NAMES, prefs.palette(space), (dialog, index) -> {
-                    dialog.dismiss();
                     prefs.choose("palette." + space.id, index + 1);
                     saveAndRefresh();
                 }).show();
@@ -1586,8 +1579,11 @@ public final class BrowserActivity extends ComponentActivity {
     private void chooseContainerId(String title, Consumer<String> choose) {
         ArrayList<String> names = new ArrayList<>();
         for (Container container : store.containers) names.add(container.name());
-        names.add("+ New Container");
-        new AlertDialog.Builder(this).setTitle(title)
+        names.add("New Container");
+        int[] icons = new int[names.size()];
+        for (int i = 0; i < store.containers.size(); i++) icons[i] = store.containers.get(i).drawable();
+        icons[icons.length - 1] = R.drawable.ic_plus;
+        popup(R.drawable.ic_container, title).icons(icons)
                 .setItems(names.toArray(new String[0]), (dialog, index) -> {
                     if (index == store.containers.size()) createContainer(choose);
                     else choose.accept(store.containers.get(index).id());
@@ -1604,26 +1600,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void askName(String title, String initial, Consumer<String> save) {
-        LinearLayout form = ui.column();
-        form.setPadding(ui.dp(24), ui.dp(10), ui.dp(24), 0);
-        EditText field = new EditText(this);
-        field.setSingleLine();
-        field.setHint("Name");
-        field.setText(initial);
-        field.selectAll();
-        form.addView(field);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title).setView(form)
-                .setNegativeButton("Cancel", null).setPositiveButton("Save", null).create();
-        dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            String name = field.getText().toString().trim();
-            if (name.isEmpty()) {
-                field.setError("Enter a name");
-                return;
-            }
-            dialog.dismiss();
-            save.accept(name);
-        });
+        popup(R.drawable.ic_type, title).input(initial, false, save).show();
     }
 
     private void dismissSheet() {
@@ -1631,13 +1608,20 @@ public final class BrowserActivity extends ComponentActivity {
         sheet = null;
     }
 
-    private ZenSheet newSheet(View icon, String title, boolean secure) {
+    private <T extends ZenPanel> T trackPanel(T panel) {
         dismissSheet();
-        SpaceBackdrop backdrop = backdrop(false);
-        ZenSheet menu = new ZenSheet(this, ui, accent(), backdrop, prefs.choice("toolbar") == 1, secure, icon, title);
-        menu.onClose(() -> { if (sheet == menu) sheet = null; });
-        sheet = menu;
-        return menu;
+        panel.onClose(() -> { if (sheet == panel) sheet = null; });
+        sheet = panel;
+        return panel;
+    }
+
+    ZenDialog popup(int icon, String title) {
+        return trackPanel(new ZenDialog(this, ui, accent(), backdrop(false), privateSpace != null, icon, title));
+    }
+
+    private ZenSheet newSheet(View icon, String title, boolean secure) {
+        return trackPanel(new ZenSheet(this, ui, accent(), backdrop(false),
+                prefs.choice("toolbar") == 1, secure, icon, title));
     }
 
     private void showPageMenu() {
@@ -1712,9 +1696,9 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void removeShortcut(ArrayList<Shortcut> list, Shortcut item, String title) {
-        new AlertDialog.Builder(this).setTitle(title).setMessage(item.title())
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Remove", (dialog, which) -> {
+        popup(R.drawable.ic_trash, title).setMessage(item.title())
+                .cancelButton("Cancel")
+                .confirm("Remove", true, () -> {
                     list.remove(item);
                     saveAndRefresh();
                 }).show();

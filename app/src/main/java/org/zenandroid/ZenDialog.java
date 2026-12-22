@@ -1,0 +1,251 @@
+package org.zenandroid;
+
+import static org.zenandroid.ZenChrome.*;
+
+import android.app.Activity;
+import android.content.DialogInterface;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import java.util.function.Consumer;
+
+/** Centered Space-themed prompts. All decisions stay with the caller. */
+final class ZenDialog extends ZenPanel {
+    private final LinearLayout header;
+    private final LinearLayout actions;
+    private final int danger;
+    private int[] icons;
+    private int[] colors;
+    private boolean[] selections;
+    private TextView primary;
+
+    ZenDialog(Activity activity, ZenChrome ui, int accent, SpaceBackdrop background,
+              boolean secure, int icon, String title) {
+        super(activity, ui, accent, background, Gravity.CENTER, secure);
+        danger = ui.light ? 0xff9f2939 : 0xffffb1ae;
+        body.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(16));
+        header = ui.row();
+        header.setPadding(ui.dp(3), 0, 0, ui.dp(12));
+        ImageView mark = ui.icon(icon, accent, null, null);
+        mark.setBackground(ui.surface(TILE, 14));
+        header.addView(mark, ui.dp(40), ui.dp(40));
+        TextView heading = ui.title(title, 19);
+        heading.setPadding(ui.dp(12), ui.dp(4), 0, ui.dp(4));
+        heading.setMaxLines(3);
+        heading.setEllipsize(TextUtils.TruncateAt.END);
+        androidx.core.view.ViewCompat.setAccessibilityHeading(heading, true);
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        body.addView(header);
+        actions = ui.row();
+        actions.setPadding(0, ui.dp(16), 0, 0);
+    }
+
+    ZenDialog setMessage(String message) {
+        TextView detail = ui.text(message, 15, MUTED);
+        detail.setLineSpacing(ui.dp(3), 1f);
+        detail.setPadding(ui.dp(6), ui.dp(3), ui.dp(6), ui.dp(4));
+        body.addView(detail);
+        return this;
+    }
+
+    ZenDialog icons(int... icons) {
+        this.icons = icons;
+        return this;
+    }
+
+    ZenDialog colors(int[] colors) {
+        this.colors = colors;
+        return this;
+    }
+
+    ZenDialog setItems(String[] labels, DialogInterface.OnClickListener listener) {
+        return setSingleChoiceItems(labels, -1, listener);
+    }
+
+    ZenDialog setSingleChoiceItems(String[] labels, int selected, DialogInterface.OnClickListener listener) {
+        for (int i = 0; i < labels.length; i++) {
+            int index = i;
+            LinearLayout row = option(labels[i], i);
+            if (i == selected) {
+                row.setSelected(true);
+                row.addView(ui.icon(R.drawable.ic_check, accent, null, null), ui.dp(28), ui.dp(28));
+            }
+            ui.action(row, i == selected ? SELECTED : Color.TRANSPARENT, 15, () -> {
+                dismiss();
+                listener.onClick(this, index);
+            });
+        }
+        return this;
+    }
+
+    private LinearLayout option(String label, int index) {
+        LinearLayout row = ui.row();
+        row.setMinimumHeight(ui.dp(51));
+        row.setPadding(ui.dp(12), ui.dp(10), ui.dp(10), ui.dp(10));
+        if (icons != null && index < icons.length) {
+            row.addView(ui.icon(icons[index], accent, null, null), ui.dp(25), ui.dp(28));
+        } else if (colors != null && index < colors.length) {
+            View dot = new View(getContext());
+            dot.setBackground(ui.surface(colors[index], 12));
+            row.addView(dot, ui.dp(22), ui.dp(22));
+        }
+        TextView text = ui.text(label, 16, TEXT);
+        text.setPadding(row.getChildCount() == 0 ? 0 : ui.dp(12), 0, ui.dp(8), 0);
+        row.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
+        row.setContentDescription(label);
+        body.addView(row);
+        return row;
+    }
+
+    ZenDialog setMultiChoiceItems(String[] labels, boolean[] selected) {
+        selections = selected;
+        for (int i = 0; i < labels.length; i++) {
+            int index = i;
+            LinearLayout row = option(labels[i], i);
+            ImageView tick = ui.icon(R.drawable.ic_check, ui.resolve(PANEL), null, null);
+            row.addView(tick, ui.dp(22), ui.dp(22));
+            row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override public void onInitializeAccessibilityNodeInfo(View view, AccessibilityNodeInfo info) {
+                    super.onInitializeAccessibilityNodeInfo(view, info);
+                    info.setClassName("android.widget.CheckBox");
+                    info.setCheckable(true);
+                    info.setChecked(selected[index]);
+                }
+            });
+            ui.action(row, Color.TRANSPARENT, 15, () -> {
+                selected[index] = !selected[index];
+                check(tick, selected[index]);
+                updatePrimary();
+            });
+            check(tick, selected[i]);
+        }
+        return this;
+    }
+
+    private void check(ImageView tick, boolean checked) {
+        GradientDrawable box = (GradientDrawable) ui.surface(checked ? accent : TILE, 7);
+        if (!checked) box.setStroke(ui.dp(1), ui.resolve(MUTED));
+        tick.setBackground(box);
+        tick.setImageResource(checked ? R.drawable.ic_check : 0);
+    }
+
+    private void updatePrimary() {
+        if (primary == null || selections == null) return;
+        boolean any = false;
+        for (boolean selected : selections) any |= selected;
+        primary.setEnabled(any);
+        primary.setAlpha(any ? 1f : .45f);
+    }
+
+    private TextView button(String title, int fill, Runnable click) {
+        TextView button = ui.title(title, 15);
+        button.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View view, AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(view, info);
+                info.setClassName("android.widget.Button");
+            }
+        });
+        button.setGravity(Gravity.CENTER);
+        button.setMinimumHeight(ui.dp(48));
+        button.setPadding(ui.dp(9), ui.dp(9), ui.dp(9), ui.dp(9));
+        if (fill != TILE) button.setTextColor(ui.resolve(PANEL));
+        ui.action(button, fill, 16, click);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -2, 1);
+        if (actions.getChildCount() > 0) size.setMarginStart(ui.dp(10));
+        actions.addView(button, size);
+        return button;
+    }
+
+    ZenDialog cancelButton(String label) {
+        button(label, TILE, this::cancel);
+        return this;
+    }
+
+    ZenDialog confirm(String label, boolean destructive, Runnable action) {
+        primary = button(label, destructive ? danger : accent, () -> {
+            dismiss();
+            action.run();
+        });
+        updatePrimary();
+        return this;
+    }
+
+    ZenDialog input(String initial, boolean address, Consumer<String> save) {
+        EditText field = new EditText(getContext());
+        field.setSingleLine();
+        field.setSaveEnabled(false);
+        field.setTextSize(16);
+        field.setTextColor(ui.resolve(TEXT));
+        field.setHighlightColor((accent & 0x00ffffff) | 0x55000000);
+        if (android.os.Build.VERSION.SDK_INT >= 29 && field.getTextCursorDrawable() != null) {
+            var cursor = field.getTextCursorDrawable().mutate();
+            cursor.setTint(accent);
+            field.setTextCursorDrawable(cursor);
+        }
+        field.setHintTextColor(ui.resolve(MUTED));
+        field.setHint(address ? "Website address" : "Name");
+        field.setInputType(InputType.TYPE_CLASS_TEXT | (address ? InputType.TYPE_TEXT_VARIATION_URI
+                : InputType.TYPE_TEXT_FLAG_CAP_SENTENCES));
+        field.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        field.setPadding(ui.dp(15), ui.dp(14), ui.dp(15), ui.dp(14));
+        field.setMinimumHeight(ui.dp(54));
+        GradientDrawable box = (GradientDrawable) ui.surface(TILE, 16);
+        box.setStroke(ui.dp(1), accent);
+        field.setBackground(box);
+        field.setText(initial);
+        field.setSelectAllOnFocus(true);
+        body.addView(field);
+        TextView error = ui.text(address ? "Enter a website address" : "Enter a name", 14, danger);
+        error.setPadding(ui.dp(8), ui.dp(7), 0, 0);
+        error.setVisibility(View.GONE);
+        error.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        body.addView(error);
+        field.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
+                if (value.toString().trim().length() > 0) error.setVisibility(View.GONE);
+            }
+            @Override public void afterTextChanged(android.text.Editable value) {}
+        });
+        cancelButton("Cancel");
+        primary = button("Save", accent, () -> {
+            String value = field.getText().toString().trim();
+            if (value.isEmpty()) {
+                error.setVisibility(View.VISIBLE);
+                field.requestFocus();
+                return;
+            }
+            dismiss();
+            save.accept(value);
+        });
+        field.setOnEditorActionListener((view, action, key) -> {
+            if (action != EditorInfo.IME_ACTION_DONE) return false;
+            primary.performClick();
+            return true;
+        });
+        field.requestFocus();
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        return this;
+    }
+
+    @Override public void show() {
+        if (actions.getChildCount() != 0) {
+            if (actions.getParent() == null) body.addView(actions);
+        } else if (header.getChildCount() == 2) {
+            header.addView(ui.icon(R.drawable.ic_close, MUTED, "Close dialog", this::cancel), ui.dp(48), ui.dp(48));
+        }
+        super.show();
+    }
+}

@@ -3,68 +3,21 @@ package org.zenandroid;
 import static org.zenandroid.ZenChrome.*;
 
 import android.app.Activity;
-import android.app.Dialog;
 import android.graphics.Color;
-import android.graphics.Outline;
-import android.graphics.drawable.ColorDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
-import android.view.ViewOutlineProvider;
-import android.view.Window;
-import android.view.WindowManager;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 /** Floating action sheet using the active Space's backdrop and toolbar position. */
-final class ZenSheet extends Dialog {
-    private final ZenChrome ui;
-    private final int accent;
-    private final LinearLayout body;
+final class ZenSheet extends ZenPanel {
     private final LinearLayout tiles;
     private final LinearLayout navigation;
-    private final ScrollView panel;
-    private final boolean top;
-    private Runnable onClose = () -> {};
-
-    void onClose(Runnable callback) {
-        Runnable previous = onClose;
-        onClose = () -> {
-            previous.run();
-            callback.run();
-        };
-    }
 
     ZenSheet(Activity activity, ZenChrome ui, int accent, SpaceBackdrop background,
              boolean top, boolean secure, View icon, String title) {
-        super(activity);
-        this.ui = ui;
-        this.accent = accent;
-        this.top = top;
-        requestWindowFeature(Window.FEATURE_NO_TITLE);
-        Window window = getWindow();
-        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        window.setGravity((top ? Gravity.TOP : Gravity.BOTTOM) | Gravity.CENTER_HORIZONTAL);
-        window.setDimAmount(.42f);
-        if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        setCanceledOnTouchOutside(true);
-        setOnDismissListener(ignored -> onClose.run());
-        panel = new ScrollView(activity);
-        panel.setVerticalScrollBarEnabled(false);
-        panel.setBackground(background);
-        panel.setOutlineProvider(new ViewOutlineProvider() {
-            @Override public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), ui.dp(26));
-            }
-        });
-        panel.setClipToOutline(true);
-        body = ui.column();
-        body.setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(14));
-        panel.addView(body);
-        setContentView(panel);
-        window.getDecorView().setPadding(ui.dp(9), ui.dp(9), ui.dp(9), ui.dp(9));
-
+        super(activity, ui, accent, background, top ? Gravity.TOP : Gravity.BOTTOM, secure);
         LinearLayout header = ui.row();
         header.setPadding(ui.dp(8), 0, 0, 0);
         header.addView(icon, ui.dp(23), ui.dp(23));
@@ -135,14 +88,5 @@ final class ZenSheet extends Dialog {
         button.setEnabled(enabled);
         if (!enabled) button.setAlpha(.33f);
         navigation.addView(button, new LinearLayout.LayoutParams(0, -1, 1));
-    }
-
-    @Override public void show() {
-        super.show();
-        int width = getContext().getResources().getDisplayMetrics().widthPixels;
-        getWindow().setLayout(Math.min(width, ui.dp(480)), -2);
-        panel.setTranslationY(ui.dp(top ? -16 : 16));
-        panel.setAlpha(0f);
-        panel.animate().translationY(0).alpha(1).setDuration(155).start();
     }
 }

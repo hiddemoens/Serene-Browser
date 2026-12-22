@@ -1,6 +1,5 @@
 package org.zenandroid;
 
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
@@ -12,7 +11,6 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import androidx.activity.ComponentActivity;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 
@@ -26,7 +24,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Browser-owned update bar. Web content never selects the URL or starts an install. */
 final class AppUpdates {
-    private final ComponentActivity activity;
+    private final BrowserActivity activity;
     private final ZenChrome ui;
     private final SharedPreferences prefs;
     private final LinearLayout bar;
@@ -42,7 +40,7 @@ final class AppUpdates {
     private boolean restored;
     private String verifiedVersion;
 
-    AppUpdates(ComponentActivity activity, ZenChrome ui, LinearLayout root) {
+    AppUpdates(BrowserActivity activity, ZenChrome ui, LinearLayout root) {
         this.activity = activity;
         this.ui = ui;
         prefs = activity.getSharedPreferences("updates", 0);
@@ -219,12 +217,10 @@ final class AppUpdates {
             return;
         }
         if (!activity.getPackageManager().canRequestPackageInstalls()) {
-            new AlertDialog.Builder(activity, ui.light ? android.R.style.Theme_Material_Light_Dialog_Alert
-                    : android.R.style.Theme_Material_Dialog_Alert)
-                    .setTitle("Allow Zen to install updates")
+            activity.popup(R.drawable.ic_shield, "Allow Zen to install updates")
                     .setMessage("Allow installs from Zen in Android settings. Android will still ask you to confirm each update.")
-                    .setNegativeButton("Later", null)
-                    .setPositiveButton("Open settings", (dialog, which) -> {
+                    .cancelButton("Later")
+                    .confirm("Open settings", false, () -> {
                         try {
                             permission.launch(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                                     Uri.parse("package:" + activity.getPackageName())));
