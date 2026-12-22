@@ -7,7 +7,7 @@ android {
     compileSdk 37
 
     defaultConfig {
-        applicationId 'org.zenandroid'
+        applicationId 'org.zen.android'
         minSdk 26
         targetSdk 36
         versionCode = (System.getenv('ZEN_ANDROID_VERSION_CODE') ?: '8').toInteger()

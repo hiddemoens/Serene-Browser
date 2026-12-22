@@ -67,7 +67,7 @@ jobs:
             gh release download "$previous" --repo "$GITHUB_REPOSITORY" \
               --pattern "Zen-Android-$previous-arm64-v8a.apk" --output "$RUNNER_TEMP/previous.apk"
             old_code=$(aapt2 dump badging "$RUNNER_TEMP/previous.apk" |
-              sed -n "s/^package: name='org\.zenandroid' versionCode='\([0-9]*\)'.*/\1/p")
+              sed -nE "s/^package: name='org\.zen(\.)?android' versionCode='([0-9]+)'.*/\2/p")
             if [[ ! "$old_code" =~ ^[1-9][0-9]{0,9}$ ]] || (( old_code >= 2147483647 )); then
               echo "Cannot increment versionCode from $previous." >&2
               exit 1
@@ -118,7 +118,7 @@ jobs:
             fi
             expected=$digest
             aapt2 dump badging "$apk" > "$signing_dir/badging"
-            grep -F "package: name='org.zenandroid' versionCode='$ZEN_ANDROID_VERSION_CODE' versionName='$ZEN_ANDROID_VERSION_NAME' " "$signing_dir/badging"
+            grep -F "package: name='org.zen.android' versionCode='$ZEN_ANDROID_VERSION_CODE' versionName='$ZEN_ANDROID_VERSION_NAME' " "$signing_dir/badging"
             grep -Fx "native-code: '$abi'" "$signing_dir/badging"
             unzip -Z1 "$apk" > "$signing_dir/entries"
             grep -Fx "lib/$abi/libxul.so" "$signing_dir/entries"
