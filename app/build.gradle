@@ -12,6 +12,12 @@ android {
         targetSdk 36
         versionCode = (System.getenv('ZEN_ANDROID_VERSION_CODE') ?: '8').toInteger()
         versionName = System.getenv('ZEN_ANDROID_VERSION_NAME') ?: '0.4.1'
+        def sourceRepository = providers.environmentVariable('GITHUB_REPOSITORY')
+            .getOrElse('hiddemoens/ZenBrowser-Mobile')
+        def sourceRevision = providers.environmentVariable('GITHUB_SHA').getOrElse('')
+        def sourceUrl = "https://github.com/${sourceRepository}"
+        if (sourceRevision) sourceUrl += "/tree/${sourceRevision}"
+        buildConfigField 'String', 'SOURCE_URL', '"' + sourceUrl + '"'
     }
 
     // Keep local development builds universal. Publish one standalone APK per GeckoView ABI.

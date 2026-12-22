@@ -131,10 +131,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          source_url="https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
           gh release create "$GITHUB_REF_NAME" \
             "Zen-Android-$GITHUB_REF_NAME-arm64-v8a.apk" \
             "Zen-Android-$GITHUB_REF_NAME-armeabi-v7a.apk" \
             "Zen-Android-$GITHUB_REF_NAME-x86_64.apk" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --latest --generate-notes \
-            --notes 'Choose **arm64-v8a** for most phones, **armeabi-v7a** for 32-bit ARM devices, or **x86_64** for 64-bit Intel/AMD devices and emulators. For updates, open **Settings → App updates → Check for updates** in Zen to select the correct APK automatically.' \
+            --notes 'Choose **arm64-v8a** for most phones, **armeabi-v7a** for 32-bit ARM devices, or **x86_64** for 64-bit Intel/AMD devices and emulators. For updates, open **Settings → App updates → Check for updates** in Zen to select the correct APK automatically.'$'\n\n'"[Matching source code and license](${source_url}) · [Third-party notices and source links](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/app/src/main/assets/NOTICE.txt)" \
             --title "Zen Android $GITHUB_REF_NAME"

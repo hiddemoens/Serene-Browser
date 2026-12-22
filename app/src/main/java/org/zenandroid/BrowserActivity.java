@@ -4,9 +4,12 @@ import static org.zenandroid.ZenChrome.*;
 import static org.zenandroid.WorkspaceStore.*;
 
 import android.app.KeyguardManager;
+import android.app.role.RoleManager;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.hardware.biometrics.BiometricManager;
@@ -15,6 +18,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -160,6 +164,11 @@ public final class BrowserActivity extends ComponentActivity {
     private Screen libraryBack;
     private Consumer<Boolean> pendingPasswordUnlock;
     private int passwordRevealGeneration;
+    private final ActivityResultLauncher<Intent> defaultBrowserRequest =
+            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (screen == Screen.SETTINGS) show(Screen.SETTINGS);
+            });
+
     private final ActivityResultLauncher<Intent> passwordUnlock =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
                 Consumer<Boolean> complete = pendingPasswordUnlock;
@@ -347,7 +356,7 @@ public final class BrowserActivity extends ComponentActivity {
         field.addView(address, new LinearLayout.LayoutParams(0, -1, 1));
         toolbar.addView(field, new LinearLayout.LayoutParams(0, ui.dp(46), 1));
 
-        spaceButton = ui.icon(R.drawable.ic_space, TEXT, "Open Space", () -> {
+        spaceButton = ui.icon(R.drawable.ic_house, TEXT, "Open Space", () -> {
             hideKeyboard();
             show(screen == Screen.SPACE && !BLANK.equals(current().url) ? Screen.PAGE : Screen.SPACE);
         });
@@ -1308,6 +1317,11 @@ public final class BrowserActivity extends ComponentActivity {
         syncRow.setBackground(ui.ripple(TILE, 17));
         body.addView(syncRow);
         body.addView(section("Browser"));
+        boolean defaultBrowser = isDefaultBrowser();
+        body.addView(settingRow(R.drawable.ic_globe,
+                defaultBrowser ? "Default browser" : "Make default browser",
+                defaultBrowser ? "Zen is your default browser" : null,
+                this::requestDefaultBrowser));
         body.addView(settingRow(R.drawable.ic_palette, "Appearance", null, () -> show(Screen.APPEARANCE)));
         body.addView(settingRow(R.drawable.ic_sliders, "Browsing and search", null, () -> show(Screen.BROWSING)));
         body.addView(settingRow(R.drawable.ic_shield, "Privacy and security", null, () -> show(Screen.PRIVACY)));
@@ -1327,16 +1341,21 @@ public final class BrowserActivity extends ComponentActivity {
         addDivider(body, 20);
         TextView about = ui.text(getString(R.string.app_name) + " " + BuildConfig.VERSION_NAME + "  ·  Unofficial companion", 13, MUTED);
         about.setPadding(ui.dp(5), ui.dp(12), 0, ui.dp(12));
-        ui.action(about, Color.TRANSPARENT, 12, () -> {
+        body.addView(about);
+        body.addView(settingRow(R.drawable.ic_bookmark, "Licenses and source", null, () -> {
             try (java.io.InputStream stream = getAssets().open("NOTICE.txt")) {
                 String notice = new java.util.Scanner(stream, "UTF-8").useDelimiter("\\A").next();
-                popup(R.drawable.ic_space, getString(R.string.app_name)).setMessage(notice)
+                popup(R.drawable.ic_space, "Licenses and source")
+                        .setLinkedMessage("[Zen Android source code](" + BuildConfig.SOURCE_URL + ")\n\n" + notice,
+                                url -> {
+                                    openTab(url, currentSpace().containerId);
+                                    show(Screen.PAGE);
+                                })
                         .cancelButton("Close").show();
             } catch (java.io.IOException ignored) {
-                toast("Could not load credits");
+                toast("Could not load license notices");
             }
-        });
-        body.addView(about);
+        }));
     }
 
     private void refreshPreferences(String key) {
@@ -1437,19 +1456,46 @@ public final class BrowserActivity extends ComponentActivity {
         LinearLayout body = settingsPage("Browsing and search", Screen.SETTINGS);
         body.addView(section("General"));
         body.addView(settingRow(R.drawable.ic_search, "Search engine", store.searchEngine, this::chooseSearch));
-        body.addView(settingRow(R.drawable.ic_globe, "Default browser", "Choose in Android settings", () -> {
-            try {
-                startActivity(new android.content.Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));
-            } catch (android.content.ActivityNotFoundException unavailable) {
-                toast("Open Android Settings → Apps → Default apps");
-            }
-        }));
         body.addView(section("Tabs"));
         choose(body, R.drawable.ic_tabs, "On startup", "startup", "Show current Space", "Continue last tab");
         toggle(body, R.drawable.ic_toolbar, "Show full address", "Keep the complete URL visible on pages", "fullUrl", false);
         toggle(body, R.drawable.ic_media, "Background audio", "Keep media playing when switching tabs", "backgroundAudio", true);
         body.addView(section("Accessibility"));
         toggle(body, R.drawable.ic_zoom, "Always allow zoom", "Allow pinch zoom even on sites that restrict it", "zoom", false);
+    }
+
+    private boolean isDefaultBrowser() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            RoleManager roles = getSystemService(RoleManager.class);
+            if (roles != null && roles.isRoleAvailable(RoleManager.ROLE_BROWSER)) {
+                return roles.isRoleHeld(RoleManager.ROLE_BROWSER);
+            }
+        }
+        Intent webLink = new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+                .addCategory(Intent.CATEGORY_BROWSABLE);
+        ResolveInfo browser = getPackageManager().resolveActivity(webLink, PackageManager.MATCH_DEFAULT_ONLY);
+        return browser != null && browser.activityInfo != null
+                && getPackageName().equals(browser.activityInfo.packageName);
+    }
+
+    private void requestDefaultBrowser() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            RoleManager roles = getSystemService(RoleManager.class);
+            if (roles != null && roles.isRoleAvailable(RoleManager.ROLE_BROWSER)
+                    && !roles.isRoleHeld(RoleManager.ROLE_BROWSER)) {
+                try {
+                    defaultBrowserRequest.launch(roles.createRequestRoleIntent(RoleManager.ROLE_BROWSER));
+                    return;
+                } catch (ActivityNotFoundException unavailable) {
+                    // Fall back to the system's default apps settings.
+                }
+            }
+        }
+        try {
+            defaultBrowserRequest.launch(new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));
+        } catch (ActivityNotFoundException unavailable) {
+            toast("Open Android Settings → Apps → Default apps");
+        }
     }
 
     private void renderPrivacy() {
@@ -2457,6 +2503,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private String addressUrl(String value) {
+        if ("about:license".equals(value)) return value;
         if (isWebUrl(value)) return value;
         if (!value.contains(" ") && isWebUrl("https://" + value)
                 && (value.contains(".") || value.startsWith("localhost"))) {

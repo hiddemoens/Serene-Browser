@@ -1,25 +1,32 @@
 Zen Android is an independent, unofficial, noncommercial browser.
+
+Original Zen Android source code is licensed under MPL 2.0.
+[MPL 2.0](https://mozilla.org/MPL/2.0/)
+
+Mozilla GeckoView 162.0.20261218144139 and Android Components 162.0.2
+MPL 2.0 and third-party licenses. To read GeckoView's included notices, enter about:license in the address bar.
+[Mozilla source](https://hg.mozilla.org/releases/mozilla-release/rev/b9752a64d66f3a56ba7c6ae2811da23650f41a50)
+
+Mozilla Application Services 162.0 (MPL 2.0) · [Application Services source](https://github.com/mozilla/application-services/tree/v162.0)
+
 Zen Browser logo and coral icon © Zen Browser contributors.
-https://github.com/zen-browser/branding-archive/tree/main/Official
+[Original artwork](https://github.com/zen-browser/branding-archive/tree/main/Official)
 Rendered as PNG from Zen-Color-Coral.svg and cropped from zen_logo_full_wordmark_paper.svg.
-These assets are licensed under CC BY-NC-SA 4.0.
-https://creativecommons.org/licenses/by-nc-sa/4.0/
+The distributed PNGs are licensed under CC BY-NC-SA 4.0.
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)
 
 Site icons from Zen Browser and Mozilla Firefox (MPL 2.0).
-https://github.com/zen-browser/desktop/tree/dev/src/zen/images/favicons
-https://github.com/mozilla-firefox/firefox/tree/main/browser/extensions/newtab
-https://mozilla.org/MPL/2.0/
+[Zen icons](https://github.com/zen-browser/desktop/tree/dev/src/zen/images/favicons) · [Firefox icons](https://github.com/mozilla-firefox/firefox/tree/main/browser/extensions/newtab) · [MPL 2.0](https://mozilla.org/MPL/2.0/)
+
 Interface icons from Lucide. See Lucide-LICENSE.txt.
 
 Space and Container icons converted from Firefox Proton usercontext SVGs
 as shipped in Zen Browser, MPL 2.0.
-https://github.com/mozilla-firefox/firefox/tree/main/browser/components/contextualidentity/content
-https://mozilla.org/MPL/2.0/
+[Firefox Container icons](https://github.com/mozilla-firefox/firefox/tree/main/browser/components/contextualidentity/content) · [MPL 2.0](https://mozilla.org/MPL/2.0/)
 
 Custom picker icons converted from the Ionicons SVGs shipped with Zen Browser 1.27.1b.
-https://github.com/zen-browser/desktop/tree/dev/src/browser/themes/shared/zen-icons/common/selectable
+[Zen picker icons](https://github.com/zen-browser/desktop/tree/1.27.1b/src/browser/themes/shared/zen-icons/common/selectable)
 Ionicons by Ionic, MIT License. See Ionicons-LICENSE.txt.
 
 Grain, sand, denim and tweed texture tiles from Zen Browser 1.27.1b.
-https://github.com/zen-browser/desktop/tree/dev/src/zen/images
-https://mozilla.org/MPL/2.0/
+[Zen textures](https://github.com/zen-browser/desktop/tree/1.27.1b/src/zen/images) · [MPL 2.0](https://mozilla.org/MPL/2.0/)

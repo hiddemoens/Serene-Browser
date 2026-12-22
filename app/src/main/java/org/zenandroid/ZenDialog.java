@@ -8,6 +8,10 @@ import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.method.LinkMovementMethod;
+import android.text.style.ClickableSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
@@ -19,9 +23,12 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Centered Space-themed prompts. All decisions stay with the caller. */
 final class ZenDialog extends ZenPanel {
+    private static final Pattern NOTICE_LINK = Pattern.compile("\\[([^\\]]+)]\\((https://[^\\s)]+)\\)");
     private final LinearLayout header;
     private final LinearLayout actions;
     private final int danger;
@@ -52,11 +59,41 @@ final class ZenDialog extends ZenPanel {
     }
 
     ZenDialog setMessage(String message) {
-        TextView detail = ui.text(message, 15, MUTED);
+        addMessage(message);
+        return this;
+    }
+
+    ZenDialog setLinkedMessage(String message, Consumer<String> openLink) {
+        SpannableStringBuilder content = new SpannableStringBuilder();
+        Matcher matcher = NOTICE_LINK.matcher(message);
+        int end = 0;
+        while (matcher.find()) {
+            content.append(message, end, matcher.start());
+            int start = content.length();
+            content.append(matcher.group(1));
+            String url = matcher.group(2);
+            content.setSpan(new ClickableSpan() {
+                @Override public void onClick(View widget) {
+                    dismiss();
+                    openLink.accept(url);
+                }
+            }, start, content.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            end = matcher.end();
+        }
+        content.append(message, end, message.length());
+        TextView detail = addMessage(content);
+        detail.setLinkTextColor(ui.light ? 0xff1557a5 : 0xff8fc2ff);
+        detail.setMovementMethod(LinkMovementMethod.getInstance());
+        return this;
+    }
+
+    private TextView addMessage(CharSequence message) {
+        TextView detail = ui.text("", 15, MUTED);
+        detail.setText(message);
         detail.setLineSpacing(ui.dp(3), 1f);
         detail.setPadding(ui.dp(6), ui.dp(3), ui.dp(6), ui.dp(4));
         body.addView(detail);
-        return this;
+        return detail;
     }
 
     ZenDialog icons(int... icons) {
