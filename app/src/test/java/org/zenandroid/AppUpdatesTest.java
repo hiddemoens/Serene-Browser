@@ -23,13 +23,15 @@ import static org.junit.Assert.*;
 @Config(sdk = 35)
 public class AppUpdatesTest {
     private static final String APK = "Zen-Android-v0.10.0-arm64-v8a.apk";
-    private static final String URL = "https://github.com/hiddemoens/ZenBrowser-Mobile-Companion/releases/download/v0.10.0/" + APK;
+    private static final String PAGE = "https://github.com/hiddemoens/ZenBrowser-Mobile/releases/tag/v0.10.0";
+    private static final String URL = PAGE.replace("/tag/", "/download/") + "/" + APK;
     private static final String HASH = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
     private JSONObject release() throws Exception {
         JSONObject asset = new JSONObject().put("name", APK).put("browser_download_url", URL)
                 .put("size", 229840671).put("digest", "sha256:" + HASH);
-        return new JSONObject().put("tag_name", "v0.10.0").put("assets", new JSONArray().put(asset));
+        return new JSONObject().put("tag_name", "v0.10.0").put("html_url", PAGE)
+                .put("assets", new JSONArray().put(asset));
     }
 
     @Test public void stableTagsCompareNumerically() throws Exception {
@@ -64,6 +66,17 @@ public class AppUpdatesTest {
         asset.put("browser_download_url", URL).put("name", "other.apk");
         assertThrows(IOException.class, () -> ZenRelease.parse(json, "0.9.9", "arm64-v8a"));
         asset.put("name", APK).remove("digest");
+        assertThrows(IOException.class, () -> ZenRelease.parse(json, "0.9.9", "arm64-v8a"));
+    }
+
+    @Test public void followsRepositoryNameFromGitHubReleaseMetadata() throws Exception {
+        String renamed = "renamed-owner/new-project-name";
+        String current = "hiddemoens/ZenBrowser-Mobile";
+        JSONObject json = release().put("html_url", PAGE.replace(current, renamed));
+        assertThrows(IOException.class, () -> ZenRelease.parse(json, "0.9.9", "arm64-v8a"));
+        json.getJSONArray("assets").getJSONObject(0).put("browser_download_url", URL.replace(current, renamed));
+        assertEquals(URL.replace(current, renamed), ZenRelease.parse(json, "0.9.9", "arm64-v8a").url());
+        json.put("html_url", PAGE.replace("github.com", "example.com"));
         assertThrows(IOException.class, () -> ZenRelease.parse(json, "0.9.9", "arm64-v8a"));
     }
 

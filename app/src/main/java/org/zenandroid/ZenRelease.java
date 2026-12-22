@@ -23,10 +23,12 @@ import java.net.URL;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.function.IntConsumer;
+import java.util.regex.Pattern;
 
 /** Standalone APK for the device's preferred supported architecture. */
 record ZenRelease(String version, String url, long size, String digest) {
-    private static final String REPO = "hiddemoens/ZenBrowser-Mobile-Companion";
+    // Repository IDs stay stable when GitHub changes the repository name or owner.
+    private static final String LATEST_RELEASE = "https://api.github.com/repositories/1507516011/releases/latest";
     private static final String PART = "(0|[1-9][0-9]{0,8})";
     private static final String VERSION = PART + "\\." + PART + "\\." + PART;
 
@@ -56,7 +58,10 @@ record ZenRelease(String version, String url, long size, String digest) {
         }
         if (abi == null) throw new IOException("Unsupported architecture");
         String name = "Zen-Android-" + tag + "-" + abi + ".apk";
-        String url = "https://github.com/" + REPO + "/releases/download/" + tag + "/" + name;
+        var page = Pattern.compile("(https://github\\.com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+)/releases/tag/"
+                + Pattern.quote(tag)).matcher(release.getString("html_url"));
+        if (!page.matches()) throw new IOException("Unexpected GitHub release URL");
+        String url = page.group(1) + "/releases/download/" + tag + "/" + name;
         JSONArray assets = release.getJSONArray("assets");
         for (int i = 0; i < assets.length(); i++) {
             JSONObject asset = assets.getJSONObject(i);
@@ -70,7 +75,7 @@ record ZenRelease(String version, String url, long size, String digest) {
     }
 
     static ZenRelease latest() throws IOException, JSONException {
-        HttpURLConnection connection = connect("https://api.github.com/repos/" + REPO + "/releases/latest");
+        HttpURLConnection connection = connect(LATEST_RELEASE);
         try {
             int status = connection.getResponseCode();
             if (status == 404) throw new FileNotFoundException("No releases yet");
