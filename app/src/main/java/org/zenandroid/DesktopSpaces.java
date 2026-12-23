@@ -50,7 +50,8 @@ final class DesktopSpaces {
                 }
                 case "space" -> spaces.put(id, data);
                 case "tab" -> {
-                    if (data.optBoolean("pinned") && webUrl(data.optString("url"))) tabs.put(id, data);
+                    if ((data.optBoolean("pinned") || store.syncSpaceTabs())
+                            && webUrl(data.optString("url"))) tabs.put(id, data);
                 }
                 case "folder" -> {
                     if (data.isNull("live")) folders.put(id, data);
@@ -91,6 +92,7 @@ final class DesktopSpaces {
         }
 
         // Only mutate after the whole snapshot has been validated.
+        mergePages(store, incoming, uid);
         for (Map.Entry<String, String> entry : containers.entrySet()) {
             String id = localId(localIds, prefix, entry.getKey());
             Container preset = new Container(entry.getKey(), entry.getValue());
@@ -136,7 +138,16 @@ final class DesktopSpaces {
         store.spaces.clear();
         store.spaces.addAll(reordered);
         if (!store.spaces.contains(store.active)) store.active = store.spaces.get(0);
-        for (Space space : removed) store.active.pages.addAll(space.pages);
+        for (Space space : removed) {
+            for (Shortcut page : space.pages) {
+                if (store.spaces.stream().anyMatch(item -> item.pages.stream().anyMatch(tab -> tab.id().equals(page.id()))))
+                    continue;
+                store.active.pages.add(page);
+                String state = space.tabStates.get(page.id());
+                if (state != null) store.active.tabStates.put(page.id(), state);
+                if (space.unloadedTabs.contains(page.id())) store.active.unloadedTabs.add(page.id());
+            }
+        }
 
         for (var entry : store.essentials.entrySet()) {
             if (!tiles.containsKey(entry.getKey()) && linked(store, entry.getKey(), uid))
@@ -176,7 +187,9 @@ final class DesktopSpaces {
         for (String id : ordered(spaceData.optJSONArray("children"), tabs.keySet())) {
             JSONObject tab = tabs.get(id);
             if (tab.optBoolean("essential") || !spaceId.equals(tab.optString("workspaceUuid"))) continue;
-            space.pins.add(shortcut(localIds, prefix, id, tab, containers));
+            Shortcut item = shortcut(localIds, prefix, id, tab, containers);
+            if (tab.optBoolean("pinned")) space.pins.add(item);
+            else space.pages.add(item);
             String parent = tab.optString("folderId", TabFolders.ROOT);
             children.getOrDefault(parent, children.get(TabFolders.ROOT)).add(id);
         }
@@ -234,6 +247,61 @@ final class DesktopSpaces {
         }
         current.removeIf(item -> linked(store, item.id(), uid) || imported.contains(item.id()));
         current.addAll(0, incoming);
+    }
+
+    private static void mergePages(WorkspaceStore store, Map<String, Space> incoming, String uid) {
+        Map<String, Shortcut> previous = new LinkedHashMap<>();
+        Map<String, String> states = new LinkedHashMap<>();
+        Set<String> unloaded = new HashSet<>();
+        for (Space space : store.spaces) {
+            unloaded.addAll(space.unloadedTabs);
+            for (Shortcut page : space.pages) {
+                previous.put(page.id(), page);
+                String state = space.tabStates.get(page.id());
+                if (state != null) states.put(page.id(), state);
+            }
+        }
+        Set<String> imported = new HashSet<>();
+        for (Space next : incoming.values()) {
+            for (Shortcut pin : next.pins) {
+                Shortcut live = previous.get(pin.id());
+                if (live != null && live.containerId().equals(pin.containerId())) next.pages.add(live);
+            }
+            for (Shortcut page : next.pages) imported.add(page.id());
+        }
+        for (Space space : store.spaces) {
+            Space next = incoming.values().stream().filter(item -> item.id.equals(space.id)).findFirst().orElse(null);
+            // A deleted Space's pages are recovered below rather than closed.
+            if (next == null) continue;
+            String selected = space.selected >= 0 && space.selected < space.pages.size()
+                    ? space.pages.get(space.selected).id() : null;
+            ArrayList<Shortcut> pages = new ArrayList<>(next.pages);
+            for (Shortcut page : space.pages) {
+                if (!imported.contains(page.id())
+                        && (!store.syncSpaceTabs() || !linked(store, page.id(), uid) || store.savedTab(space, page) != null)
+                        && pages.stream().noneMatch(item -> item.id().equals(page.id()))) pages.add(page);
+            }
+            space.pages.clear();
+            space.pages.addAll(pages);
+            space.selected = 0;
+            for (int i = 0; i < pages.size(); i++) if (pages.get(i).id().equals(selected)) space.selected = i;
+            Set<String> retained = new HashSet<>();
+            for (Shortcut page : pages) retained.add(page.id());
+            space.unloadedTabs.retainAll(retained);
+            for (Shortcut page : space.recentlyClosed) retained.add(page.id());
+            space.tabStates.keySet().retainAll(retained);
+        }
+        for (Space next : incoming.values()) {
+            Space destination = store.spaces.stream().filter(item -> item.id.equals(next.id)).findFirst().orElse(next);
+            for (Shortcut page : next.pages) {
+                Shortcut old = previous.get(page.id());
+                if (old != null && old.matches(page.url(), page.containerId()) && states.containsKey(page.id()))
+                    destination.tabStates.put(page.id(), states.get(page.id()));
+                else destination.tabStates.remove(page.id());
+                if (unloaded.contains(page.id())) destination.unloadedTabs.add(page.id());
+                destination.recentlyClosed.removeIf(item -> item.id().equals(page.id()));
+            }
+        }
     }
 
     static boolean linked(WorkspaceStore store, String id, String uid) {

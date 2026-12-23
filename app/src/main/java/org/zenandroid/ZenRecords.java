@@ -52,7 +52,7 @@ final class ZenRecords {
             result.put(record(space.id, "space", data).put("localColor", space.color)
                     .put("textureType", space.texture.type()).put("texture", space.texture.strength())
                     .put("gradient", new JSONArray(space.gradient))
-                    .put("sidebar", space.folders.write(space.pins)));
+                    .put("sidebar", space.folders.write(store.sidebarTabs(space))));
         }
         result.put(record("layout", "layout", new JSONObject().put("spaces", order)
                 .put("essentials", essentials)));

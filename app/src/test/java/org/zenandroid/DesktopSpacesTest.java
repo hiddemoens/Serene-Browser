@@ -504,6 +504,206 @@ public class DesktopSpacesTest {
         assertEquals("desktop:one:other", store.container("desktop:one:other").id());
     }
 
+    @Test public void ordinaryTabsAreOptInAndKeepTheirSpaceContainerAndOrderAcrossRestarts() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("ordinaryTabs", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        var server = ordinarySnapshot();
+        String raw = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(store, raw, "one");
+        assertTrue(store.active.pages.isEmpty());
+
+        store.syncSpaceTabs(true);
+        DesktopSpaces.merge(store, raw, "one");
+        store = new WorkspaceStore(prefs);
+        assertTrue(store.syncSpaceTabs());
+        assertEquals(List.of("desktop:one:second", "desktop:one:first"),
+                store.active.pages.stream().map(WorkspaceStore.Shortcut::id).collect(java.util.stream.Collectors.toList()));
+        assertEquals("desktop:one:other", store.active.pages.get(1).containerId());
+        assertTrue(store.active.pins.isEmpty());
+        var captured = DesktopLayoutSync.capture(store, "one");
+        assertFalse(captured.records().get("first").getJSONObject("data").getBoolean("pinned"));
+        assertEquals("p", captured.records().get("first").getJSONObject("data").getString("workspaceUuid"));
+        assertTrue(DesktopLayoutSync.plan(captured, DesktopLayoutSync.baseline(captured, raw), server).writes().isEmpty());
+    }
+
+    @Test public void localOrdinaryTabPublishesOnceWithoutDuplicatingLivePinsOrEssentials() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("publishOrdinary", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        store.syncSpaceTabs(true);
+        DesktopSpaces.merge(store, DESKTOP, "one");
+        var pin = new WorkspaceStore.Shortcut("pin", "Pin", "https://pin.example.org", store.active.containerId);
+        store.active.pins.add(pin);
+        store.active.pages.add(new WorkspaceStore.Shortcut(pin.id(), "Navigated", "https://pin.example.org/next", pin.containerId()));
+        var essential = store.essentialsFor(store.active.containerId).get(0);
+        store.active.pages.add(new WorkspaceStore.Shortcut(essential.id(), "Mail", "https://example.org/mail", essential.containerId()));
+        var ordinary = new WorkspaceStore.Shortcut("Phone", "https://phone.example.org", store.active.containerId);
+        store.active.pages.add(ordinary);
+        var server = index(DESKTOP);
+        var sent = DesktopLayoutSync.capture(store, "one");
+        assertTrue(sent.records().get("pin").getJSONObject("data").getBoolean("pinned"));
+        assertEquals(pin.url(), sent.records().get("pin").getJSONObject("data").getString("url"));
+        assertEquals(essential.url(), sent.records().get("t").getJSONObject("data").getString("url"));
+        assertFalse(sent.records().get(ordinary.id()).getJSONObject("data").getBoolean("pinned"));
+        String echoed = apply(server, DesktopLayoutSync.plan(sent, new JSONArray(), server));
+        var aliases = DesktopLayoutSync.syncedIds(sent, echoed);
+        DesktopSpaces.merge(store, echoed, "one", aliases);
+        var captured = DesktopLayoutSync.capture(store, "one");
+        var baseline = DesktopLayoutSync.baseline(captured, echoed);
+        store.acknowledgeDesktop("one", baseline, aliases.values());
+        assertEquals(3, store.active.pages.size());
+        assertEquals(1, store.active.pages.stream().filter(page -> page.id().equals(ordinary.id())).count());
+        assertTrue(DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, index(echoed)).writes().isEmpty());
+        assertFalse(DesktopLayoutSync.capture(store, "another-account").records().containsKey(ordinary.id()));
+    }
+
+    @Test public void normalTabMovesAndClosesSyncWithoutOverwritingConcurrentDesktopMoves() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("ordinaryMove", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        store.syncSpaceTabs(true);
+        var server = ordinarySnapshot();
+        String raw = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(store, raw, "one");
+        var baseline = DesktopLayoutSync.baseline(DesktopLayoutSync.capture(store, "one"), raw);
+        var source = store.active;
+        var target = store.spaces.get(1);
+        var first = source.pages.get(1);
+        store.moveTab(source, target, first);
+        source.pages.clear();
+        String echoed = apply(server, DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, server));
+        var applied = index(echoed);
+        assertEquals("w", applied.get("first").getJSONObject("data").getString("workspaceUuid"));
+        assertEquals("[\"first\"]", applied.get("w").getJSONObject("data").getJSONArray("children").toString());
+        assertEquals("[]", applied.get("p").getJSONObject("data").getJSONArray("children").toString());
+        assertTrue(applied.get("second").getBoolean("deleted"));
+
+        server = ordinarySnapshot();
+        server.get("first").getJSONObject("data").put("workspaceUuid", "w");
+        var plan = DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, server);
+        assertTrue(plan.writes().stream().noneMatch(item -> "first".equals(item.optString("id"))));
+    }
+
+    @Test public void incomingOrdinaryNavigationMoveAndDeletionReconcilePagesAndState() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("ordinaryIncoming", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        store.syncSpaceTabs(true);
+        var server = ordinarySnapshot();
+        DesktopSpaces.merge(store, new JSONArray(server.values()).toString(), "one");
+        var source = store.active;
+        source.selected = 1;
+        source.tabStates.put("desktop:one:first", "saved history");
+        source.unloadedTabs.add("desktop:one:first");
+        source.tabStates.put("desktop:one:second", "outdated history");
+        var local = new WorkspaceStore.Shortcut("Local", "https://local.example.org", source.containerId);
+        source.pages.add(local);
+
+        server.get("first").getJSONObject("data").put("workspaceUuid", "w");
+        server.get("second").getJSONObject("data").put("url", "https://second.example.org/new");
+        DesktopSpaces.merge(store, new JSONArray(server.values()).toString(), "one");
+        assertEquals("saved history", store.spaces.get(1).tabStates.get("desktop:one:first"));
+        assertTrue(store.spaces.get(1).unloadedTabs.contains("desktop:one:first"));
+        assertFalse(source.unloadedTabs.contains("desktop:one:first"));
+        assertNull(source.tabStates.get("desktop:one:first"));
+        assertNull(source.tabStates.get("desktop:one:second"));
+        assertEquals("https://second.example.org/new", source.pages.get(0).url());
+        assertTrue(source.pages.contains(local));
+
+        server.put("second", new JSONObject().put("id", "second").put("deleted", true));
+        DesktopSpaces.merge(store, new JSONArray(server.values()).toString(), "one");
+        assertEquals(List.of(local), source.pages);
+        assertEquals(1, store.spaces.get(1).pages.size());
+        assertEquals(1, new WorkspaceStore(prefs).spaces.get(1).pages.size());
+    }
+
+    @Test public void pausingOrdinarySyncDoesNotDeleteRemoteTabsOrTheirSidebarPositions() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("pauseOrdinary", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        store.syncSpaceTabs(true);
+        var server = ordinarySnapshot();
+        String raw = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(store, raw, "one");
+        var baseline = DesktopLayoutSync.baseline(DesktopLayoutSync.capture(store, "one"), raw);
+        store.syncSpaceTabs(false);
+        var plan = DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, server);
+        assertTrue(plan.writes().isEmpty());
+        DesktopSpaces.merge(store, raw, "one");
+        assertEquals(2, store.active.pages.size());
+    }
+
+    @Test public void ordinaryTabFolderMembershipSurvivesPersistenceAndReordering() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("ordinaryFolder", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        store.syncSpaceTabs(true);
+        var server = ordinarySnapshot();
+        server.put("folder", folder("folder", JSONObject.NULL, new JSONArray().put("first"), JSONObject.NULL));
+        server.get("first").getJSONObject("data").put("folderId", "folder");
+        server.get("p").getJSONObject("data").put("children", new JSONArray().put("second").put("folder"));
+        String raw = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(store, raw, "one");
+        store = new WorkspaceStore(prefs);
+        assertEquals("desktop:one:folder", store.active.folders.parent("desktop:one:first"));
+        var captured = DesktopLayoutSync.capture(store, "one");
+        assertEquals("[\"first\"]", captured.records().get("folder").getJSONObject("data").getJSONArray("children").toString());
+        assertTrue(DesktopLayoutSync.plan(captured, DesktopLayoutSync.baseline(captured, raw), server).writes().isEmpty());
+    }
+
+    @Test public void ordinaryTabReorderingUpdatesTheRemoteSidebarWithoutMovingPins() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("ordinaryOrder", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        store.syncSpaceTabs(true);
+        var server = ordinarySnapshot();
+        server.put("root-pin", pinned("root-pin", JSONObject.NULL));
+        server.get("p").getJSONObject("data").put("children", new JSONArray().put("root-pin").put("second").put("first"));
+        String raw = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(store, raw, "one");
+        var baseline = DesktopLayoutSync.baseline(DesktopLayoutSync.capture(store, "one"), raw);
+        store.active.folders.moveBefore("desktop:one:first", "desktop:one:second", store.sidebarTabs(store.active));
+        var plan = DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, server);
+        var echoed = index(apply(server, plan));
+        assertEquals("[\"root-pin\",\"first\",\"second\"]",
+                echoed.get("p").getJSONObject("data").getJSONArray("children").toString());
+        assertEquals(1, store.active.pins.size());
+    }
+
+    @Test public void livePinFollowsRemoteSpaceMovesWithoutLosingItsNavigatedUrlOrHistory() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("livePinMove", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        var server = ordinarySnapshot();
+        server.get("first").getJSONObject("data").put("pinned", true);
+        String raw = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(store, raw, "one");
+        String id = "desktop:one:first";
+        var live = new WorkspaceStore.Shortcut(id, "Navigated", "https://first.example.org/next", "desktop:one:other");
+        store.active.pages.add(live);
+        store.active.tabStates.put(id, "navigation history");
+        server.get("first").getJSONObject("data").put("workspaceUuid", "w");
+        DesktopSpaces.merge(store, new JSONArray(server.values()).toString(), "one");
+        assertTrue(store.active.pages.isEmpty());
+        assertEquals(List.of(live), store.spaces.get(1).pages);
+        assertEquals("navigation history", store.spaces.get(1).tabStates.get(id));
+        assertEquals("https://first.example.org", store.spaces.get(1).pins.get(0).url());
+    }
+
+    @Test public void defaultSpaceWithAnOrdinaryTabIsNotTreatedAsAnUnusedStarter() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("ordinaryDefault", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        store.syncSpaceTabs(true);
+        var page = new WorkspaceStore.Shortcut("Phone", "https://phone.example.org", store.active.containerId);
+        store.active.pages.add(page);
+        var captured = DesktopLayoutSync.capture(store, "one");
+        assertTrue(captured.records().containsKey(store.active.id));
+        assertTrue(captured.records().containsKey(page.id()));
+    }
+
+    private static Map<String, JSONObject> ordinarySnapshot() throws Exception {
+        var server = index(DESKTOP);
+        server.put("first", pinned("first", JSONObject.NULL));
+        server.put("second", pinned("second", JSONObject.NULL));
+        server.get("first").getJSONObject("data").put("pinned", false).put("containerGuid", "other");
+        server.get("second").getJSONObject("data").put("pinned", false);
+        server.get("p").getJSONObject("data").put("children", new JSONArray().put("second").put("first"));
+        return server;
+    }
+
     private static WorkspaceStore oldStarterLayout(SharedPreferences prefs) {
         prefs.edit().putString("layout", """
                 {"containers":[{"id":"personal","name":"Personal"},{"id":"work","name":"Work"}],

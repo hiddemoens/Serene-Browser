@@ -93,6 +93,7 @@ final class WorkspaceStore {
         final ArrayList<Shortcut> pages = new ArrayList<>();
         final ArrayList<Shortcut> recentlyClosed = new ArrayList<>();
         final LinkedHashMap<String, String> tabStates = new LinkedHashMap<>();
+        final java.util.Set<String> unloadedTabs = new java.util.HashSet<>();
         int selected;
         boolean starter;
         String icon = "";
@@ -140,6 +141,9 @@ final class WorkspaceStore {
                     if (state == null) continue;
                     loadShortcuts(space.pages, state.optJSONArray("pages"));
                     loadShortcuts(space.recentlyClosed, state.optJSONArray("recentlyClosed"));
+                    JSONArray unloaded = state.optJSONArray("unloadedTabs");
+                    for (int i = 0; unloaded != null && i < unloaded.length(); i++)
+                        space.unloadedTabs.add(unloaded.getString(i));
                     JSONObject tabStates = state.optJSONObject("tabStates");
                     if (tabStates != null) {
                         tabStates.keys().forEachRemaining(id -> {
@@ -151,6 +155,7 @@ final class WorkspaceStore {
                 }
                 loadShortcuts(history, data.optJSONArray("history"));
                 loadShortcuts(bookmarks, data.optJSONArray("bookmarks"));
+                if (!data.optBoolean("livePinIds")) migrateLivePinIds();
                 if (spaces.isEmpty() || containers.isEmpty()) throw new JSONException("Incomplete layout");
                 active = spaces.get(Math.max(0, Math.min(spaces.size() - 1, data.optInt("active"))));
                 if (!data.has("starterIds")) {
@@ -165,7 +170,7 @@ final class WorkspaceStore {
                         for (Space space : spaces) if (space.id.equals(id)) space.starter = true;
                     }
                 }
-                if (legacy || reconcileStarters() || !data.has("starterIds")) save();
+                if (legacy || reconcileStarters() || !data.has("starterIds") || !data.optBoolean("livePinIds")) save();
             } else {
                 defaults();
                 save();
@@ -187,6 +192,23 @@ final class WorkspaceStore {
         spaces.add(active);
     }
 
+    private void migrateLivePinIds() {
+        for (Space space : spaces) {
+            for (int i = 0; i < space.pages.size(); i++) {
+                Shortcut page = space.pages.get(i);
+                if (savedTab(space, page) != null) continue;
+                Shortcut pin = space.pins.stream().filter(item -> item.matches(page.url(), page.containerId())
+                        && space.pages.stream().noneMatch(open -> open.id().equals(item.id()))).findFirst().orElse(null);
+                if (pin == null) continue;
+                space.pages.set(i, new Shortcut(pin.id(), page.title(), page.url(), page.containerId()));
+                String state = space.tabStates.remove(page.id());
+                if (state != null) space.tabStates.put(pin.id(), state);
+                if (space.unloadedTabs.remove(page.id())) space.unloadedTabs.add(pin.id());
+                space.folders.remove(page.id());
+            }
+        }
+    }
+
     private boolean original(Space space, String name, String id, int color) {
         return space.name.equals(name) && space.containerId.equals(id) && space.color == color
                 && containerName(id).equals(name);
@@ -205,7 +227,7 @@ final class WorkspaceStore {
     }
 
     boolean demoSpace(Space space) {
-        if (!space.starter || !space.pins.isEmpty() || !space.folders.folders.isEmpty() || desktopOwner(space.id) != null || !space.icon.isEmpty()) {
+        if (!space.starter || !space.pages.isEmpty() || !space.pins.isEmpty() || !space.folders.folders.isEmpty() || desktopOwner(space.id) != null || !space.icon.isEmpty()) {
             return false;
         }
         Container container = container(space.containerId);
@@ -232,6 +254,56 @@ final class WorkspaceStore {
     }
 
     String desktopBaseline(String uid) { return preferences.getString("desktopBaseline." + uid, "[]"); }
+
+    boolean syncSpaceTabs() { return preferences.getBoolean("syncSpaceTabs", false); }
+
+    void syncSpaceTabs(boolean enabled) {
+        preferences.edit().putBoolean("syncSpaceTabs", enabled).apply();
+    }
+
+    Shortcut savedTab(Space space, Shortcut page) {
+        for (Shortcut pin : space.pins) {
+            if (pin.id().equals(page.id()) && pin.containerId().equals(page.containerId())) return pin;
+        }
+        for (Shortcut tile : essentialsFor(page.containerId())) {
+            if (tile.id().equals(page.id())) return tile;
+        }
+        return null;
+    }
+
+    List<Shortcut> sidebarTabs(Space space) {
+        ArrayList<Shortcut> items = new ArrayList<>(space.pins);
+        for (Shortcut page : space.pages) if (savedTab(space, page) == null) items.add(page);
+        return items;
+    }
+
+    void moveTab(Space source, Space target, Shortcut page) {
+        if (source == target || !spaces.contains(source) || !spaces.contains(target) || !source.pages.contains(page))
+            throw new IllegalArgumentException("Tab and destination must belong to regular Spaces");
+        if (target.pages.stream().anyMatch(item -> item.id().equals(page.id())))
+            throw new IllegalArgumentException("Destination already contains this tab");
+        String selected = source.selected >= 0 && source.selected < source.pages.size()
+                ? source.pages.get(source.selected).id() : null;
+        source.pages.remove(page);
+        source.selected = Math.min(source.selected, Math.max(0, source.pages.size() - 1));
+        for (int i = 0; i < source.pages.size(); i++)
+            if (source.pages.get(i).id().equals(selected)) source.selected = i;
+        target.pages.add(page);
+        target.selected = target.pages.size() - 1;
+        target.recentlyClosed.removeIf(item -> item.id().equals(page.id()));
+        String state = source.tabStates.remove(page.id());
+        if (state != null) target.tabStates.put(page.id(), state);
+        else target.tabStates.remove(page.id());
+        if (source.unloadedTabs.remove(page.id())) target.unloadedTabs.add(page.id());
+        else target.unloadedTabs.remove(page.id());
+        Shortcut pin = source.pins.stream().filter(item -> item.id().equals(page.id())).findFirst().orElse(null);
+        if (pin != null) {
+            source.pins.remove(pin);
+            target.pins.add(pin);
+        }
+        source.folders.remove(page.id());
+        target.folders.move(page.id(), TabFolders.ROOT);
+    }
 
     void acknowledgeDesktop(String uid, JSONArray baseline, java.util.Collection<String> localIds) {
         var editor = preferences.edit().putString("desktopBaseline." + uid, baseline.toString());
@@ -325,6 +397,7 @@ final class WorkspaceStore {
             JSONArray starters = new JSONArray();
             for (Space space : spaces) if (space.starter) starters.put(space.id);
             JSONObject data = new JSONObject().put("records", ZenRecords.write(this))
+                    .put("livePinIds", true)
                     .put("starterIds", starters)
                     .put("active", spaces.indexOf(active)).put("history", saveShortcuts(history))
                     .put("bookmarks", saveShortcuts(bookmarks));
@@ -332,6 +405,7 @@ final class WorkspaceStore {
                 data.put(space.id, new JSONObject().put("pages", saveShortcuts(space.pages))
                         .put("recentlyClosed", saveShortcuts(space.recentlyClosed))
                         .put("tabStates", new JSONObject(space.tabStates))
+                        .put("unloadedTabs", new JSONArray(space.unloadedTabs))
                         .put("selected", space.selected));
             }
             preferences.edit().putString("layout", data.toString()).putString("search", searchEngine).apply();

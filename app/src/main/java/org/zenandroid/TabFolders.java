@@ -60,6 +60,26 @@ final class TabFolders {
         parents.putAll(ordered);
     }
 
+    void moveBefore(String id, String before, List<Shortcut> tabs) {
+        moveRelative(id, before, tabs, false);
+    }
+
+    void moveRelative(String id, String target, List<Shortcut> tabs, boolean after) {
+        if (id.equals(target)) return;
+        for (Shortcut tab : tabs) parents.putIfAbsent(tab.id(), ROOT);
+        if (!parents.containsKey(target) || !parents.containsKey(id)) return;
+        String parent = parent(target);
+        parents.remove(id);
+        Map<String, String> ordered = new LinkedHashMap<>();
+        parents.forEach((child, folder) -> {
+            if (!after && child.equals(target)) ordered.put(id, parent);
+            ordered.put(child, folder);
+            if (after && child.equals(target)) ordered.put(id, parent);
+        });
+        parents.clear();
+        parents.putAll(ordered);
+    }
+
     void remove(String id) {
         String parent = parent(id);
         if (folders.remove(id) != null) {

@@ -18,6 +18,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.List;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -72,6 +73,82 @@ public class BrowserBasicsTest {
 
     @Test public void deferredDownloadWritesAndOpensSavedDocument() throws Exception {
         checkDownload(null);
+    }
+
+    @Test public void movingLivePinPreservesContainerHistoryAndSelectionsAcrossRestart() {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("moveLivePin", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        var source = store.active;
+        var target = new WorkspaceStore.Space("Other", "other-container", 1);
+        store.spaces.add(target);
+        var pin = new WorkspaceStore.Shortcut("pin", "Saved URL", "https://example.test", source.containerId);
+        var live = new WorkspaceStore.Shortcut(pin.id(), "Live URL", "https://example.test/next", source.containerId);
+        var remaining = new WorkspaceStore.Shortcut("Remaining", "https://remaining.test", source.containerId);
+        source.pins.add(pin);
+        source.pages.add(live);
+        source.pages.add(remaining);
+        source.selected = 1;
+        source.tabStates.put(live.id(), "saved navigation history");
+        source.unloadedTabs.add(live.id());
+        source.folders.add("Folder", TabFolders.ROOT, source.pins);
+        source.folders.move(pin.id(), source.folders.folders.keySet().iterator().next());
+        store.moveTab(source, target, live);
+        store.save();
+
+        var restored = new WorkspaceStore(prefs);
+        source = restored.active;
+        target = restored.spaces.get(1);
+        assertEquals(List.of(remaining), source.pages);
+        assertEquals(0, source.selected);
+        assertTrue(source.pins.isEmpty());
+        assertNull(source.tabStates.get(live.id()));
+        assertTrue(source.unloadedTabs.isEmpty());
+        assertEquals(List.of(live), target.pages);
+        assertEquals(List.of(pin), target.pins);
+        assertEquals(live.containerId(), target.pages.get(0).containerId());
+        assertEquals("saved navigation history", target.tabStates.get(live.id()));
+        assertTrue(target.unloadedTabs.contains(live.id()));
+        assertEquals(TabFolders.ROOT, target.folders.parent(pin.id()));
+    }
+
+    @Test public void tabOrderPersistsWhenMovedAfterAndBeforeAnotherTab() {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("relativeTabOrder", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        var first = new WorkspaceStore.Shortcut("first", "First", "https://first.test", store.active.containerId);
+        var middle = new WorkspaceStore.Shortcut("middle", "Middle", "https://middle.test", store.active.containerId);
+        var last = new WorkspaceStore.Shortcut("last", "Last", "https://last.test", store.active.containerId);
+        store.active.pages.addAll(List.of(first, middle, last));
+        store.active.folders.moveRelative(first.id(), last.id(), store.sidebarTabs(store.active), true);
+        assertEquals(List.of(middle.id(), last.id(), first.id()),
+                store.active.folders.children(store.sidebarTabs(store.active)).get(TabFolders.ROOT));
+        store.save();
+        store = new WorkspaceStore(prefs);
+        assertEquals(List.of(middle.id(), last.id(), first.id()),
+                store.active.folders.children(store.sidebarTabs(store.active)).get(TabFolders.ROOT));
+        store.active.folders.moveRelative(first.id(), middle.id(), store.sidebarTabs(store.active), false);
+        assertEquals(List.of(first.id(), middle.id(), last.id()),
+                store.active.folders.children(store.sidebarTabs(store.active)).get(TabFolders.ROOT));
+    }
+
+    @Test public void upgradingLivePinIdentityKeepsHistoryWithoutDuplicatingThePin() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("upgradeLivePin", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        var pin = new WorkspaceStore.Shortcut("pin", "Pin", "https://example.test", store.active.containerId);
+        var old = new WorkspaceStore.Shortcut("old-live-id", "Live", pin.url(), pin.containerId());
+        store.active.pins.add(pin);
+        store.active.pages.add(old);
+        store.active.tabStates.put(old.id(), "history");
+        store.save();
+        var layout = new org.json.JSONObject(prefs.getString("layout", ""));
+        layout.remove("livePinIds");
+        prefs.edit().putString("layout", layout.toString()).commit();
+
+        var restored = new WorkspaceStore(prefs);
+        assertEquals(pin.id(), restored.active.pages.get(0).id());
+        assertEquals("history", restored.active.tabStates.get(pin.id()));
+        assertNull(restored.active.tabStates.get(old.id()));
+        assertEquals(1, restored.sidebarTabs(restored.active).size());
+        assertEquals(pin.id(), new WorkspaceStore(prefs).active.pages.get(0).id());
     }
 
     @Test public void privateDownloadStaysAvailableUntilSessionEnds() throws Exception {

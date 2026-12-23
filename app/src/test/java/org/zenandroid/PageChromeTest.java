@@ -81,6 +81,70 @@ public class PageChromeTest {
         assertSame(regular, tabs.matchingPage(tile, List.of(tile, other)));
     }
 
+    @Test public void livePinIsFoundByIdentityAndReorderingKeepsTheSelectedTab() {
+        var tabs = new BrowserActivity.SpaceTabs();
+        var pin = new WorkspaceStore.Shortcut("Pin", "https://example.test/", "work");
+        var first = new BrowserActivity.Tab(null, "work", "https://first.test");
+        var navigated = new BrowserActivity.Tab(null, "work", "https://example.test/next");
+        navigated.id = pin.id();
+        tabs.tabs.add(first);
+        tabs.tabs.add(navigated);
+        tabs.selected = navigated;
+        assertSame(navigated, tabs.matchingPage(pin, List.of()));
+        tabs.moveBefore(navigated, first);
+        assertEquals(List.of(navigated, first), tabs.tabs);
+        assertSame(navigated, tabs.selected);
+    }
+
+    @Test public void tabsCanMoveBeforeAndAfterWithoutChangingSelection() {
+        var tabs = new BrowserActivity.SpaceTabs();
+        var first = new BrowserActivity.Tab(null, "work", "https://first.test");
+        var middle = new BrowserActivity.Tab(null, "work", "https://middle.test");
+        var last = new BrowserActivity.Tab(null, "work", "https://last.test");
+        tabs.tabs.addAll(List.of(first, middle, last));
+        tabs.selected = first;
+        tabs.moveRelative(first, last, true);
+        assertEquals(List.of(middle, last, first), tabs.tabs);
+        tabs.moveRelative(first, middle, false);
+        assertEquals(List.of(first, middle, last), tabs.tabs);
+        tabs.moveRelative(first, first, true);
+        assertEquals(List.of(first, middle, last), tabs.tabs);
+        assertSame(first, tabs.selected);
+    }
+
+    @Test public void essentialInsertionUsesGridPositionsAndClampsToTheLastTile() {
+        assertEquals(0, BrowserActivity.essentialInsertionIndex(5, 3, 300, 69, 20, 20));
+        assertEquals(2, BrowserActivity.essentialInsertionIndex(5, 3, 300, 69, 250, 20));
+        assertEquals(3, BrowserActivity.essentialInsertionIndex(5, 3, 300, 69, 20, 80));
+        assertEquals(5, BrowserActivity.essentialInsertionIndex(5, 3, 300, 69, 250, 80));
+        assertEquals(5, BrowserActivity.essentialInsertionIndex(5, 3, 300, 69, 250, 200));
+    }
+
+    @Test public void essentialTilesReflowIntoTheNextRowAroundAnInsertion() {
+        var context = RuntimeEnvironment.getApplication();
+        var grid = new BrowserActivity.EssentialGrid(context, 3);
+        View[] tiles = new View[5];
+        for (int i = 0; i < tiles.length; i++) {
+            tiles[i] = new View(context);
+            grid.addView(tiles[i], BrowserActivity.essentialTileSize(i, 3, 62, 7));
+        }
+        grid.measure(View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        grid.layout(0, 0, 300, grid.getMeasuredHeight());
+        assertEquals(tiles[0].getTop(), tiles[2].getTop());
+        assertTrue(tiles[3].getTop() > tiles[2].getTop());
+        assertTrue(tiles[2].getWidth() > 0);
+
+        grid.addView(new View(context), 1, BrowserActivity.essentialTileSize(1, 3, 62, 7));
+        for (int i = 0; i < grid.getChildCount(); i++)
+            grid.getChildAt(i).setLayoutParams(BrowserActivity.essentialTileSize(i, 3, 62, 7));
+        grid.measure(View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        grid.layout(0, 0, 300, grid.getMeasuredHeight());
+        assertTrue(tiles[2].getTop() > tiles[1].getTop());
+        assertEquals(tiles[2].getTop(), tiles[4].getTop());
+    }
+
     @Test public void pageActionsRespectDisabledStateAndCloseOnSelection() {
         try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
             Activity activity = controller.get();

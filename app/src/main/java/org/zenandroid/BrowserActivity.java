@@ -51,6 +51,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.GridLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.graphics.drawable.GradientDrawable;
@@ -86,6 +87,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 public final class BrowserActivity extends ComponentActivity {
@@ -107,10 +109,22 @@ public final class BrowserActivity extends ComponentActivity {
         }
 
         Tab matchingPage(Shortcut page, List<Shortcut> claimedTiles) {
+            Tab attached = essentialTab(page);
+            if (attached != null && !attached.hasTile(claimedTiles)) return attached;
             for (Tab tab : tabs) {
                 if (page.matches(tab.url, tab.containerId) && !tab.hasTile(claimedTiles)) return tab;
             }
             return null;
+        }
+
+        void moveBefore(Tab tab, Tab before) {
+            moveRelative(tab, before, false);
+        }
+
+        void moveRelative(Tab tab, Tab target, boolean after) {
+            if (tab == target || !tabs.contains(tab) || !tabs.contains(target)) return;
+            tabs.remove(tab);
+            tabs.add(tabs.indexOf(target) + (after ? 1 : 0), tab);
         }
     }
 
@@ -409,8 +423,14 @@ public final class BrowserActivity extends ComponentActivity {
                 if (screen == Screen.SPACE && !BLANK.equals(current().url)) {
                     openTab(destination, currentSpace().containerId);
                 } else {
-                    current().url = destination;
-                    current().session.loadUri(destination);
+                    Tab tab = current();
+                    boolean loaded = tab.session.isOpen();
+                    tab.url = destination;
+                    if (loaded) tab.session.loadUri(destination);
+                    else {
+                        tab.sessionState = null;
+                        select(tab);
+                    }
                     updateToolbar();
                 }
                 show(Screen.PAGE);
@@ -1005,6 +1025,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void select(Tab tab) {
+        currentSpace().unloadedTabs.remove(tab.id);
         if (!tab.session.isOpen()) {
             tab.session.open(runtime);
             if (tab.sessionState != null) tab.session.restoreState(tab.sessionState);
@@ -1051,9 +1072,15 @@ public final class BrowserActivity extends ComponentActivity {
             }
         }
         if (tabs().tabs.isEmpty()) openTab(BLANK, space.containerId);
-        else if (current() == null) {
-            select(tabs().tabs.get(Math.max(0, Math.min(space.selected, tabs().tabs.size() - 1))));
-        } else select(current());
+        else {
+            if (current() == null)
+                tabs().selected = tabs().tabs.get(Math.max(0, Math.min(space.selected, tabs().tabs.size() - 1)));
+            if (!space.unloadedTabs.contains(current().id)) select(current());
+            else {
+                browser.releaseSession();
+                updateToolbar();
+            }
+        }
     }
 
     private Tab restoreTab(Space space, Shortcut page) {
@@ -1089,10 +1116,47 @@ public final class BrowserActivity extends ComponentActivity {
             }
             var retained = new java.util.HashSet<String>();
             for (Shortcut page : space.pages) retained.add(page.id());
+            space.unloadedTabs.retainAll(retained);
             for (Shortcut page : space.recentlyClosed) retained.add(page.id());
             space.tabStates.keySet().retainAll(retained);
         }
         store.save();
+    }
+
+    private void reconcileSyncedSessions() {
+        for (Space space : store.spaces) {
+            SpaceTabs owner = sessions.get(space.id);
+            if (owner == null) continue;
+            ArrayList<Tab> previous = new ArrayList<>(owner.tabs);
+            Tab selected = owner.selected;
+            owner.tabs.clear();
+            for (Shortcut page : space.pages) {
+                Tab tab = previous.stream().filter(item -> item.id.equals(page.id())
+                        && item.containerId.equals(page.containerId()) && item.url.equals(page.url()))
+                        .findFirst().orElse(null);
+                if (tab == null) restoreTab(space, page);
+                else {
+                    owner.tabs.add(tab);
+                    previous.remove(tab);
+                }
+            }
+            for (Tab tab : previous) {
+                if (BLANK.equals(tab.url) && space.pages.isEmpty()) owner.tabs.add(tab);
+                else releaseTab(tab);
+            }
+            owner.selected = owner.tabs.contains(selected) ? selected
+                    : owner.tabs.isEmpty() ? null : owner.tabs.get(Math.min(space.selected, owner.tabs.size() - 1));
+        }
+        if (privateSpace == null) {
+            if (current() == null) restoreSpace();
+            else if (screen == Screen.PAGE) select(current());
+        }
+    }
+
+    private void releaseTab(Tab tab) {
+        if (fullscreenSession == tab.session) leaveFullscreen();
+        if (browser.getSession() == tab.session) browser.releaseSession();
+        if (tab.session.isOpen()) tab.session.close();
     }
 
     @Override protected void onStart() {
@@ -1169,6 +1233,7 @@ public final class BrowserActivity extends ComponentActivity {
     private record SearchBarFrame(Bitmap image, Rect bounds) {}
 
     private void show(Screen next, PageReturn pageReturn) {
+        if (next == Screen.PAGE && current() != null && !current().session.isOpen()) select(current());
         if (tabDrag != null && next == Screen.SPACE) return;
         if (tabDrag != null) finishTabDrag(null);
         if (pageMorph != null) pageMorph.cancel();
@@ -1329,7 +1394,17 @@ public final class BrowserActivity extends ComponentActivity {
         if (!tiles.isEmpty()) addEssentials(list, space, tiles, owner, pageReturn);
         addDivider(list, 12);
         if (!privateMode) addPinnedTabs(list, space);
-        if (!space.pins.isEmpty() || !space.folders.folders.isEmpty()) addDivider(list, 8);
+        if (!space.pins.isEmpty() || !space.folders.folders.isEmpty()) {
+            if (!privateMode) {
+                ImageView pin = ui.icon(R.drawable.ic_pin, MUTED, null, null);
+                pin.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                LinearLayout.LayoutParams marker = new LinearLayout.LayoutParams(ui.dp(12), ui.dp(12));
+                marker.gravity = Gravity.END;
+                marker.setMarginEnd(ui.dp(8));
+                list.addView(pin, marker);
+            }
+            addDivider(list, privateMode ? 8 : 2);
+        }
 
         LinearLayout newTab = ui.row();
         newTab.addView(ui.icon(R.drawable.ic_plus, TEXT, null, null), square(42));
@@ -1541,61 +1616,71 @@ public final class BrowserActivity extends ComponentActivity {
         return icon;
     }
 
-    private static final class EssentialRow extends LinearLayout {
-        EssentialRow(android.content.Context context) {
+    static final class EssentialGrid extends GridLayout {
+        EssentialGrid(android.content.Context context, int columns) {
             super(context);
-            setGravity(Gravity.CENTER_VERTICAL);
+            setColumnCount(columns);
         }
     }
 
     private void addEssentials(LinearLayout list, Space space, ArrayList<Shortcut> tiles, SpaceTabs owner,
                                PageReturn pageReturn) {
         int columns = prefs.columns();
-        for (int start = 0; start < tiles.size(); start += columns) {
-            LinearLayout row = new EssentialRow(this);
-            int end = Math.min(start + columns, tiles.size());
-            for (int i = start; i < end; i++) {
-                Shortcut item = tiles.get(i);
-                Tab attached = owner == null ? null : owner.essentialTab(item);
-                boolean selected = attached != null && attached == owner.selected;
-                FrameLayout tile = new FrameLayout(this);
-                tile.addView(siteIcon(item.url(), item.title(), 29, item.id(), item.customIcon(), true),
-                        new FrameLayout.LayoutParams(ui.dp(29), ui.dp(29), Gravity.CENTER));
-                tile.setContentDescription(item.title() + (selected ? ", current tab" : ""));
-                tile.setTooltipText(item.title());
-                ui.action(tile, selected ? SELECTED : TILE, 15,
-                        () -> openFromSpace(tile, 15, () -> openShortcut(item, true)));
-                draggable(tile, new TabDrag(space, item, attached, true,
-                        () -> editShortcut(tiles, item, attached)));
-                LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, ui.dp(62), 1);
-                if (i > start) size.setMarginStart(ui.dp(7));
-                row.addView(tile, size);
-                if (pageReturn != null && (item.equals(pageReturn.shortcut())
-                        || (attached != null && attached == pageReturn.tab()))) {
-                    OneShotPreDrawListener.add(tile, () -> morphPageIntoSpaceItem(tile, 15, pageReturn));
-                }
+        EssentialGrid grid = new EssentialGrid(this, columns);
+        for (int i = 0; i < tiles.size(); i++) {
+            Shortcut item = tiles.get(i);
+            Tab attached = owner == null ? null : owner.essentialTab(item);
+            boolean selected = attached != null && attached == owner.selected;
+            FrameLayout tile = new FrameLayout(this);
+            tile.addView(siteIcon(item.url(), item.title(), 29, item.id(), item.customIcon(), true),
+                    new FrameLayout.LayoutParams(ui.dp(29), ui.dp(29), Gravity.CENTER));
+            tile.setContentDescription(item.title() + (selected ? ", current tab" : ""));
+            tile.setTooltipText(item.title());
+            ui.action(tile, selected ? SELECTED : TILE, 15,
+                    () -> openFromSpace(tile, 15, () -> openShortcut(item, true)));
+            draggable(tile, new TabDrag(space, item, attached, true,
+                    () -> editShortcut(tiles, item, attached)));
+            grid.addView(tile, essentialTileSize(i, columns));
+            if (pageReturn != null && (item.equals(pageReturn.shortcut())
+                    || (attached != null && attached == pageReturn.tab()))) {
+                OneShotPreDrawListener.add(tile, () -> morphPageIntoSpaceItem(tile, 15, pageReturn));
             }
-            row.setPadding(0, 0, 0, ui.dp(7));
-            essentialInsertionTarget(row, start, end - start);
-            list.addView(row);
         }
+        essentialInsertionTarget(grid, tiles.size(), columns);
+        list.addView(grid);
     }
 
     private View essentialGap;
 
-    private void essentialInsertionTarget(LinearLayout row, int start, int count) {
-        row.setOnDragListener((view, event) -> {
+    private GridLayout.LayoutParams essentialTileSize(int index, int columns) {
+        return essentialTileSize(index, columns, ui.dp(62), ui.dp(7));
+    }
+
+    static GridLayout.LayoutParams essentialTileSize(int index, int columns, int height, int spacing) {
+        GridLayout.LayoutParams size = new GridLayout.LayoutParams(
+                GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f));
+        size.width = 0;
+        size.height = height;
+        size.setMarginStart(index % columns == 0 ? 0 : spacing);
+        size.bottomMargin = spacing;
+        return size;
+    }
+
+    private void essentialInsertionTarget(EssentialGrid grid, int count, int columns) {
+        grid.setOnDragListener((view, event) -> {
             if (!(event.getLocalState() instanceof TabDrag drag) || drag != tabDrag
                     || drag.space() != currentSpace() || drag.essential()
                     || !dragShortcut(drag).containerId().equals(drag.space().containerId)) return false;
+            trackTabDrag(view, event);
             switch (event.getAction()) {
                 case DragEvent.ACTION_DRAG_ENTERED -> highlightOpenTabs(false);
-                case DragEvent.ACTION_DRAG_LOCATION -> showEssentialGap(row, essentialInsertionIndex(row, count, event.getX()));
+                case DragEvent.ACTION_DRAG_LOCATION -> showEssentialGap(grid,
+                        essentialInsertionIndex(grid, count, columns, event.getX(), event.getY()), columns);
                 case DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> {
-                    if (essentialGap != null && essentialGap.getParent() == row) clearEssentialGap();
+                    if (essentialGap != null && essentialGap.getParent() == grid) clearEssentialGap();
                 }
                 case DragEvent.ACTION_DROP -> {
-                    int index = start + essentialInsertionIndex(row, count, event.getX());
+                    int index = essentialInsertionIndex(grid, count, columns, event.getX(), event.getY());
                     finishTabDrag(() -> placeDragged(drag, true, null, index));
                 }
             }
@@ -1603,30 +1688,45 @@ public final class BrowserActivity extends ComponentActivity {
         });
     }
 
-    private int essentialInsertionIndex(LinearLayout row, int count, float x) {
-        float offset = row.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? row.getWidth() - x : x;
-        return Math.max(0, Math.min(count, (int) (offset * (count + 1) / Math.max(1, row.getWidth()))));
+    private int essentialInsertionIndex(EssentialGrid grid, int count, int columns, float x, float y) {
+        float offset = grid.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? grid.getWidth() - x : x;
+        return essentialInsertionIndex(count, columns, grid.getWidth(), ui.dp(62) + ui.dp(7), offset, y);
     }
 
-    private void showEssentialGap(LinearLayout row, int index) {
-        if (essentialGap != null && essentialGap.getParent() == row && row.indexOfChild(essentialGap) == index) return;
-        clearEssentialGap();
-        View gap = new View(this);
-        var outline = ui.surface(SELECTED, 15);
-        outline.setStroke(ui.dp(1), accent());
-        gap.setBackground(outline);
-        gap.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        var size = new LinearLayout.LayoutParams(0, ui.dp(62), 1);
-        size.setMarginStart(index == 0 ? 0 : ui.dp(7));
-        if (index == 0) size.setMarginEnd(ui.dp(7));
-        android.transition.TransitionManager.beginDelayedTransition(row, new android.transition.ChangeBounds().setDuration(125));
-        row.addView(gap, index, size);
-        essentialGap = gap;
+    static int essentialInsertionIndex(int count, int columns, int width, int rowHeight, float x, float y) {
+        int column = Math.max(0, Math.min(columns - 1,
+                (int) (x * columns / Math.max(1, width))));
+        int row = Math.max(0, (int) (y / Math.max(1, rowHeight)));
+        return Math.min(count, row * columns + column);
+    }
+
+    private void showEssentialGap(EssentialGrid grid, int index, int columns) {
+        if (essentialGap != null && essentialGap.getParent() == grid && grid.indexOfChild(essentialGap) == index) return;
+        android.transition.TransitionManager.beginDelayedTransition(grid,
+                new android.transition.ChangeBounds().setDuration(150));
+        if (essentialGap == null) {
+            essentialGap = new View(this);
+            GradientDrawable outline = new GradientDrawable();
+            outline.setColor(ui.resolve(SELECTED));
+            outline.setCornerRadius(ui.dp(15));
+            outline.setStroke(ui.dp(1), accent());
+            essentialGap.setBackground(outline);
+            essentialGap.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        } else if (essentialGap.getParent() instanceof ViewGroup parent) parent.removeView(essentialGap);
+        grid.addView(essentialGap, index, essentialTileSize(index, columns));
+        for (int i = 0; i < grid.getChildCount(); i++)
+            grid.getChildAt(i).setLayoutParams(essentialTileSize(i, columns));
     }
 
     private void clearEssentialGap() {
         if (essentialGap == null) return;
-        if (essentialGap.getParent() instanceof LinearLayout row) row.removeView(essentialGap);
+        if (essentialGap.getParent() instanceof EssentialGrid grid) {
+            android.transition.TransitionManager.beginDelayedTransition(grid,
+                    new android.transition.ChangeBounds().setDuration(150));
+            grid.removeView(essentialGap);
+            for (int i = 0; i < grid.getChildCount(); i++)
+                grid.getChildAt(i).setLayoutParams(essentialTileSize(i, grid.getColumnCount()));
+        }
         essentialGap = null;
     }
 
@@ -1714,12 +1814,24 @@ public final class BrowserActivity extends ComponentActivity {
     private void editShortcut(ArrayList<Shortcut> list, Shortcut item, Tab attached, Space space) {
         boolean canMove = space != null && !space.folders.folders.isEmpty();
         String extra = attached != null ? "Close tab" : "Move to folder";
+        ArrayList<String> actions = new ArrayList<>(List.of("Rename", "Move to front", "Remove"));
+        if (attached != null || canMove) actions.add(extra);
+        int tabActions = actions.size();
+        if (space != null) actions.add("Tab actions");
         popup(R.drawable.ic_bookmark, item.title())
                 .icons(R.drawable.ic_type, R.drawable.ic_pin, R.drawable.ic_trash,
-                        attached != null ? R.drawable.ic_close : R.drawable.zen_picker_folder)
-                .setItems(attached == null && !canMove ? new String[]{"Rename", "Move to front", "Remove"}
-                        : new String[]{"Rename", "Move to front", "Remove", extra}, (dialog, index) -> {
-                    if (index == 0) askName("Rename", item.title(), name -> {
+                        attached != null ? R.drawable.ic_close : canMove ? R.drawable.zen_picker_folder : R.drawable.ic_menu,
+                        R.drawable.ic_menu)
+                .setItems(actions.toArray(new String[0]), (dialog, index) -> {
+                    if (space != null && index == tabActions) {
+                        if (!store.spaces.contains(space) || !list.contains(item)) {
+                            toast("The saved tab is no longer available");
+                            return;
+                        }
+                        if (currentSpace() != space) switchSpace(space);
+                        openShortcut(item);
+                        showTabSheet(current(), true);
+                    } else if (index == 0) askName("Rename", item.title(), name -> {
                         if (!list.contains(item)) return;
                         list.set(list.indexOf(item), new Shortcut(item.id(), name, item.url(), item.containerId(),
                                 item.customIcon()));
@@ -1848,6 +1960,10 @@ public final class BrowserActivity extends ComponentActivity {
     private LinearLayout dragActions;
     private FrameLayout dragActionSlot;
     private View dragSource;
+    private Bitmap dragImage;
+    private float dragX;
+    private float dragY;
+    private boolean dragPositionKnown;
     private View openTabsStart;
     private boolean overOpenTabs;
 
@@ -1867,6 +1983,11 @@ public final class BrowserActivity extends ComponentActivity {
         if (tabDrag != null || drag.space() != currentSpace()) return;
         tabDrag = drag;
         dragSource = source;
+        if (source.getWidth() > 0 && source.getHeight() > 0) {
+            dragImage = Bitmap.createBitmap(source.getWidth(), source.getHeight(), Bitmap.Config.ARGB_8888);
+            source.draw(new Canvas(dragImage));
+        }
+        dragPositionKnown = false;
         dragActions = ui.row();
         dragActions.setPadding(ui.dp(15), ui.dp(4), ui.dp(15), ui.dp(6));
         if (drag.item() == null || drag.essential())
@@ -1896,11 +2017,17 @@ public final class BrowserActivity extends ComponentActivity {
         toolbar.animate().alpha(0).setDuration(150).start();
         browserFrame.setOnDragListener((view, event) -> {
             if (event.getLocalState() != drag) return false;
+            trackTabDrag(view, event);
             switch (event.getAction()) {
                 case DragEvent.ACTION_DRAG_LOCATION -> highlightOpenTabs(isOverOpenTabs(drag, event.getY()));
                 case DragEvent.ACTION_DRAG_EXITED -> highlightOpenTabs(false);
                 case DragEvent.ACTION_DROP -> {
-                    if (isOverOpenTabs(drag, event.getY())) finishTabDrag(() -> makeOpenTab(drag));
+                    if (isOverOpenTabs(drag, event.getY())) finishTabDrag(() -> {
+                        if (makeOpenTab(drag) != null) {
+                            snapshotTabs();
+                            saveAndRefresh();
+                        }
+                    });
                 }
                 case DragEvent.ACTION_DRAG_ENDED -> finishTabDrag(null);
             }
@@ -1944,6 +2071,7 @@ public final class BrowserActivity extends ComponentActivity {
         target.setOnDragListener((view, event) -> {
             if (!(event.getLocalState() instanceof TabDrag drag) || drag != tabDrag
                     || drag.space() != currentSpace()) return false;
+            trackTabDrag(view, event);
             switch (event.getAction()) {
                 case DragEvent.ACTION_DRAG_ENTERED -> {
                     highlightOpenTabs(false);
@@ -1969,8 +2097,36 @@ public final class BrowserActivity extends ComponentActivity {
         tabDrag = null;
         clearEssentialGap();
         highlightOpenTabs(false);
-        dragSource.setAlpha(1f);
+        View source = dragSource;
         dragSource = null;
+        if (dragImage != null && dragPositionKnown && ValueAnimator.areAnimatorsEnabled()) {
+            ImageView image = new ImageView(this);
+            image.setImageBitmap(dragImage);
+            int width = dragImage.getWidth();
+            int height = dragImage.getHeight();
+            image.layout(Math.round(dragX - width / 2f), Math.round(dragY - height / 2f),
+                    Math.round(dragX - width / 2f) + width, Math.round(dragY - height / 2f) + height);
+            browserFrame.getOverlay().add(image);
+            if (action == null && source.isAttachedToWindow()) {
+                int[] location = new int[2];
+                source.getLocationInWindow(location);
+                float x = location[0] + source.getWidth() / 2f;
+                float y = location[1] + source.getHeight() / 2f;
+                browserFrame.getLocationInWindow(location);
+                image.animate().translationX(x - location[0] - dragX)
+                        .translationY(y - location[1] - dragY).setDuration(220)
+                        .setInterpolator(new DecelerateInterpolator())
+                        .withEndAction(() -> {
+                            source.setAlpha(1f);
+                            browserFrame.getOverlay().remove(image);
+                        }).start();
+            } else {
+                source.animate().alpha(1f).setDuration(180).start();
+                image.animate().scaleX(.9f).scaleY(.9f).alpha(0f).setDuration(200)
+                        .withEndAction(() -> browserFrame.getOverlay().remove(image)).start();
+            }
+        } else source.setAlpha(1f);
+        dragImage = null;
         LinearLayout actions = dragActions;
         FrameLayout slot = dragActionSlot;
         dragActions = null;
@@ -1981,6 +2137,18 @@ public final class BrowserActivity extends ComponentActivity {
         spaceSwitcher.animate().translationY(0).setDuration(140).start();
         toolbar.animate().alpha(1).setDuration(150).start();
         if (action != null) content.post(action);
+    }
+
+    private void trackTabDrag(View view, DragEvent event) {
+        if (event.getAction() != DragEvent.ACTION_DRAG_LOCATION && event.getAction() != DragEvent.ACTION_DROP) return;
+        int[] location = new int[2];
+        view.getLocationInWindow(location);
+        dragX = location[0] + event.getX();
+        dragY = location[1] + event.getY();
+        browserFrame.getLocationInWindow(location);
+        dragX -= location[0];
+        dragY -= location[1];
+        dragPositionKnown = true;
     }
 
     private Shortcut dragShortcut(TabDrag drag) {
@@ -2018,13 +2186,13 @@ public final class BrowserActivity extends ComponentActivity {
                 : item;
         if (!target.contains(placed)) target.add(Math.min(index, target.size()), placed);
         if (!essential) space.folders.move(placed.id(), folder);
-        if (essential && tab != null && tabs().essentialTab(placed) == null) tab.id = placed.id();
+        if (tab != null && tabs().essentialTab(placed) == null) tab.id = placed.id();
         snapshotTabs();
         saveAndRefresh();
     }
 
-    private void makeOpenTab(TabDrag drag) {
-        if (drag.space() != currentSpace() || drag.item() == null) return;
+    private Tab makeOpenTab(TabDrag drag) {
+        if (drag.space() != currentSpace() || drag.item() == null) return null;
         Tab tab = existingDragTab(drag);
         if (tab == null) {
             Shortcut item = drag.item();
@@ -2032,8 +2200,12 @@ public final class BrowserActivity extends ComponentActivity {
             tabs().tabs.add(tab);
         }
         removeDraggedShortcut(drag);
-        snapshotTabs();
-        saveAndRefresh();
+        String oldId = tab.id;
+        tab.id = UUID.randomUUID().toString();
+        String state = drag.space().tabStates.remove(oldId);
+        if (state != null) drag.space().tabStates.put(tab.id, state);
+        if (drag.space().unloadedTabs.remove(oldId)) drag.space().unloadedTabs.add(tab.id);
+        return tab;
     }
 
     private void removeDraggedShortcut(TabDrag drag) {
@@ -2174,14 +2346,20 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void addPin(LinearLayout list, Space space, Shortcut item, int depth) {
         String subtitle = item.containerId().equals(space.containerId) ? null : store.containerName(item.containerId());
-        View icon = item.customIcon().isEmpty() ? ui.icon(R.drawable.ic_pin, accent(), null, null)
-                : siteIcon(item.url(), item.title(), 24, item.id(), item.customIcon());
-        LinearLayout row = settingRow(icon, item.title(), subtitle, () -> openShortcut(item),
-                ui.icon(R.drawable.ic_next, MUTED, null, null));
+        FrameLayout icon = new FrameLayout(this);
+        icon.addView(siteIcon(item.url(), item.title(), 22, item.id(), item.customIcon()),
+                new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
+        LinearLayout row = settingRow(icon, item.title(), subtitle, () -> openShortcut(item), null);
         row.setOnClickListener(clicked -> openFromSpace(row, 13, () -> openShortcut(item)));
         draggable(row, new TabDrag(space, item, null, false,
                 () -> editShortcut(space.pins, item, null, space)));
-        dropTarget(row, drag -> placeDragged(drag, false, space.folders.parent(item.id())));
+        relativeDropTarget(row, (drag, after) -> {
+            if (drag.item() != null && !drag.essential() && space.pins.contains(drag.item())) {
+                if (drag.item().equals(item)) return;
+                space.folders.moveRelative(drag.item().id(), item.id(), store.sidebarTabs(space), after);
+                saveAndRefresh();
+            } else placeDragged(drag, false, space.folders.parent(item.id()));
+        });
         addPinnedRow(list, row, depth);
     }
 
@@ -2197,12 +2375,24 @@ public final class BrowserActivity extends ComponentActivity {
         LinearLayout open = ui.row();
         LinearLayout.LayoutParams mark = square(22);
         mark.setMargins(ui.dp(10), 0, ui.dp(11), 0);
-        open.addView(!privateMode ? siteIcon(tab.url, tab.title, 22, null)
-                : ui.icon(R.drawable.ic_private, accent(), null, null), mark);
-        LinearLayout text = rowText(tabTitle(tab), tab.containerId.equals(space.containerId) ? null : store.containerName(tab.containerId));
+        View icon = !privateMode ? siteIcon(tab.url, tab.title, 22, null)
+                : ui.icon(R.drawable.ic_private, accent(), null, null);
+        open.addView(icon, mark);
+        String context = tab.containerId.equals(space.containerId) ? null : store.containerName(tab.containerId);
+        LinearLayout text = rowText(tabTitle(tab), context);
+        if (!tab.session.isOpen()) {
+            ((TextView) text.getChildAt(0)).setTextColor(ui.resolve(MUTED));
+            android.graphics.ColorMatrix grayscale = new android.graphics.ColorMatrix();
+            grayscale.setSaturation(0);
+            Paint paint = new Paint();
+            paint.setColorFilter(new android.graphics.ColorMatrixColorFilter(grayscale));
+            icon.setLayerType(View.LAYER_TYPE_HARDWARE, paint);
+            icon.setAlpha(.45f);
+        }
         open.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
         open.setContentDescription(tabTitle(tab) + ", " + store.containerName(tab.containerId)
-                + " container" + (tab == owner.selected ? ", current tab" : ""));
+                + " container" + (tab == owner.selected ? ", current tab" : "")
+                + (tab.session.isOpen() ? "" : ", unloaded"));
         ui.action(open, Color.TRANSPARENT, 12, () -> openFromSpace(row, 12, () -> {
             haptic();
             select(tab);
@@ -2210,6 +2400,7 @@ public final class BrowserActivity extends ComponentActivity {
         }));
         if (!privateMode) {
             draggable(open, row, new TabDrag(space, null, tab, false, () -> showTabSheet(tab, false)));
+            tabInsertionTarget(open, tab, space, owner);
         }
         row.addView(open, new LinearLayout.LayoutParams(0, -1, 1));
         row.addView(ui.icon(R.drawable.ic_close, MUTED, "Close " + tabTitle(tab), () -> closeTabFromUi(tab)),
@@ -2221,6 +2412,43 @@ public final class BrowserActivity extends ComponentActivity {
         if (pageReturn != null && pageReturn.tab() == tab) {
             OneShotPreDrawListener.add(row, () -> morphPageIntoSpaceItem(row, 12, pageReturn));
         }
+    }
+
+    private void tabInsertionTarget(View target, Tab tab, Space space, SpaceTabs owner) {
+        relativeDropTarget(target, (drag, after) -> {
+            Tab moved = drag.item() == null ? drag.tab() : makeOpenTab(drag);
+            if (moved == null || (moved == tab && drag.item() == null)) return;
+            if (moved != tab) owner.moveRelative(moved, tab, after);
+            snapshotTabs();
+            if (moved != tab)
+                space.folders.moveRelative(moved.id, tab.id, store.sidebarTabs(space), after);
+            saveAndRefresh();
+        });
+    }
+
+    private void relativeDropTarget(View target, BiConsumer<TabDrag, Boolean> action) {
+        var indicator = new android.graphics.drawable.ColorDrawable(accent());
+        target.setOnDragListener((view, event) -> {
+            if (!(event.getLocalState() instanceof TabDrag drag) || drag != tabDrag
+                    || drag.space() != currentSpace()) return false;
+            trackTabDrag(view, event);
+            switch (event.getAction()) {
+                case DragEvent.ACTION_DRAG_ENTERED -> highlightOpenTabs(false);
+                case DragEvent.ACTION_DRAG_LOCATION -> {
+                    boolean after = event.getY() >= view.getHeight() / 2f;
+                    int top = after ? view.getHeight() - ui.dp(2) : 0;
+                    indicator.setBounds(ui.dp(8), top, view.getWidth() - ui.dp(8), top + ui.dp(2));
+                    view.getOverlay().add(indicator);
+                }
+                case DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> view.getOverlay().remove(indicator);
+                case DragEvent.ACTION_DROP -> {
+                    view.getOverlay().remove(indicator);
+                    boolean after = event.getY() >= view.getHeight() / 2f;
+                    finishTabDrag(() -> action.accept(drag, after));
+                }
+            }
+            return true;
+        });
     }
 
     private final class SpaceGestureFrame extends FrameLayout {
@@ -2340,7 +2568,7 @@ public final class BrowserActivity extends ComponentActivity {
                 float rowProgress = resisted + (progress - resisted) * release;
                 row.setTranslationX(direction * getWidth() * .75f * (1f - rowProgress));
                 row.setAlpha(clamp(rowProgress * 5f));
-                if (row instanceof EssentialRow tiles) {
+                if (row instanceof EssentialGrid tiles) {
                     // Fan the columns out slightly as they enter, then close the gaps as they settle.
                     float spread = ui.dp(8) * (1f - rowProgress);
                     for (int column = 0; column < tiles.getChildCount(); column++) {
@@ -3402,6 +3630,20 @@ public final class BrowserActivity extends ComponentActivity {
                     if (connected) syncNow(true);
                     else startSignIn();
                 }));
+        body.addView(settingRow(R.drawable.ic_tabs, "Tabs in their Spaces",
+                "Sync ordinary tabs in their original Spaces. Enable normal-tab Space sync on desktop too.", () -> {
+                    if (sync.getBusy()) { toast("Wait for sync to finish"); return; }
+                    boolean enabled = store.syncSpaceTabs();
+                    popup(R.drawable.ic_tabs, enabled ? "Pause tab layout sync?" : "Sync tabs in their Spaces?")
+                            .setMessage(enabled
+                                    ? "Stop importing and publishing ordinary tabs through Space layouts. Existing tabs stay on both devices."
+                                    : "Opening, moving, reordering and closing ordinary tabs will sync across devices. Private tabs are never included.")
+                            .cancelButton("Cancel").confirm(enabled ? "Pause" : "Enable", false, () -> {
+                                store.syncSpaceTabs(!enabled);
+                                scheduleChanges();
+                                show(Screen.SYNC);
+                            }).show();
+                }, switchIndicator(store.syncSpaceTabs())));
         if (connected) {
             String desktopUid = sync.getDesktopUid();
             for (Space space : store.spaces) {
@@ -3412,6 +3654,7 @@ public final class BrowserActivity extends ComponentActivity {
             }
         }
         TextView scope = ui.text("Sync now shares open tabs and syncs Spaces, Containers, pins, and Essentials with desktop Zen. "
+                + "Enable Tabs in their Spaces to also resume ordinary tabs in their original workspace. "
                 + "Automatic sync starts after "
                 + "your first Sync now. Cookies and active sign-ins stay on this device.", 14, MUTED);
         scope.setPadding(ui.dp(6), ui.dp(8), ui.dp(6), ui.dp(12));
@@ -3517,24 +3760,18 @@ public final class BrowserActivity extends ComponentActivity {
                             return;
                         }
                         Space previous = store.active;
-                        var pageCounts = new HashMap<String, Integer>();
-                        for (Space space : store.spaces) pageCounts.put(space.id, space.pages.size());
                         int count = DesktopSpaces.merge(store, records, account, aliases);
                         var imported = DesktopLayoutSync.capture(store, account);
                         store.acknowledgeDesktop(account, DesktopLayoutSync.baseline(imported, records), aliases.values());
                         if (!sameAccount) scheduleChanges();
                         siteIcons.importIcons(records, account, aliases);
-                        Space active = store.active;
-                        if (sessions.containsKey(active.id)) {
-                            int saved = pageCounts.getOrDefault(active.id, 0);
-                            for (int i = saved; i < active.pages.size(); i++) {
-                                restoreTab(active, active.pages.get(i));
-                            }
-                        }
+                        reconcileSyncedSessions();
                         if (previous != store.active && privateSpace == null) restoreSpace();
                         for (String id : new ArrayList<>(sessions.keySet())) {
                             if ((privateSpace != null && id.equals(privateSpace.id)) || store.spaces.stream().anyMatch(s -> s.id.equals(id))) continue;
-                            for (Tab tab : sessions.remove(id).tabs) if (tab.session.isOpen()) tab.session.close();
+                            SpaceTabs owner = sessions.remove(id);
+                            for (Tab tab : owner.tabs) releaseTab(tab);
+                            owner.tabs.clear();
                         }
                         sync.merged(count);
                         if (screen == Screen.SPACE && !address.hasFocus()) show(screen);
@@ -3640,7 +3877,7 @@ public final class BrowserActivity extends ComponentActivity {
         row.setMinimumHeight(ui.dp(subtitle == null ? 54 : 67));
         row.addView(icon, new LinearLayout.LayoutParams(ui.dp(43), ui.dp(44)));
         row.addView(rowText(title, subtitle), new LinearLayout.LayoutParams(0, -2, 1));
-        row.addView(trailing, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(44)));
+        if (trailing != null) row.addView(trailing, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(44)));
         row.setContentDescription(subtitle == null ? title : title + ", " + subtitle);
         ui.action(row, Color.TRANSPARENT, 13, action);
         return row;
@@ -3696,8 +3933,9 @@ public final class BrowserActivity extends ComponentActivity {
     private void editSpace(Space space) {
         haptic();
         popup(spaceIcon(space), space.name)
-                .icons(R.drawable.ic_type, R.drawable.ic_space, R.drawable.ic_palette, R.drawable.ic_container)
-                .setItems(new String[]{"Rename Space", "Change icon", "Edit Space theme", "Default Container"},
+                .icons(R.drawable.ic_type, R.drawable.ic_space, R.drawable.ic_palette, R.drawable.ic_container,
+                        R.drawable.ic_close)
+                .setItems(new String[]{"Rename Space", "Change icon", "Edit Space theme", "Default Container", "Unload Space"},
                         (dialog, index) -> {
                             switch (index) {
                                 case 0 -> askName("Rename Space", space.name, name -> {
@@ -3711,6 +3949,7 @@ public final class BrowserActivity extends ComponentActivity {
                                 }, () -> {});
                                 case 2 -> editSpaceTheme(space);
                                 case 3 -> chooseDefault(space);
+                                case 4 -> confirmUnload(space, null);
                             }
                         }).show();
     }
@@ -3949,6 +4188,34 @@ public final class BrowserActivity extends ComponentActivity {
                 menu.tile(R.drawable.ic_layout, "Essentials", "Add to Essentials", true,
                         () -> saveShortcut(tab, true));
             }
+            Shortcut savedTab = store.savedTab(store.active,
+                    new Shortcut(tab.id, tabTitle(tab), tab.url, tab.containerId));
+            if (savedTab != null) {
+                menu.row(R.drawable.ic_refresh, "Reset to saved URL", true, withHaptic(() -> {
+                    tab.url = savedTab.url();
+                    tab.title = savedTab.title();
+                    tab.sessionState = null;
+                    store.active.tabStates.remove(tab.id);
+                    boolean loaded = tab.session.isOpen();
+                    select(tab);
+                    if (loaded) tab.session.loadUri(savedTab.url());
+                    snapshotTabs();
+                    show(Screen.PAGE);
+                }));
+            }
+            if (!tab.hasTile(store.essentialsFor(tab.containerId))) {
+                menu.row(R.drawable.ic_space, "Move to Space", web && store.spaces.size() > 1,
+                        () -> chooseTabSpace(tab));
+            }
+            menu.row(R.drawable.ic_next, "Move to front", tabs().tabs.indexOf(tab) > 0, withHaptic(() -> {
+                store.active.folders.moveToFront(tab.id);
+                tabs().moveBefore(tab, tabs().tabs.get(0));
+                snapshotTabs();
+                scheduleChanges();
+                show(Screen.SPACE);
+            }));
+            menu.row(R.drawable.ic_close, "Unload tab", web && tab.session.isOpen(),
+                    () -> confirmUnload(store.active, tab));
         }
         if (page) {
             menu.row(R.drawable.ic_search, "Find in page", true, withHaptic(() -> openFinder(tab.session)));
@@ -4004,7 +4271,7 @@ public final class BrowserActivity extends ComponentActivity {
             store.save();
             scheduleChanges();
         }
-        if (essential && tabs().essentialTab(item) == null && !tab.hasTile(list)) {
+        if (tabs().essentialTab(item) == null && !tab.hasTile(list)) {
             tab.id = item.id();
             snapshotTabs();
         }
@@ -4021,9 +4288,14 @@ public final class BrowserActivity extends ComponentActivity {
                     for (Space space : store.spaces) {
                         if (list == space.pins) space.folders.remove(item.id());
                     }
+                    for (SpaceTabs owner : sessions.values()) {
+                        Tab tab = owner.essentialTab(item);
+                        if (tab != null) tab.id = UUID.randomUUID().toString();
+                    }
                     haptic();
                     if (list == store.bookmarks) sync.editMobile(item, null, false, this::libraryChanged);
                     if (list == store.history) sync.forget(item.url(), this::libraryChanged);
+                    snapshotTabs();
                     saveAndRefresh();
                 }).show();
     }
@@ -4035,23 +4307,86 @@ public final class BrowserActivity extends ComponentActivity {
     private void openShortcut(Shortcut item, boolean essential) {
         haptic();
         SpaceTabs owner = tabs();
-        Tab tab = essential ? owner.essentialTab(item) : null;
+        Tab tab = owner.essentialTab(item);
         if (tab == null) {
             tab = owner.matchingPage(item, essential ? store.essentialsFor(item.containerId()) : List.of());
         }
         if (tab == null && BLANK.equals(current().url) && current().containerId.equals(item.containerId())) {
             tab = current();
             tab.url = item.url();
-            tab.session.loadUri(item.url());
+            if (tab.session.isOpen()) tab.session.loadUri(item.url());
         }
         if (tab == null) {
             tab = createTab(currentSpace(), item.url(), item.containerId());
             owner.tabs.add(tab);
         }
-        if (essential) tab.id = item.id();
+        tab.id = item.id();
         select(tab);
-        if (essential) snapshotTabs();
+        snapshotTabs();
         show(Screen.PAGE);
+    }
+
+    private void chooseTabSpace(Tab tab) {
+        Space source = store.active;
+        List<Space> targets = store.spaces.stream().filter(space -> space != source)
+                .collect(java.util.stream.Collectors.toList());
+        popup(R.drawable.ic_space, "Move to Space")
+                .setItems(targets.stream().map(space -> space.name).toArray(String[]::new), (dialog, index) -> {
+                    Space target = targets.get(index);
+                    if (currentSpace() != source || !tabs().tabs.contains(tab) || !store.spaces.contains(target)) {
+                        toast("The tab or destination is no longer available");
+                        return;
+                    }
+                    snapshotTabs();
+                    Shortcut page = source.pages.stream().filter(item -> item.id().equals(tab.id)).findFirst().orElse(null);
+                    if (page == null) { toast("This tab cannot be moved"); return; }
+                    store.moveTab(source, target, page);
+                    SpaceTabs owner = tabsFor(source);
+                    owner.tabs.remove(tab);
+                    releaseTab(tab);
+                    if (owner.selected == tab) owner.selected = null;
+                    if (sessions.containsKey(target.id)) {
+                        Tab moved = restoreTab(target, page);
+                        tabsFor(target).selected = moved;
+                    }
+                    restoreSpace();
+                    snapshotTabs();
+                    scheduleChanges();
+                    show(Screen.SPACE);
+                    toast("Moved to " + target.name);
+                }).show();
+    }
+
+    private void confirmUnload(Space space, Tab tab) {
+        popup(R.drawable.ic_close, tab == null ? "Unload Space?" : "Unload tab?")
+                .setMessage("Release loaded pages from memory. Tabs and navigation history stay available. "
+                        + "Media will stop and unsaved page edits may be lost.")
+                .cancelButton("Cancel").confirm("Unload", false, () -> {
+                    SpaceTabs owner = sessions.get(space.id);
+                    if (owner == null) { toast("Space is already unloaded"); return; }
+                    if (!store.spaces.contains(space) || (tab != null && !owner.tabs.contains(tab))) {
+                        toast("The tab or Space is no longer available");
+                        return;
+                    }
+                    snapshotTabs();
+                    ArrayList<Tab> previous = new ArrayList<>(owner.tabs);
+                    for (Tab loaded : previous) {
+                        if (tab != null && loaded != tab) continue;
+                        int index = owner.tabs.indexOf(loaded);
+                        Shortcut page = space.pages.stream().filter(item -> item.id().equals(loaded.id))
+                                .findFirst().orElse(null);
+                        owner.tabs.remove(loaded);
+                        releaseTab(loaded);
+                        Tab unloaded = page == null ? createTab(space, BLANK, loaded.containerId) : restoreTab(space, page);
+                        if (page == null) owner.tabs.add(unloaded);
+                        owner.tabs.remove(unloaded);
+                        owner.tabs.add(index, unloaded);
+                        if (owner.selected == loaded) owner.selected = unloaded;
+                        if (page != null) space.unloadedTabs.add(unloaded.id);
+                    }
+                    snapshotTabs();
+                    show(currentSpace() == space ? Screen.SPACE : screen);
+                }).show();
     }
 
     private void startNewTab(String containerId) {
@@ -4059,7 +4394,7 @@ public final class BrowserActivity extends ComponentActivity {
         Tab current = current();
         if (BLANK.equals(current.url) && !current.containerId.equals(containerId)) {
             browser.releaseSession();
-            current.session.close();
+            if (current.session.isOpen()) current.session.close();
             tabs().tabs.remove(current);
         }
         if (!BLANK.equals(current.url) || !current.containerId.equals(containerId)) {
