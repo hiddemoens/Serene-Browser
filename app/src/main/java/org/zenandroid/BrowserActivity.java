@@ -180,16 +180,25 @@ public final class BrowserActivity extends ComponentActivity {
 
     static final class ToolbarScroll {
         private float anchor;
+        private boolean holdVisible;
+
+        void startTouch(float offset) {
+            holdVisible = false;
+            reset(offset);
+        }
+
+        void holdVisibleUntilNextTouch() {
+            holdVisible = true;
+        }
 
         void reset(float offset) {
             anchor = offset;
         }
 
-        boolean hiddenAfterScroll(boolean hidden, float offset, float zoom, int threshold) {
-            anchor = hidden ? Math.max(anchor, offset) : Math.min(anchor, offset);
-            if (offset > 0 && Math.abs(offset - anchor) * zoom < threshold) return hidden;
-            reset(offset);
-            return offset > 0 && !hidden;
+        boolean shouldHide(float offset, float zoom, int threshold) {
+            if (holdVisible) return false;
+            anchor = Math.min(anchor, offset);
+            return (offset - anchor) * zoom >= threshold;
         }
     }
 
@@ -373,12 +382,8 @@ public final class BrowserActivity extends ComponentActivity {
             if (linkPreview != null) linkPreview.resize(right - left, bottom - top);
             layoutUpdateBubble();
         });
-        ImageView pull = ui.icon(R.drawable.ic_refresh, TEXT, "Pull to refresh", null);
-        pull.setBackground(ui.surface(PANEL, 22));
-        pull.setElevation(ui.dp(6));
-        pull.setVisibility(View.GONE);
-        firstPane = newPageView(pull);
-        secondPane = newPageView(new ImageView(this));
+        firstPane = newPageView();
+        secondPane = newPageView();
         browser = firstPane;
         panes = new SplitPaneLayout(this, ui, firstPane, secondPane, (ratio, finished) -> {
             TabSplit split = splitFor(current());
@@ -387,7 +392,6 @@ public final class BrowserActivity extends ComponentActivity {
             if (finished) store.save();
         });
         content.addView(panes, new FrameLayout.LayoutParams(-1, -1));
-        content.addView(pull, new FrameLayout.LayoutParams(ui.dp(44), ui.dp(44), Gravity.TOP | Gravity.CENTER_HORIZONTAL));
 
         chromePage = ui.column();
         content.addView(chromePage, new FrameLayout.LayoutParams(-1, -1));
@@ -596,7 +600,7 @@ public final class BrowserActivity extends ComponentActivity {
         toolbar.setTranslationY(0);
         barHidden = false;
         barDismissed = false;
-        toolbarScroll.reset(current() == null ? 0 : current().scrollY);
+        toolbarScroll.startTouch(current() == null ? 0 : current().scrollY);
         boolean page = next == Screen.PAGE;
         boolean inSidebar = workspaceSidebarWidth() > 0;
         if ((!inSidebar || toolbar.getParent() != sidebarAddress) && toolbar.getParent() instanceof ViewGroup parent) {
@@ -697,17 +701,16 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void updateBarOnScroll(GeckoSession.ScrollPositionUpdate update) {
         float offset = Math.max(0, update.scrollY);
-        if (barDismissed) {
+        if (barHidden) {
             toolbarScroll.reset(offset);
             return;
         }
         if (screen != Screen.PAGE || fullscreenSession != null || findBar != null || address.hasFocus()
                 || update.source != GeckoSession.ScrollPositionUpdate.SOURCE_USER_INTERACTION) {
             toolbarScroll.reset(offset);
-            if (offset == 0) setBarHidden(false, true);
             return;
         }
-        setBarHidden(toolbarScroll.hiddenAfterScroll(barHidden, offset, update.zoom, ui.dp(8)), true);
+        if (toolbarScroll.shouldHide(offset, update.zoom, ui.dp(8))) setBarHidden(true, true);
     }
 
     private void dismissBar() {
@@ -1461,23 +1464,44 @@ public final class BrowserActivity extends ComponentActivity {
         startActivity(Intent.createChooser(share, title));
     }
 
-    private PageView newPageView(ImageView pull) {
-        PageView view = new PageView(this, ui, pull, () -> {
-            if (screen == Screen.PAGE && current().scrollY <= 0 && isWebUrl(current().url)) {
-                current().session.reload();
-            }
-        });
-        var revealBar = new PageToolbar.VerticalSwipe(this, false);
+    private void revealBarForTouch() {
+        if (!barHidden) return;
+        setBarHidden(false, true);
+        if (!barHidden) toolbarScroll.holdVisibleUntilNextTouch();
+    }
+
+    private boolean showToolbarForRefresh() {
+        if (screen != Screen.PAGE || fullscreenSession != null || findBar != null
+                || toolbar.getParent() != content || current().standalone()) return true;
+        if (current().scrollY <= 0) revealBarForTouch();
+        return !barHidden && toolbar.getVisibility() == View.VISIBLE && toolbar.getTranslationY() == 0;
+    }
+
+    private PageView newPageView() {
+        PageView view = new PageView(this, ui,
+                progress -> searchLoadOutline.setPullProgress((float) progress, pullRefreshColor()),
+                this::showToolbarForRefresh,
+                () -> {
+                    if (screen == Screen.PAGE && current().scrollY <= 0 && isWebUrl(current().url)) {
+                        current().session.reload();
+                    }
+                });
+        var revealBar = new PageToolbar.RevealSwipe(this);
         view.setOnTouchListener((target, event) -> {
-            if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN && view != browser) {
-                for (Tab tab : tabs().tabs) {
-                    if (tab.session != view.getSession()) continue;
-                    select(tab);
-                    snapshotTabs();
-                    break;
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                if (view != browser) {
+                    for (Tab tab : tabs().tabs) {
+                        if (tab.session != view.getSession()) continue;
+                        select(tab);
+                        snapshotTabs();
+                        break;
+                    }
                 }
+                if (view == browser && screen == Screen.PAGE) toolbarScroll.startTouch(current().scrollY);
             }
-            if (barDismissed && revealBar.onTouch(event)) setBarHidden(false, true);
+            if (revealBar.onTouch(event, view.getHeight() / 2f) && view == browser) {
+                revealBarForTouch();
+            }
             return false;
         });
         view.setActivityContextDelegate(() -> this);
@@ -1597,7 +1621,7 @@ public final class BrowserActivity extends ComponentActivity {
         updateSearchLoadOutline();
         if (screen == Screen.PAGE && wasStandalone != tab.standalone()) positionBar(Screen.PAGE);
         updateToolbar();
-        toolbarScroll.reset(tab.scrollY);
+        toolbarScroll.startTouch(tab.scrollY);
         setBarHidden(false, false);
         updatePageBackground();
         scheduleSiteColor();
@@ -7255,8 +7279,19 @@ public final class BrowserActivity extends ComponentActivity {
     private int accent(Space space) {
         int[] stops = space == null ? new int[0] : prefs.gradient(space);
         int color = stops.length > 0 ? stops[0] : COLORS[space == null ? 2 : prefs.palette(space)];
+        return themeAccent(color, stops.length > 0);
+    }
+
+    private int pullRefreshColor() {
+        Space space = currentSpace();
+        int[] stops = space == null ? new int[0] : prefs.gradient(space);
+        if (stops.length < 2 || stops[0] == stops[1]) return ui.resolve(TEXT);
+        return themeAccent(stops[1], true);
+    }
+
+    private int themeAccent(int color, boolean fromGradient) {
         if (ui.light) return tint(color, 0xff161124, .62f);
-        return stops.length > 0 ? tint(color, Color.WHITE, .52f) : color;
+        return fromGradient ? tint(color, Color.WHITE, .52f) : color;
     }
 
     private String tabTitle(Tab tab) {

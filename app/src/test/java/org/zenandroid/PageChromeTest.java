@@ -60,16 +60,29 @@ public class PageChromeTest {
         assertEquals(BrowserActivity.TabDrop.AFTER, BrowserActivity.TabDrop.at(300, 24, 320, 48, false));
     }
 
-    @Test public void searchBubbleReturnsOnFirstUpwardScrollFarFromTop() {
+    @Test public void searchBubbleHidesAfterScrollingDown() {
         var scroll = new BrowserActivity.ToolbarScroll();
         scroll.reset(300);
-        assertTrue(scroll.hiddenAfterScroll(false, 304, 2, 8));
-        assertTrue(scroll.hiddenAfterScroll(true, 450, 2, 8));
-        assertTrue(scroll.hiddenAfterScroll(true, 448, 2, 8));
-        assertFalse(scroll.hiddenAfterScroll(true, 445, 2, 8));
-        assertFalse(scroll.hiddenAfterScroll(false, 445, 2, 8));
-        assertTrue(scroll.hiddenAfterScroll(false, 449, 2, 8));
-        assertFalse(scroll.hiddenAfterScroll(true, 0, 2, 8));
+        assertFalse(scroll.shouldHide(303, 2, 8));
+        assertTrue(scroll.shouldHide(304, 2, 8));
+        scroll.reset(450);
+        assertFalse(scroll.shouldHide(445, 2, 8));
+        assertFalse(scroll.shouldHide(448, 2, 8));
+        assertTrue(scroll.shouldHide(449, 2, 8));
+        assertFalse(scroll.shouldHide(0, 2, 8));
+    }
+
+    @Test public void summonedBubbleStaysVisibleUntilNextTouch() {
+        var scroll = new BrowserActivity.ToolbarScroll();
+        scroll.startTouch(300);
+        scroll.holdVisibleUntilNextTouch();
+        assertFalse(scroll.shouldHide(500, 1, 8));
+        scroll.reset(500);
+        assertFalse(scroll.shouldHide(600, 1, 8));
+
+        scroll.startTouch(600);
+        assertFalse(scroll.shouldHide(604, 1, 8));
+        assertTrue(scroll.shouldHide(608, 1, 8));
     }
 
     @Test public void systemBarColorUsesPageEdgeAndIgnoresSmallHighlights() {

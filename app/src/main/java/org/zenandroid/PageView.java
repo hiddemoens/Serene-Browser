@@ -6,30 +6,34 @@ import android.graphics.Color;
 import android.view.MotionEvent;
 import android.view.TextureView;
 import android.view.ViewConfiguration;
-import android.widget.ImageView;
 
 import org.mozilla.geckoview.GeckoView;
 import org.mozilla.geckoview.PanZoomController;
 
 import java.util.Arrays;
+import java.util.function.BooleanSupplier;
+import java.util.function.DoubleConsumer;
 
 /** Ask Gecko which scroller owns each gesture before allowing a page refresh. */
 final class PageView extends GeckoView {
     private final int slop;
     private final float threshold;
-    private final ImageView indicator;
+    private final DoubleConsumer pullProgress;
+    private final BooleanSupplier showToolbarForRefresh;
     private final Runnable refresh;
-    private float startX, startY;
+    private float startX, startY, refreshStartY;
     private int gesture;
-    private boolean eligible, pulling;
+    private boolean eligible, pulling, waitingForToolbar;
     private boolean fullscreen;
 
-    PageView(Context context, ZenChrome ui, ImageView indicator, Runnable refresh) {
+    PageView(Context context, ZenChrome ui, DoubleConsumer pullProgress,
+             BooleanSupplier showToolbarForRefresh, Runnable refresh) {
         super(context);
-        this.indicator = indicator;
+        this.pullProgress = pullProgress;
+        this.showToolbarForRefresh = showToolbarForRefresh;
         this.refresh = refresh;
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
-        threshold = ui.dp(108);
+        threshold = Math.max(1, ui.dp(108) - slop * 2);
     }
 
     static boolean canPull(int handled, int scrollable, int overscroll) {
@@ -41,8 +45,8 @@ final class PageView extends GeckoView {
 
     void resetPull() {
         gesture++;
-        pulling = eligible = false;
-        indicator.setVisibility(GONE);
+        if (pulling) pullProgress.accept(0);
+        pulling = eligible = waitingForToolbar = false;
     }
 
     void setFullscreen(boolean fullscreen) {
@@ -115,19 +119,24 @@ final class PageView extends GeckoView {
             super.onTouchEvent(cancel);
             cancel.recycle();
             pulling = true;
+            waitingForToolbar = !showToolbarForRefresh.getAsBoolean();
+            refreshStartY = startY + slop * 2;
         }
         if (pulling) {
             if (event.getPointerCount() > 1 || action == MotionEvent.ACTION_CANCEL) {
                 resetPull();
             } else if (action == MotionEvent.ACTION_UP) {
+                boolean charged = !waitingForToolbar && event.getY() - refreshStartY >= threshold;
                 resetPull();
-                if (dy >= threshold) refresh.run();
+                if (charged) refresh.run();
+            } else if (waitingForToolbar) {
+                if (showToolbarForRefresh.getAsBoolean()) {
+                    waitingForToolbar = false;
+                    refreshStartY = event.getY();
+                }
             } else {
-                float amount = Math.max(0, Math.min(1, dy / threshold));
-                indicator.setVisibility(VISIBLE);
-                indicator.setTranslationY(threshold * (amount * .65f - .43f));
-                indicator.setRotation(270 * (amount - 1));
-                indicator.setAlpha(.4f + .6f * amount);
+                float distance = event.getY() - refreshStartY;
+                pullProgress.accept(Math.max(0, Math.min(1, distance / threshold)));
             }
             return true;
         }

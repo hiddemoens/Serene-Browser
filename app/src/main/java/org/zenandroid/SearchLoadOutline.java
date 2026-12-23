@@ -19,7 +19,9 @@ final class SearchLoadOutline extends Drawable {
     private final ValueAnimator animation = new ValueAnimator();
     private int targetProgress = 100;
     private float displayedProgress = 100;
-    private int color;
+    private float pullProgress;
+    private int loadColor;
+    private int pullColor;
     private int alpha = 255;
 
     SearchLoadOutline(float width) {
@@ -33,7 +35,7 @@ final class SearchLoadOutline extends Drawable {
     }
 
     void update(int progress, int color, boolean sameTab) {
-        this.color = color;
+        loadColor = color;
         invalidateSelf();
         if (sameTab && progress == targetProgress) return;
 
@@ -49,6 +51,12 @@ final class SearchLoadOutline extends Drawable {
         } else {
             displayedProgress = progress;
         }
+    }
+
+    void setPullProgress(float progress, int color) {
+        pullProgress = progress;
+        pullColor = color;
+        invalidateSelf();
     }
 
     @Override protected void onBoundsChange(Rect bounds) {
@@ -69,13 +77,19 @@ final class SearchLoadOutline extends Drawable {
     }
 
     @Override public void draw(Canvas canvas) {
-        if (displayedProgress >= 100) return;
+        float progress = pullProgress > 0 ? pullProgress : displayedProgress / 100f;
+        if (pullProgress == 0 && progress >= 1) return;
+        int color = pullProgress > 0 ? pullColor : loadColor;
         stroke.setColor(color);
+        stroke.setAlpha(Color.alpha(color) * alpha / 255);
 
-        filled.rewind();
-        if (measure.getSegment(0, measure.getLength() * displayedProgress / 100f, filled, true)) {
-            stroke.setAlpha(Color.alpha(color) * alpha / 255);
-            canvas.drawPath(filled, stroke);
+        if (progress >= 1) {
+            canvas.drawPath(outline, stroke);
+        } else {
+            filled.rewind();
+            if (measure.getSegment(0, measure.getLength() * progress, filled, true)) {
+                canvas.drawPath(filled, stroke);
+            }
         }
     }
 

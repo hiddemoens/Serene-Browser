@@ -64,21 +64,55 @@ public class PageToolbarTest {
         }
     }
 
-    @Test public void horizontalAndCancelledGesturesDoNotRevealBar() {
-        var context = RuntimeEnvironment.getApplication();
-        var swipe = new PageToolbar.VerticalSwipe(context, false);
-        float distance = 48 * context.getResources().getDisplayMetrics().density;
-        var view = new View(context);
-        view.setOnTouchListener((target, event) -> swipe.onTouch(event));
+    @Test public void revealCountsVerticalTravelInBothDirections() {
+        var swipe = new PageToolbar.RevealSwipe(RuntimeEnvironment.getApplication());
+        assertFalse(reveal(swipe, MotionEvent.ACTION_DOWN, 0, 10, 300));
+        assertFalse(reveal(swipe, MotionEvent.ACTION_MOVE, 300, 10, 100));
+        assertFalse(reveal(swipe, MotionEvent.ACTION_MOVE, 600, 10, 300));
+        assertTrue(reveal(swipe, MotionEvent.ACTION_MOVE, 610, 10, 301));
 
-        assertFalse(dispatch(view, MotionEvent.ACTION_DOWN, 10, 10));
-        assertFalse(dispatch(view, MotionEvent.ACTION_MOVE, 10 + distance, 10));
-        assertFalse(dispatch(view, MotionEvent.ACTION_UP, 10, 10 + distance));
-        assertFalse(dispatch(view, MotionEvent.ACTION_DOWN, 10, 10));
-        assertFalse(dispatch(view, MotionEvent.ACTION_CANCEL, 10, 10));
-        assertFalse(dispatch(view, MotionEvent.ACTION_UP, 10, 10 + distance));
-        assertFalse(dispatch(view, MotionEvent.ACTION_DOWN, 10, 10));
-        assertTrue(dispatch(view, MotionEvent.ACTION_UP, 10, 10 + distance));
+        assertFalse(reveal(swipe, MotionEvent.ACTION_DOWN, 0, 10, 100));
+        assertTrue(reveal(swipe, MotionEvent.ACTION_MOVE, 300, 10, 501));
+
+        assertFalse(reveal(swipe, MotionEvent.ACTION_DOWN, 0, 10, 501));
+        assertTrue(reveal(swipe, MotionEvent.ACTION_MOVE, 300, 10, 100));
+    }
+
+    @Test public void revealIgnoresJitterHorizontalTravelAndExpiredOrSeparateStrokes() {
+        var swipe = new PageToolbar.RevealSwipe(RuntimeEnvironment.getApplication());
+        assertFalse(reveal(swipe, MotionEvent.ACTION_DOWN, 0, 10, 100));
+        assertFalse(reveal(swipe, MotionEvent.ACTION_MOVE, 10, 10, 490));
+        for (int i = 0; i < 50; i++) {
+            assertFalse(reveal(swipe, MotionEvent.ACTION_MOVE, 20 + i * 10, 10, 489));
+            assertFalse(reveal(swipe, MotionEvent.ACTION_MOVE, 25 + i * 10, 10, 490));
+        }
+        assertFalse(reveal(swipe, MotionEvent.ACTION_MOVE, 1001, 10, 501));
+
+        assertFalse(reveal(swipe, MotionEvent.ACTION_DOWN, 0, 10, 490));
+        assertFalse(reveal(swipe, MotionEvent.ACTION_UP, 300, 10, 240));
+        assertFalse(reveal(swipe, MotionEvent.ACTION_DOWN, 0, 10, 240));
+        assertFalse(reveal(swipe, MotionEvent.ACTION_UP, 300, 10, 490));
+
+        assertFalse(reveal(swipe, MotionEvent.ACTION_DOWN, 0, 10, 100));
+        assertFalse(reveal(swipe, MotionEvent.ACTION_MOVE, 300, 500, 501));
+        assertFalse(reveal(swipe, MotionEvent.ACTION_CANCEL, 400, 500, 501));
+        assertFalse(reveal(swipe, MotionEvent.ACTION_MOVE, 500, 10, 600));
+    }
+
+    private static boolean reveal(PageToolbar.RevealSwipe swipe, int action, long time, float x, float y) {
+        var pointer = new MotionEvent.PointerProperties();
+        pointer.toolType = MotionEvent.TOOL_TYPE_FINGER;
+        var coords = new MotionEvent.PointerCoords();
+        coords.x = x;
+        coords.y = y;
+        MotionEvent event = MotionEvent.obtain(0, time, action, 1,
+                new MotionEvent.PointerProperties[]{pointer}, new MotionEvent.PointerCoords[]{coords},
+                0, 0, 1, 1, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+        try {
+            return swipe.onTouch(event, 400);
+        } finally {
+            event.recycle();
+        }
     }
 
     private static boolean dispatch(View view, int action, float x, float y) {

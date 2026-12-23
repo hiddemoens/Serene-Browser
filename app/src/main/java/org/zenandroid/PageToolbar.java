@@ -75,4 +75,64 @@ final class PageToolbar extends LinearLayout {
             return false;
         }
     }
+    static final class RevealSwipe {
+        private static final long MAX_DURATION_MS = 1_000;
+
+        private final int slop;
+        private boolean tracking;
+        private float minX, maxX;
+        private float turnY, tipY, completedDistance;
+        private int direction;
+
+        RevealSwipe(Context context) {
+            slop = ViewConfiguration.get(context).getScaledTouchSlop();
+        }
+
+        boolean onTouch(MotionEvent event, float requiredDistance) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> {
+                    tracking = event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER;
+                    minX = maxX = event.getX();
+                    turnY = tipY = event.getY();
+                    completedDistance = 0;
+                    direction = 0;
+                }
+                case MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                    if (!tracking || event.getEventTime() - event.getDownTime() > MAX_DURATION_MS) {
+                        tracking = false;
+                        return false;
+                    }
+                    for (int i = 0; i < event.getHistorySize(); i++) {
+                        addSample(event.getHistoricalX(i), event.getHistoricalY(i));
+                    }
+                    addSample(event.getX(), event.getY());
+                    float distance = completedDistance + Math.abs(tipY - turnY);
+                    boolean reveal = distance > requiredDistance
+                            && distance > 1.5f * (maxX - minX);
+                    if (reveal || event.getActionMasked() == MotionEvent.ACTION_UP) tracking = false;
+                    return reveal;
+                }
+                default -> tracking = false;
+            }
+            return false;
+        }
+
+        private void addSample(float x, float y) {
+            minX = Math.min(minX, x);
+            maxX = Math.max(maxX, x);
+            float delta = y - tipY;
+            if (direction == 0) {
+                if (Math.abs(delta) < slop) return;
+                direction = delta > 0 ? 1 : -1;
+            } else if (delta * direction < 0) {
+                // Commit a reversal only after it moves past touch slop.
+                if (Math.abs(delta) < slop) return;
+                completedDistance += Math.abs(tipY - turnY);
+                turnY = tipY;
+                direction = -direction;
+            }
+            tipY = y;
+        }
+    }
+
 }
