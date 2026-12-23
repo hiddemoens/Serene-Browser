@@ -145,6 +145,31 @@ final class ZenDialog extends ZenPanel {
         return row;
     }
 
+    void iconGrid(String[] names, String current, Consumer<String> choose) {
+        LinearLayout row = null;
+        final int columns = 5;
+        for (int i = 0; i < names.length; i++) {
+            if (i % columns == 0) {
+                row = ui.row();
+                body.addView(row);
+            }
+            String name = names[i];
+            String icon = SiteIcons.pickerIcon(name);
+            boolean selected = icon.equals(current);
+            ImageView cell = ui.icon(SiteIcons.pickerDrawable(getContext(), icon), accent,
+                    name.replace('-', ' '), null);
+            cell.setSelected(selected);
+            ui.action(cell, selected ? SELECTED : Color.TRANSPARENT, 12, () -> {
+                dismiss();
+                choose.accept(icon);
+            });
+            row.addView(cell, new LinearLayout.LayoutParams(0, ui.dp(48), 1));
+        }
+        for (int i = names.length % columns; i > 0 && i < columns; i++) {
+            row.addView(new View(getContext()), new LinearLayout.LayoutParams(0, ui.dp(48), 1));
+        }
+    }
+
     ZenDialog setMultiChoiceItems(String[] labels, boolean[] selected) {
         selections = selected;
         for (int i = 0; i < labels.length; i++) {
@@ -228,6 +253,29 @@ final class ZenDialog extends ZenPanel {
     }
 
     ZenDialog input(String initial, boolean address, Consumer<String> save) {
+        return input(initial, address, "Save", save);
+    }
+
+    ZenDialog input(String initial, boolean address, String actionLabel, Consumer<String> save) {
+        return input(initial, address, actionLabel, save, null, null, null);
+    }
+
+    ZenDialog input(String initial, boolean address, String actionLabel, Consumer<String> save,
+                    View optionIcon, String optionLabel, Consumer<String> option) {
+        String hint = address ? "Website address" : "Name";
+        String error = address ? "Enter a website address" : "Enter a name";
+        return input(initial, address, actionLabel, hint, error, value -> !value.isEmpty(), save,
+                optionIcon, optionLabel, option);
+    }
+
+    void emojiInput(String initial, Consumer<String> save) {
+        input(initial, false, "Save", "Emoji", "Enter one emoji", SpaceIcons::isEmoji, save,
+                null, null, null);
+    }
+
+    private ZenDialog input(String initial, boolean address, String actionLabel, String hint, String errorText,
+                            java.util.function.Predicate<String> valid, Consumer<String> save,
+                            View optionIcon, String optionLabel, Consumer<String> option) {
         EditText field = new EditText(getContext());
         field.setSingleLine();
         field.setSaveEnabled(false);
@@ -240,7 +288,7 @@ final class ZenDialog extends ZenPanel {
             field.setTextCursorDrawable(cursor);
         }
         field.setHintTextColor(ui.resolve(MUTED));
-        field.setHint(address ? "Website address" : "Name");
+        field.setHint(hint);
         field.setInputType(InputType.TYPE_CLASS_TEXT | (address ? InputType.TYPE_TEXT_VARIATION_URI
                 : InputType.TYPE_TEXT_FLAG_CAP_SENTENCES));
         field.setImeOptions(EditorInfo.IME_ACTION_DONE);
@@ -252,7 +300,7 @@ final class ZenDialog extends ZenPanel {
         field.setText(initial);
         field.setSelectAllOnFocus(true);
         body.addView(field);
-        TextView error = ui.text(address ? "Enter a website address" : "Enter a name", 14, danger);
+        TextView error = ui.text(errorText, 14, danger);
         error.setPadding(ui.dp(8), ui.dp(7), 0, 0);
         error.setVisibility(View.GONE);
         error.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -264,10 +312,20 @@ final class ZenDialog extends ZenPanel {
             }
             @Override public void afterTextChanged(android.text.Editable value) {}
         });
+        if (option != null) {
+            LinearLayout row = option(optionLabel, 0);
+            row.addView(optionIcon, 0, new LinearLayout.LayoutParams(ui.dp(25), ui.dp(28)));
+            row.getChildAt(1).setPadding(ui.dp(12), 0, ui.dp(8), 0);
+            ui.action(row, Color.TRANSPARENT, 15, () -> {
+                String draft = field.getText().toString();
+                dismiss();
+                option.accept(draft);
+            });
+        }
         cancelButton("Cancel");
-        primary = button("Save", accent, () -> {
+        primary = button(actionLabel, accent, () -> {
             String value = field.getText().toString().trim();
-            if (value.isEmpty()) {
+            if (!valid.test(value)) {
                 error.setVisibility(View.VISIBLE);
                 field.requestFocus();
                 return;

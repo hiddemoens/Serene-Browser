@@ -32,6 +32,10 @@ final class WorkspaceStore {
         }
 
         int drawable() {
+            return drawableForIcon(icon);
+        }
+
+        static int drawableForIcon(String icon) {
             return switch (icon) {
                 case "fingerprint" -> R.drawable.ic_home;
                 case "briefcase" -> R.drawable.ic_work;
@@ -190,10 +194,14 @@ final class WorkspaceStore {
     }
 
     boolean demoSpace(Space space) {
-        if (!space.starter || !space.pins.isEmpty() || desktopOwner(space.id) != null) return false;
+        if (!space.starter || !space.pins.isEmpty() || desktopOwner(space.id) != null || !space.icon.isEmpty()) {
+            return false;
+        }
+        Container container = container(space.containerId);
+        if (!container.icon().equals(new Container(container.id(), container.name()).icon())) return false;
         List<Shortcut> tiles = essentials.get(space.containerId);
         if (DEFAULT_CONTAINER_ID.equals(space.containerId)) {
-            return original(space, "Default", DEFAULT_CONTAINER_ID, 0) && space.icon.isEmpty()
+            return original(space, "Default", DEFAULT_CONTAINER_ID, 0)
                     && space.theme == null && space.gradient.length == 0 && SpaceTexture.NONE.equals(space.texture)
                     && (tiles == null || tiles.isEmpty());
         }

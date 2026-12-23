@@ -70,6 +70,10 @@ final class SiteIcons {
             placeholder.setVisibility(android.view.View.INVISIBLE);
     }
 
+    static String pickerIcon(String name) {
+        return PICKER + name + ".svg";
+    }
+
     static int pickerDrawable(Context context, String icon) {
         if (!icon.startsWith(PICKER)) return 0;
         String file = icon.substring(PICKER.length());
@@ -117,8 +121,8 @@ final class SiteIcons {
 
     void bindSpace(ImageView view, String icon, int tint) {
         if (bindCustom(view, icon, tint)) return;
-        if (icon.isEmpty() || icon.length() > 32
-                || icon.codePoints().anyMatch(c -> c < 0x2300 && c != 0x200d)) return;
+        if (!SpaceIcons.isEmoji(icon) && (icon.isEmpty() || icon.length() > 32
+                || icon.codePoints().anyMatch(c -> c < 0x2300 && c != 0x200d))) return;
         String key = "space:" + tint + ":" + icon;
         Bitmap bitmap = icons.get(key);
         if (bitmap == null) {

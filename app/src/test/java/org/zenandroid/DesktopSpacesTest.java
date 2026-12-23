@@ -68,6 +68,53 @@ public class DesktopSpacesTest {
         assertEquals(texture, store.active.texture);
     }
 
+    @Test public void spaceIconPickerUsesBundledZenIcons() {
+        var context = RuntimeEnvironment.getApplication();
+        for (String name : SpaceIcons.NAMES) {
+            assertNotEquals(name, 0, SiteIcons.pickerDrawable(context, SiteIcons.pickerIcon(name)));
+        }
+        assertTrue(SpaceIcons.isEmoji("👩‍💻"));
+        assertTrue(SpaceIcons.isEmoji("1️⃣"));
+        assertFalse(SpaceIcons.isEmoji("1"));
+        assertFalse(SpaceIcons.isEmoji("🚀🚀"));
+    }
+
+    @Test public void keepsStarterWithCustomSpaceIconWhenDesktopSpacesArrive() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("spaceIcon", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        String id = store.active.id;
+        String icon = SiteIcons.pickerIcon("rocket");
+        store.active.icon = icon;
+        store.save();
+
+        store = new WorkspaceStore(prefs);
+        assertEquals(icon, store.active.icon);
+        assertEquals(R.drawable.zen_picker_rocket,
+                SiteIcons.pickerDrawable(RuntimeEnvironment.getApplication(), icon));
+        assertEquals(icon, DesktopLayoutSync.capture(store, "one").records().get(id)
+                .getJSONObject("data").getString("icon"));
+        DesktopSpaces.merge(store, DESKTOP, "one");
+        assertEquals(id, store.active.id);
+    }
+
+    @Test public void keepsStarterWithCustomContainerIconWhenDesktopSpacesArrive() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("containerIcon", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        String id = store.active.id;
+        var container = store.containers.get(0);
+        store.containers.set(0, new WorkspaceStore.Container(container.id(), container.name(), "tree", container.color()));
+        store.save();
+
+        store = new WorkspaceStore(prefs);
+        assertEquals(R.drawable.ic_ctx_tree, store.container(container.id()).drawable());
+        assertTrue(DesktopLayoutSync.capture(store, "one").records().values().stream()
+                .map(record -> record.optJSONObject("data"))
+                .anyMatch(data -> "tree".equals(data.optString("icon"))));
+        DesktopSpaces.merge(store, DESKTOP, "one");
+        assertEquals(id, store.active.id);
+        assertEquals("tree", store.container(container.id()).icon());
+    }
+
     @Test public void upgradingLegacyLayoutKeepsEmptyEssentials() {
         var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("emptyLegacy", Context.MODE_PRIVATE);
         prefs.edit().putString("layout", """

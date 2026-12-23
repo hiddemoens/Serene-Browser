@@ -1007,7 +1007,6 @@ public final class BrowserActivity extends ComponentActivity {
         chromePage.addView(swipe, new LinearLayout.LayoutParams(-1, 0, 1));
         ArrayList<Shortcut> tiles = privateSpace == null ? store.essentialsFor(space.containerId) : new ArrayList<>();
         LinearLayout heading = ui.row();
-        heading.addView(spaceImage(space, MUTED), square(34));
         TextView title = ui.title(space.name, 19);
         singleLine(title);
         title.setPadding(ui.dp(5), 0, 0, 0);
@@ -1037,26 +1036,58 @@ public final class BrowserActivity extends ComponentActivity {
         for (Tab tab : tabs().tabs) {
             if (isWebUrl(tab.url) && !tab.hasTile(tiles)) addTab(list, tab);
         }
-        {
-            LinearLayout dots = ui.row();
-            dots.setGravity(Gravity.CENTER);
-            int total = store.spaces.size() + 1;
-            dots.setContentDescription("Space " + (privateSpace != null ? total : store.spaces.indexOf(space) + 1)
-                    + " of " + total + ", Private on the right");
-            for (Space item : store.spaces) {
-                View dot = new View(this);
-                dot.setBackground(ui.surface(item == space ? TEXT : ui.light ? 0x55000000 : 0x55ffffff, 4));
-                LinearLayout.LayoutParams size = square(item == space ? 7 : 5);
-                size.setMargins(ui.dp(4), 0, ui.dp(4), 0);
-                dots.addView(dot, size);
-            }
-            ImageView privateDot = ui.icon(R.drawable.ic_private, privateSpace != null ? accent() : MUTED, null, null);
-            privateDot.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            privateDot.setAlpha(privateSpace == null ? .6f : 1f);
-            privateDot.setPadding(ui.dp(4), 0, 0, 0);
-            dots.addView(privateDot, new LinearLayout.LayoutParams(ui.dp(20), ui.dp(16)));
-            chromePage.addView(dots, new LinearLayout.LayoutParams(-1, ui.dp(28)));
+        addSpaceSwitcher(space);
+    }
+
+    private void addSpaceSwitcher(Space active) {
+        android.widget.HorizontalScrollView scroll = new android.widget.HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.setFillViewport(true);
+        LinearLayout row = ui.row();
+        row.setGravity(Gravity.CENTER);
+        scroll.addView(row, new android.widget.FrameLayout.LayoutParams(-2, -1));
+        View selected = null;
+        for (Space space : store.spaces) {
+            boolean current = space == active;
+            View icon = spaceImage(space, current ? accent() : MUTED);
+            addSpaceButton(row, icon, space.name, current, () -> {
+                if (privateSpace == null) {
+                    if (space != store.active) switchSpace(space);
+                } else {
+                    store.active = space;
+                    leavePrivate();
+                    store.save();
+                }
+            });
+            if (current) selected = icon;
         }
+        boolean privateActive = active == privateSpace;
+        View privateIcon = ui.icon(R.drawable.ic_private, privateActive ? accent() : MUTED, null, null);
+        addSpaceButton(row, privateIcon, "Private", privateActive, () -> {
+            if (privateSpace == null) enterPrivate();
+        });
+        if (privateActive) selected = privateIcon;
+        chromePage.addView(scroll, new LinearLayout.LayoutParams(-1, ui.dp(28)));
+        if (selected != null) {
+            View button = selected;
+            scroll.post(() -> scroll.scrollTo(button.getLeft() - (scroll.getWidth() - button.getWidth()) / 2, 0));
+        }
+    }
+
+    private void addSpaceButton(LinearLayout row, View icon, String name, boolean selected, Runnable action) {
+        if (icon instanceof ImageView image) {
+            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            int horizontal = ui.dp(selected ? 6 : 7);
+            int vertical = ui.dp(selected ? 4 : 5);
+            image.setPadding(horizontal, vertical, horizontal, vertical);
+        } else if (selected && icon instanceof FrameLayout marker) {
+            View dot = marker.getChildAt(0);
+            dot.setLayoutParams(new FrameLayout.LayoutParams(ui.dp(9), ui.dp(9), Gravity.CENTER));
+        }
+        icon.setContentDescription(name);
+        icon.setSelected(selected);
+        ui.action(icon, Color.TRANSPARENT, 12, action);
+        row.addView(icon, new LinearLayout.LayoutParams(ui.dp(32), -1));
     }
 
     private LinearLayout.LayoutParams square(int size) {
@@ -1064,15 +1095,33 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private int spaceIcon(Space space) {
-        if (space == privateSpace) return R.drawable.ic_private;
-        if (space.icon.endsWith("/briefcase.svg")) return R.drawable.ic_work;
-        if (space.icon.endsWith("/home.svg")) return R.drawable.ic_home;
-        return store.container(space.containerId).drawable();
+        return spaceIcon(space.icon, space == privateSpace);
     }
 
-    private ImageView spaceImage(Space space, int tint) {
-        ImageView image = ui.icon(spaceIcon(space), tint, null, null);
-        if (space != privateSpace) siteIcons.bindSpace(image, space.icon, ui.resolve(tint));
+    private int spaceIcon(String icon, boolean privateMode) {
+        if (privateMode) return R.drawable.ic_private;
+        int pickerIcon = SiteIcons.pickerDrawable(this, icon);
+        if (pickerIcon != 0) return pickerIcon;
+        if (icon.endsWith("/briefcase.svg")) return R.drawable.ic_work;
+        if (icon.endsWith("/home.svg")) return R.drawable.ic_home;
+        return R.drawable.ic_space;
+    }
+
+    private View spaceImage(Space space, int tint) {
+        return spaceImage(space.icon, space == privateSpace, tint);
+    }
+
+    private View spaceImage(String icon, boolean privateMode, int tint) {
+        if (icon.isEmpty() && !privateMode) {
+            FrameLayout marker = new FrameLayout(this);
+            View dot = new View(this);
+            dot.setBackground(ui.surface(tint, 4));
+            marker.addView(dot, new FrameLayout.LayoutParams(ui.dp(7), ui.dp(7), Gravity.CENTER));
+            marker.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            return marker;
+        }
+        ImageView image = ui.icon(spaceIcon(icon, privateMode), tint, null, null);
+        if (!privateMode) siteIcons.bindSpace(image, icon, ui.resolve(tint));
         return image;
     }
 
@@ -2221,13 +2270,7 @@ public final class BrowserActivity extends ComponentActivity {
         description.setLineSpacing(ui.dp(3), 1f);
         body.addView(description);
         for (Container container : store.containers) {
-            body.addView(settingRow(container.drawable(), container.name(), null,
-                    () -> askName("Rename Container", container.name(), name -> {
-                        int index = store.containers.indexOf(container);
-                        if (index < 0) return;
-                        store.containers.set(index, new Container(container.id(), name, container.icon(), container.color()));
-                        saveAndRefresh();
-                    })));
+            body.addView(settingRow(container.drawable(), container.name(), null, () -> editContainer(container)));
         }
         body.addView(settingRow(R.drawable.ic_plus, "New Container", null,
                 () -> createContainer(id -> show(Screen.CONTAINERS))));
@@ -2304,27 +2347,60 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void createSpace() {
-        askName("New Space", "", name -> chooseContainerId("Default Container for " + name, id -> {
+        createSpace("", "");
+    }
+
+    private void createSpace(String draftName, String icon) {
+        ZenDialog form = popup(R.drawable.ic_space, "New Space");
+        form.input(draftName, false, "Next", name -> chooseContainerId("Default Container for " + name, id -> {
             Space created = new Space(name, id, store.spaces.size() % COLORS.length);
+            created.icon = icon;
             store.spaces.add(created);
             switchSpace(created);
             scheduleChanges();
-        }));
+        }), icon.isEmpty() ? ui.icon(R.drawable.ic_space, accent(), null, null)
+                : spaceImage(icon, false, accent()), icon.isEmpty() ? "Choose icon (optional)" : "Change icon", name ->
+                        chooseSpaceIcon(icon, selected -> createSpace(name, selected), () -> createSpace(name, icon)));
+        form.show();
     }
 
     private void editSpace(Space space) {
         popup(spaceIcon(space), space.name)
-                .icons(R.drawable.ic_type, R.drawable.ic_palette, R.drawable.ic_container)
-                .setItems(new String[]{"Rename Space", "Edit Space theme", "Default Container"}, (dialog, index) -> {
-                    switch (index) {
-                        case 0 -> askName("Rename Space", space.name, name -> {
-                            space.name = name;
-                            saveAndRefresh();
-                        });
-                        case 1 -> editSpaceTheme(space);
-                        case 2 -> chooseDefault(space);
+                .icons(R.drawable.ic_type, R.drawable.ic_space, R.drawable.ic_palette, R.drawable.ic_container)
+                .setItems(new String[]{"Rename Space", "Change icon", "Edit Space theme", "Default Container"},
+                        (dialog, index) -> {
+                            switch (index) {
+                                case 0 -> askName("Rename Space", space.name, name -> {
+                                    space.name = name;
+                                    saveAndRefresh();
+                                });
+                                case 1 -> chooseSpaceIcon(space.icon, icon -> {
+                                    if (!store.spaces.contains(space)) return;
+                                    space.icon = icon;
+                                    saveAndRefresh();
+                                }, () -> {});
+                                case 2 -> editSpaceTheme(space);
+                                case 3 -> chooseDefault(space);
+                            }
+                        }).show();
+    }
+
+    private void chooseSpaceIcon(String current, Consumer<String> choose, Runnable cancel) {
+        ZenDialog picker = popup(R.drawable.ic_space, "Space icon");
+        picker.icons(R.drawable.ic_close, R.drawable.ic_ctx_chill)
+                .setSingleChoiceItems(new String[]{"No custom icon", "Enter emoji"},
+                        current.isEmpty() ? 0 : SpaceIcons.isEmoji(current) ? 1 : -1, (dialog, index) -> {
+                    if (index == 0) choose.accept("");
+                    else {
+                        ZenDialog emoji = popup(R.drawable.ic_ctx_chill, "Space emoji");
+                        emoji.emojiInput(SpaceIcons.isEmoji(current) ? current : "", choose);
+                        emoji.setOnCancelListener(ignored -> chooseSpaceIcon(current, choose, cancel));
+                        emoji.show();
                     }
-                }).show();
+                });
+        picker.iconGrid(SpaceIcons.NAMES, current, choose);
+        picker.setOnCancelListener(ignored -> cancel.run());
+        picker.show();
     }
 
     private void chooseDefault(Space space) {
@@ -2372,14 +2448,51 @@ public final class BrowserActivity extends ComponentActivity {
                 }).show();
     }
 
+    private void editContainer(Container container) {
+        popup(container.drawable(), container.name()).icons(R.drawable.ic_type, R.drawable.ic_container)
+                .setItems(new String[]{"Rename Container", "Change icon"}, (dialog, index) -> {
+                    if (index == 0) askName("Rename Container", container.name(),
+                            name -> updateContainer(container.id(), name, null));
+                    else chooseContainerIcon(container.icon(), icon -> updateContainer(container.id(), null, icon));
+                }).show();
+    }
+
+    private void updateContainer(String id, String name, String icon) {
+        for (int i = 0; i < store.containers.size(); i++) {
+            Container container = store.containers.get(i);
+            if (!container.id().equals(id)) continue;
+            store.containers.set(i, new Container(id, name == null ? container.name() : name,
+                    icon == null ? container.icon() : icon, container.color()));
+            saveAndRefresh();
+            return;
+        }
+    }
+
+    private void chooseContainerIcon(String current, Consumer<String> choose) {
+        String[] names = {"Default", "Home", "Briefcase", "Cart", "Chill", "Circle", "Dollar", "Fence",
+                "Food", "Fruit", "Gift", "Pet", "Robot", "Tree", "Vacation"};
+        String[] keys = {"", "fingerprint", "briefcase", "cart", "chill", "circle", "dollar", "fence",
+                "food", "fruit", "gift", "pet", "robot", "tree", "vacation"};
+        int[] icons = java.util.Arrays.stream(keys).mapToInt(Container::drawableForIcon).toArray();
+        chooseWorkspaceIcon("Container icon", R.drawable.ic_container, names, keys, icons, current, choose);
+    }
+
+    private void chooseWorkspaceIcon(String title, int mark, String[] names, String[] keys, int[] icons,
+                                     String current, Consumer<String> choose) {
+        int selected = java.util.Arrays.asList(keys).indexOf(current);
+        popup(mark, title).icons(icons)
+                .setSingleChoiceItems(names, selected, (dialog, index) -> choose.accept(keys[index])).show();
+    }
+
     private void createContainer(Consumer<String> created) {
-        askName("New Container", "", name -> {
-            Container container = new Container(UUID.randomUUID().toString(), name, "circle", "blue");
-            store.containers.add(container);
-            store.save();
-            scheduleChanges();
-            created.accept(container.id());
-        });
+        popup(R.drawable.ic_container, "New Container").input("", false, "Next", name ->
+                chooseContainerIcon("circle", icon -> {
+                    Container container = new Container(UUID.randomUUID().toString(), name, icon, "blue");
+                    store.containers.add(container);
+                    store.save();
+                    scheduleChanges();
+                    created.accept(container.id());
+                })).show();
     }
 
     private void askName(String title, String initial, Consumer<String> save) {
