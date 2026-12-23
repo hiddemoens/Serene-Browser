@@ -308,6 +308,8 @@ public final class BrowserActivity extends ComponentActivity {
     private SearchLoadOutline hiddenSidebarRefreshOutline;
     private View hiddenSidebarRefresh;
     private Tab outlinedTab;
+    private Tab pullRefreshingTab;
+    private int pullRefreshGeneration;
     private GradientDrawable toolbarEdge;
     private LayerDrawable pageToolbarOutline;
     private boolean foreground;
@@ -519,6 +521,11 @@ public final class BrowserActivity extends ComponentActivity {
         searchLoadOutline.update(progress, primary, secondary, tab != null && tab == outlinedTab);
         hiddenSidebarRefreshOutline.setColors(primary, secondary);
         homeSyncOutline.setColors(primary, secondary);
+        if (tab != outlinedTab) {
+            pullRefreshingTab = null;
+            searchLoadOutline.clearPageRefresh();
+            hiddenSidebarRefreshOutline.clearPageRefresh();
+        }
         outlinedTab = tab;
     }
 
@@ -1237,12 +1244,21 @@ public final class BrowserActivity extends ComponentActivity {
 
             @Override public void onProgressChange(GeckoSession session, int value) {
                 tab.loadProgress = value;
+                if (tab == pullRefreshingTab && tab.documentGeneration >= pullRefreshGeneration) {
+                    searchLoadOutline.setPageRefreshProgress(value);
+                    hiddenSidebarRefreshOutline.setPageRefreshProgress(value);
+                }
                 if (current() == tab) updateSearchLoadOutline();
             }
 
             @Override public void onPageStop(GeckoSession session, boolean success) {
                 tab.loadSucceeded = success;
                 tab.loadProgress = 100;
+                if (tab == pullRefreshingTab && tab.documentGeneration >= pullRefreshGeneration) {
+                    pullRefreshingTab = null;
+                    searchLoadOutline.finishPageRefresh(success);
+                    hiddenSidebarRefreshOutline.finishPageRefresh(success);
+                }
                 if (current() == tab) updateSearchLoadOutline();
                 if (success) {
                     tab.hasPainted = true;
@@ -1504,6 +1520,7 @@ public final class BrowserActivity extends ComponentActivity {
     private PageView newPageView() {
         PageView view = new PageView(this, ui,
                 progress -> {
+                    if (pullRefreshingTab != null) return;
                     var outline = pullRefreshOutline();
                     if (outline == hiddenSidebarRefreshOutline && progress > 0) {
                         hiddenSidebarRefresh.setTranslationY(ui.dp(TABLET_REFRESH_TRAVEL_DP) * (float) progress);
@@ -1512,15 +1529,15 @@ public final class BrowserActivity extends ComponentActivity {
                 },
                 this::showToolbarForRefresh,
                 () -> {
-                    if (screen == Screen.PAGE && current().scrollY <= 0 && isWebUrl(current().url)) {
-                        var outline = pullRefreshOutline();
-                        if (outline == hiddenSidebarRefreshOutline) {
-                            // Keep the release pulse at the charged position after the gesture resets.
-                            hiddenSidebarRefresh.setTranslationY(ui.dp(TABLET_REFRESH_TRAVEL_DP));
-                        }
-                        outline.pulseRefresh();
-                        current().session.reload();
-                    }
+                    Tab tab = current();
+                    if (screen != Screen.PAGE || tab == null || tab.scrollY > 0
+                            || !isWebUrl(tab.url) || pullRefreshingTab != null) return;
+                    pullRefreshingTab = tab;
+                    pullRefreshGeneration = tab.documentGeneration + 1;
+                    hiddenSidebarRefresh.setTranslationY(ui.dp(TABLET_REFRESH_TRAVEL_DP));
+                    searchLoadOutline.beginPageRefresh();
+                    hiddenSidebarRefreshOutline.beginPageRefresh();
+                    tab.session.reload();
                 });
         var revealBar = new PageToolbar.RevealSwipe(this);
         view.setOnTouchListener((target, event) -> {
