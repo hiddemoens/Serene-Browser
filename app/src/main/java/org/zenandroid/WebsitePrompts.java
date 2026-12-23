@@ -10,6 +10,7 @@ import android.content.ClipData;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.text.format.DateFormat;
 import android.widget.EditText;
@@ -25,6 +26,8 @@ import org.mozilla.geckoview.GeckoSession;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
@@ -42,9 +45,10 @@ class WebsitePrompts implements GeckoSession.PromptDelegate {
     private final ActivityResultLauncher<Intent> documentPicker;
     private final ActivityResultLauncher<Intent> shareSheet;
     private final File captureDirectory;
+    private final File uploadDirectory;
     private final ActivityResultLauncher<String> photoPermission;
     private Consumer<Boolean> photoPermissionResult;
-    private Function<ActivityResult, PromptResponse> externalResponse;
+    private Function<ActivityResult, GeckoResult<PromptResponse>> externalResponse;
     private GeckoResult<PromptResponse> externalResult;
 
     WebsitePrompts(ComponentActivity activity, Function<String, ZenDialog> dialogs,
@@ -56,6 +60,12 @@ class WebsitePrompts implements GeckoSession.PromptDelegate {
         File[] abandoned = captureDirectory.listFiles(file -> file.lastModified() < System.currentTimeMillis() - 86_400_000);
         if (abandoned != null) {
             for (File file : abandoned) file.delete();
+        }
+        uploadDirectory = new File(activity.getCacheDir(), "web-uploads");
+        File[] expiredUploads = uploadDirectory.listFiles(file ->
+                file.lastModified() < System.currentTimeMillis() - 86_400_000);
+        if (expiredUploads != null) {
+            for (File directory : expiredUploads) removeUpload(directory);
         }
         documentPicker = activity.registerForActivityResult(
                 new ActivityResultContracts.StartActivityForResult(), this::finishExternal);
@@ -383,9 +393,9 @@ class WebsitePrompts implements GeckoSession.PromptDelegate {
             }
             intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, prompt.type == FilePrompt.Type.MULTIPLE);
         }
-        return launch(documentPicker, intent, prompt, result -> {
+        return launchAsync(documentPicker, intent, prompt, result -> {
             if (activeSession.get() != session || result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
-                return prompt.dismiss();
+                return GeckoResult.fromValue(prompt.dismiss());
             }
             Intent data = result.getData();
             ArrayList<Uri> uris = new ArrayList<>();
@@ -397,10 +407,68 @@ class WebsitePrompts implements GeckoSession.PromptDelegate {
             } else if (data.getData() != null && "content".equals(data.getData().getScheme())) {
                 uris.add(data.getData());
             }
-            if (uris.isEmpty()) return prompt.dismiss();
-            return prompt.type == FilePrompt.Type.MULTIPLE
-                    ? prompt.confirm(activity, uris.toArray(new Uri[0])) : prompt.confirm(activity, uris.get(0));
+            if (uris.isEmpty()) return GeckoResult.fromValue(prompt.dismiss());
+            if (folder) return GeckoResult.fromValue(prompt.confirm(activity, uris.get(0)));
+            return stageUploads(session, prompt, uris);
         });
+    }
+
+    private GeckoResult<PromptResponse> stageUploads(GeckoSession session, FilePrompt prompt,
+                                                      ArrayList<Uri> uris) {
+        GeckoResult<PromptResponse> result = new GeckoResult<>();
+        new Thread(() -> {
+            ArrayList<File> directories = new ArrayList<>();
+            ArrayList<Uri> files = new ArrayList<>();
+            try {
+                Files.createDirectories(uploadDirectory.toPath());
+                for (Uri uri : uris) {
+                    File directory = Files.createTempDirectory(uploadDirectory.toPath(), "selection-").toFile();
+                    directories.add(directory);
+                    File file = new File(directory, uploadName(uri));
+                    try (var input = activity.getContentResolver().openInputStream(uri)) {
+                        if (input == null) throw new IOException("Selected document is unavailable");
+                        Files.copy(input, file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                    }
+                    files.add(Uri.fromFile(file));
+                }
+            } catch (IOException | RuntimeException unavailable) {
+                for (File directory : directories) removeUpload(directory);
+                files.clear();
+            }
+            activity.runOnUiThread(() -> {
+                if (prompt.isComplete() || !visible(session) || files.isEmpty()) {
+                    for (File directory : directories) removeUpload(directory);
+                    result.complete(prompt.isComplete() ? null : prompt.dismiss());
+                    return;
+                }
+                result.complete(prompt.type == FilePrompt.Type.MULTIPLE
+                        ? prompt.confirm(activity, files.toArray(new Uri[0]))
+                        : prompt.confirm(activity, files.get(0)));
+            });
+        }, "Website file upload").start();
+        return result;
+    }
+
+    private String uploadName(Uri uri) {
+        try (var cursor = activity.getContentResolver().query(
+                uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                String name = cursor.getString(0);
+                if (name != null && !name.trim().isEmpty() && !name.equals(".") && !name.equals("..")
+                        && name.indexOf('/') < 0 && name.indexOf('\\') < 0 && name.indexOf(0) < 0) {
+                    return name;
+                }
+            }
+        }
+        return "upload";
+    }
+
+    private static void removeUpload(File directory) {
+        File[] files = directory.listFiles();
+        if (files != null) {
+            for (File file : files) file.delete();
+        }
+        directory.delete();
     }
 
     private static boolean acceptsPhotoCapture(FilePrompt prompt) {
@@ -452,10 +520,16 @@ class WebsitePrompts implements GeckoSession.PromptDelegate {
 
     private GeckoResult<PromptResponse> launch(ActivityResultLauncher<Intent> launcher, Intent intent,
                                                BasePrompt prompt, Function<ActivityResult, PromptResponse> response) {
+        return launchAsync(launcher, intent, prompt, value -> GeckoResult.fromValue(response.apply(value)));
+    }
+
+    private GeckoResult<PromptResponse> launchAsync(ActivityResultLauncher<Intent> launcher, Intent intent,
+                                                    BasePrompt prompt,
+                                                    Function<ActivityResult, GeckoResult<PromptResponse>> response) {
         if (externalResult != null) return GeckoResult.fromValue(prompt.dismiss());
         GeckoResult<PromptResponse> result = new GeckoResult<>();
         externalResult = result;
-        externalResponse = value -> prompt.isComplete() ? null : response.apply(value);
+        externalResponse = value -> prompt.isComplete() ? GeckoResult.fromValue(null) : response.apply(value);
         try {
             launcher.launch(intent);
         } catch (ActivityNotFoundException | SecurityException exhausted) {
@@ -468,10 +542,13 @@ class WebsitePrompts implements GeckoSession.PromptDelegate {
 
     private void finishExternal(ActivityResult value) {
         GeckoResult<PromptResponse> result = externalResult;
-        Function<ActivityResult, PromptResponse> response = externalResponse;
+        Function<ActivityResult, GeckoResult<PromptResponse>> response = externalResponse;
         externalResult = null;
         externalResponse = null;
-        if (result != null) activity.getWindow().getDecorView().post(() -> result.complete(response.apply(value)));
+        if (result != null) {
+            activity.getWindow().getDecorView().post(() ->
+                    response.apply(value).accept(result::complete, result::completeExceptionally));
+        }
     }
 
     private static EditText addField(ZenDialog dialog, String label, String value, int type) {
