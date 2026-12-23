@@ -1263,6 +1263,79 @@ public final class BrowserActivity extends ComponentActivity {
         }
     }
 
+    private boolean capturingPage;
+
+    private void capturePage(Tab tab) {
+        if (screen != Screen.PAGE || current() != tab || privateSpace != null || currentSpace().locked
+                || capturingPage || browser.getSession() != tab.session) return;
+        capturingPage = true;
+        String url = tab.url;
+        browser.capturePixels().accept(bitmap -> {
+            if (bitmap == null) {
+                captureFailed();
+                return;
+            }
+            if (!canShareCapture(tab, url)) {
+                bitmap.recycle();
+                capturingPage = false;
+                return;
+            }
+            new Thread(() -> writePageCapture(tab, url, bitmap), "zen-page-capture").start();
+        }, failure -> captureFailed());
+    }
+
+    private boolean canShareCapture(Tab tab, String url) {
+        return !isFinishing() && !isDestroyed() && foreground && screen == Screen.PAGE
+                && current() == tab && tab.url.equals(url) && privateSpace == null && !currentSpace().locked;
+    }
+
+    private void writePageCapture(Tab tab, String url, Bitmap bitmap) {
+        java.io.File file = null;
+        Uri result = null;
+        try {
+            var directory = new java.io.File(getCacheDir(), "page-captures");
+            if (!directory.isDirectory() && !directory.mkdirs()) throw new java.io.IOException();
+            var old = directory.listFiles();
+            if (old != null) {
+                for (var entry : old) {
+                    if (System.currentTimeMillis() - entry.lastModified() > 86400000L) entry.delete();
+                }
+            }
+            file = java.io.File.createTempFile("Zen-page-", ".png", directory);
+            try (var output = new java.io.FileOutputStream(file)) {
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) throw new java.io.IOException();
+            }
+            result = androidx.core.content.FileProvider.getUriForFile(this, getPackageName() + ".webcapture", file);
+        } catch (java.io.IOException | IllegalArgumentException failure) {
+            if (file != null) file.delete();
+        } finally {
+            bitmap.recycle();
+        }
+        Uri image = result;
+        java.io.File saved = file;
+        runOnUiThread(() -> {
+            capturingPage = false;
+            if (image == null) {
+                captureFailed();
+                return;
+            }
+            if (!canShareCapture(tab, url)) {
+                saved.delete();
+                return;
+            }
+            Intent share = new Intent(Intent.ACTION_SEND).setType("image/png")
+                    .putExtra(Intent.EXTRA_STREAM, image)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            share.setClipData(ClipData.newRawUri("Page screenshot", image));
+            startActivity(Intent.createChooser(share, "Share page screenshot"));
+        });
+    }
+
+    private void captureFailed() {
+        capturingPage = false;
+        if (foreground && !isFinishing() && !isDestroyed()) toast("Could not capture page");
+    }
+
     private void shareLink(String link, String title) {
         Intent share = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link);
         startActivity(Intent.createChooser(share, title));
@@ -5739,6 +5812,8 @@ public final class BrowserActivity extends ComponentActivity {
         }
         if (page) {
             menu.row(R.drawable.ic_search, "Find in page", true, withHaptic(() -> openFinder(tab.session)));
+            if (regular && !currentSpace().locked && web)
+                menu.row(R.drawable.ic_share, "Capture page", tab.hasPainted, withHaptic(() -> capturePage(tab)));
             menu.row(R.drawable.ic_lock, "Site permissions", web, withHaptic(() -> showSitePermissions(tab)));
             WebsiteApp installable = tab.installableApp;
             if (regular && installable != null && installable.contains(tab.url)) {
