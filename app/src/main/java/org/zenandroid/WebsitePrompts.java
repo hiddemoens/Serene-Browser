@@ -31,7 +31,6 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Locale;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -40,7 +39,6 @@ class WebsitePrompts implements GeckoSession.PromptDelegate {
     private final ComponentActivity activity;
     private final Function<String, ZenDialog> dialogs;
     private final Supplier<GeckoSession> activeSession;
-    private final BooleanSupplier allowNewWindows;
     private final ActivityResultLauncher<Intent> documentPicker;
     private final ActivityResultLauncher<Intent> shareSheet;
     private final File captureDirectory;
@@ -50,11 +48,10 @@ class WebsitePrompts implements GeckoSession.PromptDelegate {
     private GeckoResult<PromptResponse> externalResult;
 
     WebsitePrompts(ComponentActivity activity, Function<String, ZenDialog> dialogs,
-                   Supplier<GeckoSession> activeSession, BooleanSupplier allowNewWindows) {
+                   Supplier<GeckoSession> activeSession) {
         this.activity = activity;
         this.dialogs = dialogs;
         this.activeSession = activeSession;
-        this.allowNewWindows = allowNewWindows;
         captureDirectory = new File(activity.getCacheDir(), "web-captures");
         File[] abandoned = captureDirectory.listFiles(file -> file.lastModified() < System.currentTimeMillis() - 86_400_000);
         if (abandoned != null) {
@@ -124,11 +121,8 @@ class WebsitePrompts implements GeckoSession.PromptDelegate {
     }
 
     @Override public GeckoResult<PromptResponse> onPopupPrompt(GeckoSession session, PopupPrompt prompt) {
-        if (!allowNewWindows.getAsBoolean()) return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.DENY));
-        String host = webHost(prompt.targetUri);
-        if (host == null) return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.DENY));
-        return decision(session, prompt, "Open a new tab?", host, "Open",
-                () -> prompt.confirm(AllowOrDeny.ALLOW));
+        // Gecko calls this when its popup blocker intercepts a request.
+        return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.DENY));
     }
 
     @Override public GeckoResult<PromptResponse> onRedirectPrompt(GeckoSession session, RedirectPrompt prompt) {

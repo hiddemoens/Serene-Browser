@@ -71,7 +71,7 @@ public class LoginPromptsTest {
                         new View(activity), title);
                 sheets.add(sheet);
                 return sheet;
-            }, (cancel, done) -> unlock.set(done), (type, saved) -> fail("No save was selected"), () -> true, () -> false, (cancel, done) -> done.accept(false));
+            }, (cancel, done) -> unlock.set(done), (type, saved) -> fail("No save was selected"), () -> false, (cancel, done) -> done.accept(false));
             controller.start().resume().visible();
             var login = new Autocomplete.LoginEntry.Builder()
                     .guid("login").origin(ORIGIN).username("user").password("example").build();

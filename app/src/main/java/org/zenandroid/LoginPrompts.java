@@ -35,8 +35,8 @@ final class LoginPrompts extends WebsitePrompts implements Autocomplete.StorageD
 
     LoginPrompts(ComponentActivity activity, Function<String, ZenDialog> choices, Consumer<View> choiceHaptic, MozillaSync sync, Supplier<GeckoSession> active, Supplier<String> url,
                  SheetFactory sheets, PasswordUnlock unlock, java.util.function.BiConsumer<String, Boolean> saved,
-                 BooleanSupplier allowNewWindows, BooleanSupplier cardsEnabled, PasswordUnlock unlockCard) {
-        super(activity, choices, active, allowNewWindows);
+                 BooleanSupplier cardsEnabled, PasswordUnlock unlockCard) {
+        super(activity, choices, active);
         this.choices = choices;
         this.choiceHaptic = choiceHaptic;
         this.sync = sync;

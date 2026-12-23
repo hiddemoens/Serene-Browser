@@ -335,7 +335,7 @@ public final class BrowserActivity extends ComponentActivity {
                     if (isDestroyed() || isFinishing()) return;
                     toast(saved ? type + " saved" : "Could not save " + type.toLowerCase(Locale.ROOT));
                     if (saved) scheduleChanges();
-                }, () -> prefs.enabled("newWindows", true), () -> prefs.enabled("cardAutofill", false),
+                }, () -> prefs.enabled("cardAutofill", false),
                 (cancel, done) -> authenticateFormFill(cancel, "Unlock payment card", done));
         configureAutofill();
         root = ui.column();
@@ -1149,25 +1149,28 @@ public final class BrowserActivity extends ComponentActivity {
 
             @Override public GeckoResult<GeckoSession> onNewSession(GeckoSession session, String uri) {
                 if (sessions.get(space.id) != owner || !owner.tabs.contains(tab) || uri == null
-                        || !isWebUrl(uri) || !prefs.enabled("newWindows", true)) return GeckoResult.fromValue(null);
+                        || !prefs.enabled("newWindows", true)) return GeckoResult.fromValue(null);
                 boolean foregroundTab = foreground && currentSpace() == space && owner.selected == tab
                         && screen == Screen.PAGE && linkPreview == null;
+                boolean startsBlank = uri.isEmpty() || BLANK.equals(uri);
+                if (startsBlank ? !foregroundTab : !isWebUrl(uri)) return GeckoResult.fromValue(null);
                 if (foregroundTab && fullscreenSession == null && autoGlanceEnabled(space, tab)
                         && externalGlanceLink(tab.url, uri)) {
                     Tab preview = createTab(space, uri, containerId);
+                    preview.opener = new TabOpener(space.id, tab.id);
                     preview.desktop = tab.desktop;
                     prefs.applySession(preview.session, preview.desktop);
                     hideKeyboard();
                     presentLinkPreview(tab, preview, uri);
                     return GeckoResult.fromValue(preview.session);
                 }
-                Space route = space == privateSpace || tab.standalone() ? null : routingTarget(uri, false);
+                Space route = startsBlank || space == privateSpace || tab.standalone() ? null : routingTarget(uri, false);
                 Space destination = route == null ? space : route;
                 // Leave Gecko's original request in its source Space when authentication would be needed.
                 if (spaceLocks.requiresUnlock(destination)) destination = space;
                 String context = containerId.equals(space.containerId) ? destination.containerId : containerId;
                 SpaceTabs destinationTabs = restoreRoutingDestination(destination);
-                Tab child = createTab(destination, uri, context);
+                Tab child = createTab(destination, startsBlank ? BLANK : uri, context);
                 child.opener = new TabOpener(space.id, tab.id);
                 destinationTabs.tabs.add(child);
                 if (foregroundTab) {
@@ -1245,6 +1248,14 @@ public final class BrowserActivity extends ComponentActivity {
             @Override public void onFirstContentfulPaint(GeckoSession session) {
                 tab.hasPainted = true;
                 if (current() == tab) scheduleSiteColor();
+            }
+
+            @Override public void onCloseRequest(GeckoSession session) {
+                if (linkPreview != null && linkPreview.session == session) {
+                    dismissLinkPreview();
+                } else if (tab.opener != null && sessions.get(space.id) == owner && owner.tabs.contains(tab)) {
+                    closeWebsiteTab(space, owner, tab);
+                }
             }
 
             @Override public void onFullScreen(GeckoSession session, boolean fullscreen) {
@@ -5266,7 +5277,7 @@ public final class BrowserActivity extends ComponentActivity {
         toggle(body, R.drawable.ic_laptop, "Desktop site", "Request the desktop layout by default", "desktop", false);
         toggle(body, R.drawable.ic_sliders, "JavaScript", "Allow sites to run scripts", "javascript", true);
         toggle(body, R.drawable.ic_type, "Web fonts", "Use fonts supplied by websites", "fonts", true);
-        toggle(body, R.drawable.ic_tabs, "Allow new windows", "Open site requests in new tabs", "newWindows", true);
+        toggle(body, R.drawable.ic_tabs, "Allow new windows", "Let sites open tabs in response to your actions", "newWindows", true);
         toggle(body, R.drawable.ic_eye, "Automatic Glance",
                 "Preview links to other sites from pins and Essentials", "automaticGlance", false);
         TextView note = ui.text("Reload open pages after changing these settings. Mozilla sign-in uses a separate session.", 14, MUTED);
@@ -7192,6 +7203,34 @@ public final class BrowserActivity extends ComponentActivity {
         scheduleChanges();
         updateToolbar();
         show(screen);
+    }
+
+    private void closeWebsiteTab(Space space, SpaceTabs owner, Tab tab) {
+        boolean activeSpace = currentSpace() == space;
+        boolean selected = owner.selected == tab;
+        releaseTab(tab);
+        owner.tabs.remove(tab);
+        space.splits.removeIf(split -> split.contains(tab.id));
+        boolean returned = selected && activeSpace && screen == Screen.PAGE && returnToTabOpener(tab);
+        Tab fallback = owner.tabs.isEmpty() ? null : owner.tabs.get(owner.tabs.size() - 1);
+        if (returned && currentSpace() != space) owner.selected = fallback;
+        if (selected && !returned) {
+            if (fallback != null) {
+                if (activeSpace) select(fallback);
+                else owner.selected = fallback;
+            } else if (activeSpace) {
+                if (space == privateSpace) {
+                    leavePrivate();
+                    return;
+                }
+                openTab(BLANK, space.containerId);
+            } else {
+                owner.selected = null;
+            }
+        }
+        if (activeSpace && currentSpace() == space) show(screen);
+        snapshotTabs();
+        scheduleChanges();
     }
 
     private void saveAndRefresh() {
