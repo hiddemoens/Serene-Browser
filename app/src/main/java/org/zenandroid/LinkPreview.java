@@ -24,7 +24,7 @@ final class LinkPreview extends Dialog {
     private final TextView address;
     private boolean openInTab;
 
-    LinkPreview(Activity activity, ZenChrome ui, GeckoSession session, String url, Runnable openTab) {
+    LinkPreview(Activity activity, ZenChrome ui, GeckoSession session, String url, Runnable openTab, Runnable openSplit) {
         super(activity);
         this.ui = ui;
         this.session = session;
@@ -56,6 +56,16 @@ final class LinkPreview extends Dialog {
         });
         header.addView(open, -2, ui.dp(48));
         body.addView(header);
+        if (openSplit != null) {
+            TextView split = ui.title("Open in split", 14);
+            split.setGravity(Gravity.CENTER);
+            ui.action(split, Color.TRANSPARENT, 14, () -> {
+                openInTab = true;
+                dismiss();
+                openSplit.run();
+            });
+            body.addView(split, -1, ui.dp(44));
+        }
 
         page = new GeckoView(activity);
         page.setActivityContextDelegate(() -> activity);

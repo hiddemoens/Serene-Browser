@@ -25,6 +25,32 @@ import java.util.List;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public class PageChromeTest {
+    @Test public void draggingPairedTabsCanFlipOrReplaceTheirSplit() {
+        var splits = new java.util.ArrayList<TabSplit>();
+        var original = new TabSplit("first", "second", "vsep").resize(.65f);
+        splits.add(original);
+        TabSplit.pair(splits, "second", "first", "vsep");
+        assertEquals(1, splits.size());
+        assertEquals(original.id(), splits.get(0).id());
+        assertEquals("second", splits.get(0).first());
+        assertEquals(.35f, splits.get(0).ratio(), .001f);
+
+        splits.add(new TabSplit("third", "fourth", "hsep"));
+        TabSplit.pair(splits, "first", "third", "vsep");
+        assertEquals(1, splits.size());
+        assertEquals("first", splits.get(0).first());
+        assertEquals("third", splits.get(0).second());
+    }
+
+    @Test public void tabSideDropSplitsAndTopBottomEdgesReorder() {
+        assertEquals(BrowserActivity.TabDrop.LEFT, BrowserActivity.TabDrop.at(20, 24, 320, 48, true));
+        assertEquals(BrowserActivity.TabDrop.RIGHT, BrowserActivity.TabDrop.at(300, 24, 320, 48, true));
+        assertEquals(BrowserActivity.TabDrop.BEFORE, BrowserActivity.TabDrop.at(20, 4, 320, 48, true));
+        assertEquals(BrowserActivity.TabDrop.AFTER, BrowserActivity.TabDrop.at(300, 44, 320, 48, true));
+        assertEquals(BrowserActivity.TabDrop.BEFORE, BrowserActivity.TabDrop.at(160, 20, 320, 48, true));
+        assertEquals(BrowserActivity.TabDrop.AFTER, BrowserActivity.TabDrop.at(300, 24, 320, 48, false));
+    }
+
     @Test public void searchBubbleReturnsOnFirstUpwardScrollFarFromTop() {
         var scroll = new BrowserActivity.ToolbarScroll();
         scroll.reset(300);

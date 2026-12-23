@@ -136,6 +136,22 @@ final class DesktopLayoutSync {
             JSONArray tiles = tabs(store, uid, items, null, true, contexts, records, aliases, published);
             if (tiles.length() > 0) essentials.put(context.getValue(), tiles);
         }
+        if (store.syncSpaceTabs()) {
+            for (var space : store.spaces) {
+                for (TabSplit split : space.splits) {
+                    if (!eligible(store, split.id(), uid)) continue;
+                    String id = rawId(split.id(), prefix);
+                    String first = rawId(split.first(), prefix), second = rawId(split.second(), prefix);
+                    JSONObject left = data(records.get(first)), right = data(records.get(second));
+                    register(store, uid, split.id(), id, aliases, published);
+                    if (!splitMembers(left, right, rawId(space.id, prefix))) continue;
+                    records.put(id, record(id, "split", new JSONObject().put("splitId", id)
+                            .put("tabs", new JSONArray(List.of(first, second))).put("gridType", split.grid())
+                            .put("workspaceUuid", left.getString("workspaceUuid")).put("folderId", left.get("folderId"))
+                            .put("pinned", left.optBoolean("pinned"))));
+                }
+            }
+        }
         records.put("layout", record("layout", "layout", new JSONObject().put("spaces", spaces)
                 .put("essentials", essentials)));
         return new Snapshot(uid, records, aliases, published, store.syncSpaceTabs());
@@ -214,16 +230,13 @@ final class DesktopLayoutSync {
         Map<String, JSONObject> acknowledged = new LinkedHashMap<>(previous);
         List<JSONObject> writes = new ArrayList<>();
         Map<String, JSONObject> result = new LinkedHashMap<>(remote);
-        Set<String> splitTabs = new LinkedHashSet<>();
-        for (JSONObject record : remote.values()) {
-            if ("split".equals(record.optString("kind")) && data(record) != null)
-                splitTabs.addAll(strings(record.getJSONObject("data").optJSONArray("tabs")));
-        }
+        removeSplits(current, previous, remote, result, acknowledged, writes);
+        Set<String> splitTabs = splitTabs(result);
         for (var local : current.records().entrySet()) {
             String id = local.getKey();
             JSONObject item = local.getValue();
             String kind = item.getString("kind");
-            if ("layout".equals(kind)) continue;
+            if ("layout".equals(kind) || "split".equals(kind)) continue;
             JSONObject old = data(previous.get(id));
             JSONObject incoming = data(remote.get(id));
             JSONObject desired = item.getJSONObject("data");
@@ -273,6 +286,8 @@ final class DesktopLayoutSync {
             if (!same(incoming, merged))
                 write(id, record(id, kind, merged), item, result, acknowledged, writes);
         }
+        mergeSplits(current, previous, remote, result, acknowledged, writes);
+        splitTabs = splitTabs(result);
         Set<String> deletedSpaces = new LinkedHashSet<>();
         Set<String> preservedSpaces = new LinkedHashSet<>();
         for (var entry : previous.entrySet()) {
@@ -311,7 +326,12 @@ final class DesktopLayoutSync {
                 write(id, new JSONObject().put("id", id).put("deleted", true), null, result, acknowledged, writes);
             }
         }
-        Set<String> preservedChildren = new LinkedHashSet<>(splitTabs);
+        Set<String> preservedChildren = new LinkedHashSet<>();
+        for (JSONObject record : remote.values()) {
+            if (!"split".equals(record.optString("kind")) || data(record) == null
+                    || data(result.get(record.optString("id"))) == null) continue;
+            preservedChildren.addAll(strings(data(record).optJSONArray("tabs")));
+        }
         for (var entry : previous.entrySet()) {
             String id = entry.getKey();
             JSONObject incoming = data(remote.get(id));
@@ -368,7 +388,20 @@ final class DesktopLayoutSync {
                     space, folder, result, preservedChildren);
             JSONArray before = old == null ? null
                     : sidebarEntries(old.getJSONArray("children"), space, folder, remote, preservedChildren);
-            JSONArray order = mergeOrder(node.optJSONArray("children"), before, desired);
+            JSONArray latestChildren = node.optJSONArray("children");
+            // A dissolved split returns its surviving tabs to the former group slot.
+            List<String> desiredIds = strings(desired);
+            JSONArray expanded = new JSONArray();
+            for (String child : strings(latestChildren)) {
+                JSONObject oldSplit = data(remote.get(child));
+                if (oldSplit != null && "split".equals(remote.get(child).optString("kind"))
+                        && data(result.get(child)) == null) {
+                    for (String member : strings(oldSplit.optJSONArray("tabs"))) {
+                        if (desiredIds.contains(member)) expanded.put(member);
+                    }
+                } else expanded.put(child);
+            }
+            JSONArray order = groupChildren(mergeOrder(expanded, before, desired), space, folder, result, remote);
             if (!same(node.optJSONArray("children"), order)) {
                 int existing = position(writes, id);
                 JSONObject updated = record(id, kind, new JSONObject(node.toString()).put("children", order));
@@ -402,6 +435,84 @@ final class DesktopLayoutSync {
         if (!same(latest, merged)) write("layout", record("layout", "layout", merged), current.records().get("layout"),
                 result, acknowledged, writes);
         return new Plan(writes, new JSONArray(acknowledged.values()));
+    }
+
+    static boolean splitMembers(JSONObject first, JSONObject second, String space) {
+        return first != null && second != null && !first.optBoolean("essential") && !second.optBoolean("essential")
+                && space.equals(first.optString("workspaceUuid")) && space.equals(second.optString("workspaceUuid"))
+                && first.optBoolean("pinned") == second.optBoolean("pinned")
+                && same(first.opt("folderId"), second.opt("folderId"));
+    }
+
+    private static boolean sameSplit(JSONObject first, JSONObject second) {
+        return first != null && second != null
+                && sameFields(first, second, "splitId", "gridType", "tabs", "workspaceUuid", "folderId", "pinned");
+    }
+
+    private static Set<String> splitTabs(Map<String, JSONObject> records) {
+        Set<String> tabs = new LinkedHashSet<>();
+        for (JSONObject entry : records.values()) {
+            if ("split".equals(entry.optString("kind")) && data(entry) != null)
+                tabs.addAll(strings(data(entry).optJSONArray("tabs")));
+        }
+        return tabs;
+    }
+
+    private static void removeSplits(Snapshot current, Map<String, JSONObject> previous, Map<String, JSONObject> remote,
+                                     Map<String, JSONObject> result, Map<String, JSONObject> acknowledged,
+                                     List<JSONObject> writes) throws JSONException {
+        if (!current.syncSpaceTabs()) return;
+        for (var entry : previous.entrySet()) {
+            String id = entry.getKey();
+            if (!"split".equals(entry.getValue().optString("kind")) || current.localIds().containsKey(id)) continue;
+            JSONObject incoming = data(remote.get(id));
+            if (incoming != null && "split".equals(remote.get(id).optString("kind"))
+                    && sameSplit(data(entry.getValue()), incoming)
+                    && incoming.length() == data(entry.getValue()).length())
+                write(id, new JSONObject().put("id", id).put("deleted", true), null, result, acknowledged, writes);
+        }
+    }
+
+    private static void mergeSplits(Snapshot current, Map<String, JSONObject> previous, Map<String, JSONObject> remote,
+                                    Map<String, JSONObject> result, Map<String, JSONObject> acknowledged,
+                                    List<JSONObject> writes) throws JSONException {
+        if (!current.syncSpaceTabs()) return;
+        for (var entry : current.records().entrySet()) {
+            String id = entry.getKey();
+            if (!"split".equals(entry.getValue().optString("kind"))) continue;
+            JSONObject desired = data(entry.getValue()), old = data(previous.get(id)), incoming = data(remote.get(id));
+            List<String> members = strings(desired.optJSONArray("tabs"));
+            if (!splitMembers(data(result.get(members.get(0))), data(result.get(members.get(1))),
+                    desired.getString("workspaceUuid"))) continue;
+            boolean overlaps = result.entrySet().stream().anyMatch(other -> !id.equals(other.getKey())
+                    && "split".equals(other.getValue().optString("kind")) && data(other.getValue()) != null
+                    && strings(data(other.getValue()).optJSONArray("tabs")).stream().anyMatch(members::contains));
+            if (overlaps) continue;
+            if (incoming == null) {
+                if (old == null && !remote.containsKey(id) && !current.published().contains(id))
+                    write(id, entry.getValue(), entry.getValue(), result, acknowledged, writes);
+            } else if ("split".equals(remote.get(id).optString("kind")) && sameSplit(old, incoming)
+                    && !sameSplit(old, desired)) {
+                JSONObject merged = new JSONObject(incoming.toString());
+                change(old, desired, merged, "gridType", "tabs", "workspaceUuid", "folderId", "pinned");
+                write(id, record(id, "split", merged), entry.getValue(), result, acknowledged, writes);
+            }
+        }
+    }
+
+    private static JSONArray groupChildren(JSONArray order, String space, String folder,
+                                           Map<String, JSONObject> records, Map<String, JSONObject> remote) {
+        Map<String, String> groups = new LinkedHashMap<>();
+        for (var entry : records.entrySet()) {
+            JSONObject split = data(entry.getValue());
+            if (remote.containsKey(entry.getKey()) || split == null || !"split".equals(entry.getValue().optString("kind"))
+                    || !space.equals(split.optString("workspaceUuid")) || !parentMatches(split, "folderId", folder))
+                continue;
+            for (String member : strings(split.optJSONArray("tabs"))) groups.putIfAbsent(member, entry.getKey());
+        }
+        Set<String> grouped = new LinkedHashSet<>();
+        for (String child : strings(order)) grouped.add(groups.getOrDefault(child, child));
+        return new JSONArray(grouped);
     }
 
     private static JSONObject data(JSONObject record) {

@@ -83,6 +83,8 @@ final class WorkspaceStore {
         }
     }
 
+    record SplitEssential(TabSplit split, Shortcut first, Shortcut second) {}
+
     static final class Space {
         final String id;
         String name;
@@ -90,6 +92,8 @@ final class WorkspaceStore {
         int color;
         final ArrayList<Shortcut> pins = new ArrayList<>();
         final TabFolders folders = new TabFolders();
+        final ArrayList<TabSplit> splits = new ArrayList<>();
+        final ArrayList<SplitEssential> splitEssentials = new ArrayList<>();
         final ArrayList<Shortcut> pages = new ArrayList<>();
         final ArrayList<Shortcut> recentlyClosed = new ArrayList<>();
         final LinkedHashMap<String, String> tabStates = new LinkedHashMap<>();
@@ -151,6 +155,8 @@ final class WorkspaceStore {
                             if (!serialized.isEmpty()) space.tabStates.put(id, serialized);
                         });
                     }
+                    TabSplit.read(state.optJSONArray("splits"), space.splits);
+                    loadSplitEssentials(space, state.optJSONArray("splitEssentials"));
                     space.selected = state.optInt("selected");
                 }
                 loadShortcuts(history, data.optJSONArray("history"));
@@ -227,7 +233,7 @@ final class WorkspaceStore {
     }
 
     boolean demoSpace(Space space) {
-        if (!space.starter || !space.pages.isEmpty() || !space.pins.isEmpty() || !space.folders.folders.isEmpty() || desktopOwner(space.id) != null || !space.icon.isEmpty()) {
+        if (!space.starter || !space.pages.isEmpty() || !space.splitEssentials.isEmpty() || !space.pins.isEmpty() || !space.folders.folders.isEmpty() || desktopOwner(space.id) != null || !space.icon.isEmpty()) {
             return false;
         }
         Container container = container(space.containerId);
@@ -247,6 +253,8 @@ final class WorkspaceStore {
     boolean usesContainer(String id) {
         List<Shortcut> tiles = essentials.get(id);
         return spaces.stream().anyMatch(s -> s.containerId.equals(id) || s.pins.stream().anyMatch(t -> t.containerId().equals(id))
+                || s.splitEssentials.stream().anyMatch(split -> split.first().containerId().equals(id)
+                        || split.second().containerId().equals(id))
                 || s.pages.stream().anyMatch(t -> t.containerId().equals(id))
                 || s.recentlyClosed.stream().anyMatch(t -> t.containerId().equals(id)))
                 || history.stream().anyMatch(t -> t.containerId().equals(id))
@@ -301,6 +309,7 @@ final class WorkspaceStore {
         String selected = source.selected >= 0 && source.selected < source.pages.size()
                 ? source.pages.get(source.selected).id() : null;
         source.pages.remove(page);
+        source.splits.removeIf(split -> split.contains(page.id()));
         source.selected = Math.min(source.selected, Math.max(0, source.pages.size() - 1));
         for (int i = 0; i < source.pages.size(); i++)
             if (source.pages.get(i).id().equals(selected)) source.selected = i;
@@ -420,6 +429,8 @@ final class WorkspaceStore {
             for (Space space : spaces) {
                 data.put(space.id, new JSONObject().put("pages", saveShortcuts(space.pages))
                         .put("recentlyClosed", saveShortcuts(space.recentlyClosed))
+                        .put("splits", TabSplit.write(space.splits))
+                        .put("splitEssentials", saveSplitEssentials(space))
                         .put("tabStates", new JSONObject(space.tabStates))
                         .put("unloadedTabs", new JSONArray(space.unloadedTabs))
                         .put("selected", space.selected));
@@ -428,6 +439,29 @@ final class WorkspaceStore {
         } catch (JSONException failure) {
             throw new IllegalStateException("Could not encode local Spaces", failure);
         }
+    }
+
+    private void loadSplitEssentials(Space space, JSONArray entries) throws JSONException {
+        for (int i = 0; entries != null && i < entries.length(); i++) {
+            JSONObject entry = entries.optJSONObject(i);
+            if (entry == null) continue;
+            var split = new ArrayList<TabSplit>();
+            var pages = new ArrayList<Shortcut>();
+            TabSplit.read(entry.optJSONArray("split"), split);
+            loadShortcuts(pages, entry.optJSONArray("pages"));
+            if (split.size() == 1 && pages.size() == 2 && split.get(0).first().equals(pages.get(0).id())
+                    && split.get(0).second().equals(pages.get(1).id()))
+                space.splitEssentials.add(new SplitEssential(split.get(0), pages.get(0), pages.get(1)));
+        }
+    }
+
+    private JSONArray saveSplitEssentials(Space space) throws JSONException {
+        JSONArray entries = new JSONArray();
+        for (SplitEssential saved : space.splitEssentials) {
+            entries.put(new JSONObject().put("split", TabSplit.write(List.of(saved.split())))
+                    .put("pages", saveShortcuts(List.of(saved.first(), saved.second()))));
+        }
+        return entries;
     }
 
     private JSONArray saveShortcuts(List<Shortcut> shortcuts) throws JSONException {

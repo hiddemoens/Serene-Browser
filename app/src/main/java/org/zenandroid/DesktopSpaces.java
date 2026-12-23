@@ -34,6 +34,7 @@ final class DesktopSpaces {
         Map<String, JSONObject> spaces = new LinkedHashMap<>();
         Map<String, JSONObject> tabs = new LinkedHashMap<>();
         Map<String, JSONObject> folders = new LinkedHashMap<>();
+        Map<String, JSONObject> splits = new LinkedHashMap<>();
         Map<String, String> containers = new LinkedHashMap<>();
         Map<String, JSONObject> styles = new LinkedHashMap<>();
         JSONObject layout = null;
@@ -54,6 +55,7 @@ final class DesktopSpaces {
                             && webUrl(data.optString("url"))) tabs.put(id, data);
                 }
                 case "folder" -> folders.put(id, data);
+                case "split" -> splits.put(id, data);
                 case "layout" -> layout = data;
             }
         }
@@ -71,7 +73,7 @@ final class DesktopSpaces {
             space.gradient = gradient(space.theme);
             space.texture = SpaceTexture.read(space.theme);
             incoming.put(id, space);
-            importPins(space, id, data, folders, tabs, containers, localIds, prefix);
+            importPins(space, id, data, folders, tabs, splits, containers, localIds, prefix);
         }
         JSONObject layoutTiles = layout.optJSONObject("essentials");
         for (JSONObject tab : tabs.values()) {
@@ -91,6 +93,7 @@ final class DesktopSpaces {
 
         // Only mutate after the whole snapshot has been validated.
         mergePages(store, incoming, uid);
+        if (store.syncSpaceTabs()) importSplits(store, incoming, tabs, splits, localIds, uid);
         for (Map.Entry<String, String> entry : containers.entrySet()) {
             String id = localId(localIds, prefix, entry.getKey());
             Container preset = new Container(entry.getKey(), entry.getValue());
@@ -162,7 +165,7 @@ final class DesktopSpaces {
 
     private static void importPins(Space space, String spaceId, JSONObject spaceData,
                                    Map<String, JSONObject> folders, Map<String, JSONObject> tabs,
-                                   Map<String, String> containers, Map<String, String> localIds,
+                                   Map<String, JSONObject> splits, Map<String, String> containers, Map<String, String> localIds,
                                    String prefix) throws JSONException {
         Map<String, JSONObject> spaceFolders = new LinkedHashMap<>();
         Map<String, Set<String>> children = new LinkedHashMap<>();
@@ -182,7 +185,7 @@ final class DesktopSpaces {
             if (!validParent(id, parent, spaceFolders)) parent = TabFolders.ROOT;
             children.get(parent).add(id);
         }
-        for (String id : ordered(spaceData.optJSONArray("children"), tabs.keySet())) {
+        for (String id : ordered(expandSplits(spaceData.optJSONArray("children"), splits), tabs.keySet())) {
             JSONObject tab = tabs.get(id);
             if (tab.optBoolean("essential") || !spaceId.equals(tab.optString("workspaceUuid"))) continue;
             Shortcut item = shortcut(localIds, prefix, id, tab, containers);
@@ -194,9 +197,55 @@ final class DesktopSpaces {
         for (var entry : children.entrySet()) {
             String parent = entry.getKey();
             JSONObject data = parent.isEmpty() ? spaceData : spaceFolders.get(parent);
-            List<String> order = ordered(data.optJSONArray("children"), entry.getValue()).stream()
+            List<String> order = ordered(expandSplits(data.optJSONArray("children"), splits), entry.getValue()).stream()
                     .map(id -> localId(localIds, prefix, id)).collect(Collectors.toList());
             space.folders.loadOrder(parent.isEmpty() ? parent : localId(localIds, prefix, parent), order);
+        }
+    }
+
+    private static JSONArray expandSplits(JSONArray order, Map<String, JSONObject> splits) {
+        JSONArray expanded = new JSONArray();
+        for (int i = 0; order != null && i < order.length(); i++) {
+            String id = order.optString(i);
+            JSONArray members = splits.containsKey(id) ? splits.get(id).optJSONArray("tabs") : null;
+            if (members == null) expanded.put(id);
+            else for (int index = 0; index < members.length(); index++) expanded.put(members.optString(index));
+        }
+        return expanded;
+    }
+
+    private static void importSplits(WorkspaceStore store, Map<String, Space> incoming, Map<String, JSONObject> tabs,
+                                     Map<String, JSONObject> splits, Map<String, String> aliases, String uid) {
+        String prefix = prefix(uid);
+        for (var entry : incoming.entrySet()) {
+            String rawSpace = entry.getKey();
+            Space next = entry.getValue();
+            Space space = store.spaces.stream().filter(value -> value.id.equals(next.id)).findFirst().orElse(next);
+            var prior = new ArrayList<>(space.splits);
+            space.splits.removeIf(split -> linked(store, split.id(), uid));
+            for (var record : splits.entrySet()) {
+                JSONObject data = record.getValue();
+                JSONArray members = data.optJSONArray("tabs");
+                String grid = data.optString("gridType");
+                if (!rawSpace.equals(data.optString("workspaceUuid")) || !TabSplit.supported(grid)
+                        || members == null || members.length() != 2) continue;
+                String first = members.optString(0), second = members.optString(1);
+                if (first.equals(second) || !DesktopLayoutSync.splitMembers(tabs.get(first), tabs.get(second), rawSpace))
+                    continue;
+                String left = localId(aliases, prefix, first), right = localId(aliases, prefix, second);
+                if (space.splits.stream().anyMatch(split -> split.contains(left) || split.contains(right))) continue;
+                String id = localId(aliases, prefix, record.getKey());
+                // Pinned split members can be present as shortcuts without open sessions.
+                for (String member : List.of(left, right)) {
+                    if (space.pages.stream().noneMatch(page -> page.id().equals(member))) {
+                        next.pins.stream().filter(pin -> pin.id().equals(member)).findFirst().ifPresent(space.pages::add);
+                    }
+                }
+                float ratio = prior.stream().filter(split -> split.id().equals(id)
+                        && split.first().equals(left) && split.second().equals(right))
+                        .map(TabSplit::ratio).findFirst().orElse(.5f);
+                space.splits.add(new TabSplit(id, left, right, grid, ratio));
+            }
         }
     }
 

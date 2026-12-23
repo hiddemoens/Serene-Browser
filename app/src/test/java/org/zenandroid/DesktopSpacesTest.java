@@ -32,6 +32,133 @@ public class DesktopSpacesTest {
              "containerGuid":"builtin-2","title":"Desktop"}}]
             """;
 
+    @Test public void twoPaneSplitPersistsExportsAndSeparates() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("splitRoundTrip", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        store.syncSpaceTabs(true);
+        var space = store.active;
+        var first = new WorkspaceStore.Shortcut("First", "https://first.test/", space.containerId);
+        var second = new WorkspaceStore.Shortcut("Second", "https://second.test/", space.containerId);
+        space.pages.addAll(List.of(first, second));
+        var split = new TabSplit(first.id(), second.id(), "hsep").resize(.63f);
+        space.splits.add(split);
+        space.splitEssentials.add(new WorkspaceStore.SplitEssential(split, first, second));
+        store.save();
+        store = new WorkspaceStore(prefs);
+        space = store.active;
+        assertEquals(split, space.splits.get(0));
+        assertEquals(split, space.splitEssentials.get(0).split());
+
+        var captured = DesktopLayoutSync.capture(store, "one");
+        var initial = index(DESKTOP);
+        var plan = DesktopLayoutSync.plan(captured, new JSONArray(), initial);
+        var server = index(apply(initial, plan));
+        JSONObject remote = server.get(split.id()).getJSONObject("data");
+        assertEquals("hsep", remote.getString("gridType"));
+        assertEquals(new JSONArray(List.of(first.id(), second.id())).toString(), remote.getJSONArray("tabs").toString());
+        assertFalse(remote.has("ratio"));
+        assertEquals(new JSONArray(List.of(split.id())).toString(),
+                server.get(space.id).getJSONObject("data").getJSONArray("children").toString());
+
+        String snapshot = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(store, snapshot, "one", DesktopLayoutSync.syncedIds(captured, snapshot));
+        assertEquals(split, space.splits.get(0));
+        var baseline = DesktopLayoutSync.baseline(DesktopLayoutSync.capture(store, "one"), snapshot);
+        space.splits.clear();
+        var separated = index(apply(server, DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, server)));
+        assertTrue(separated.get(split.id()).getBoolean("deleted"));
+        assertEquals(new JSONArray(List.of(first.id(), second.id())).toString(),
+                separated.get(space.id).getJSONObject("data").getJSONArray("children").toString());
+    }
+
+    @Test public void splitRebaseKeepsConcurrentDesktopVariantAndUnknownRecords() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("splitConflict", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        store.syncSpaceTabs(true);
+        var space = store.active;
+        var first = new WorkspaceStore.Shortcut("First", "https://first.test/", space.containerId);
+        var second = new WorkspaceStore.Shortcut("Second", "https://second.test/", space.containerId);
+        var third = new WorkspaceStore.Shortcut("Third", "https://third.test/", space.containerId);
+        space.pages.addAll(List.of(first, second, third));
+        var split = new TabSplit(first.id(), second.id(), "grid");
+        space.splits.add(split);
+        var original = DesktopLayoutSync.capture(store, "one");
+        var initial = index(DESKTOP);
+        var server = index(apply(initial, DesktopLayoutSync.plan(original, new JSONArray(), initial)));
+        JSONObject desktop = server.get(split.id()).getJSONObject("data");
+        desktop.getJSONArray("tabs").put(third.id());
+        desktop.put("futureLayout", new JSONObject().put("ratio", .3));
+        var unknown = new JSONObject().put("id", "future").put("kind", "future")
+                .put("data", new JSONObject().put("workspaceUuid", space.id));
+        server.put("future", unknown);
+        server.get(space.id).getJSONObject("data").getJSONArray("children").put("future");
+        space.splits.set(0, split.orient("hsep"));
+        space.name = "Renamed";
+        var changes = DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), original.json(), server);
+        assertTrue(changes.writes().stream().noneMatch(write -> split.id().equals(write.optString("id"))
+                || "future".equals(write.optString("id"))));
+        var result = index(apply(server, changes));
+        assertEquals(server.get(split.id()).toString(), result.get(split.id()).toString());
+        assertEquals(unknown.toString(), result.get("future").toString());
+        assertTrue(result.get(space.id).getJSONObject("data").getJSONArray("children").toString().contains("future"));
+    }
+
+    @Test public void movingSplitMemberKeepsTabStateAndRemovesMembership() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("splitMove", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        var source = store.active;
+        var target = new WorkspaceStore.Space("Other", source.containerId, 1);
+        store.spaces.add(target);
+        var first = new WorkspaceStore.Shortcut("First", "https://first.test/", source.containerId);
+        var second = new WorkspaceStore.Shortcut("Second", "https://second.test/", source.containerId);
+        source.pages.addAll(List.of(first, second));
+        source.tabStates.put(first.id(), "navigation state");
+        source.splits.add(new TabSplit(first.id(), second.id(), "vsep"));
+        store.moveTab(source, target, first);
+        store.save();
+        var restored = new WorkspaceStore(prefs);
+        assertEquals(List.of(second), restored.active.pages);
+        assertTrue(restored.active.splits.isEmpty());
+        assertEquals(List.of(first), restored.spaces.get(1).pages);
+        assertEquals("navigation state", restored.spaces.get(1).tabStates.get(first.id()));
+    }
+
+    @Test public void desktopSplitImportHonorsOrdinaryTabOptIn() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("splitImport", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        var server = index(DESKTOP);
+        for (String id : List.of("left", "right")) {
+            JSONObject tab = pinned(id, JSONObject.NULL);
+            tab.getJSONObject("data").put("pinned", false);
+            server.put(id, tab);
+        }
+        var members = new JSONArray(List.of("left", "right"));
+        server.put("group", new JSONObject().put("id", "group").put("kind", "split").put("data",
+                new JSONObject().put("splitId", "group").put("gridType", "grid").put("tabs", members)
+                        .put("pinned", false).put("workspaceUuid", "p").put("folderId", JSONObject.NULL)));
+        server.get("p").getJSONObject("data").put("children", new JSONArray(List.of("group")));
+        String raw = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(store, raw, "one");
+        assertTrue(store.active.splits.isEmpty());
+        store.syncSpaceTabs(true);
+        DesktopSpaces.merge(store, raw, "one");
+        assertEquals(1, store.active.splits.size());
+        var split = store.active.splits.get(0);
+        assertEquals("desktop:one:left", split.first());
+        assertEquals("desktop:one:right", split.second());
+        assertFalse(split.stacked());
+        var captured = DesktopLayoutSync.capture(store, "one");
+        var baseline = DesktopLayoutSync.baseline(captured, raw);
+        assertTrue(DesktopLayoutSync.plan(captured, baseline, server).writes().isEmpty());
+
+        server.get("group").getJSONObject("data").put("gridType", "future");
+        store.active.splits.clear();
+        var plan = DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, server);
+        assertTrue(plan.writes().stream().noneMatch(write -> "group".equals(write.optString("id"))));
+        DesktopSpaces.merge(store, new JSONArray(server.values()).toString(), "one");
+        assertTrue(store.active.splits.isEmpty());
+    }
+
     @Test public void freshInstallHasOneEmptySpaceUntilDesktopSpacesArrive() throws Exception {
         var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("freshInstall", Context.MODE_PRIVATE);
         var fresh = new WorkspaceStore(prefs);
