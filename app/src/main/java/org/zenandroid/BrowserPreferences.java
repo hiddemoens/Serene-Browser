@@ -25,6 +25,14 @@ final class BrowserPreferences {
     void choose(String key, int index) { prefs.edit().putInt(key, index).apply(); }
     void enable(String key, boolean value) { prefs.edit().putBoolean(key, value).apply(); }
 
+    void loadHardwareShortcuts(HardwareShortcuts shortcuts) {
+        shortcuts.read(prefs.getString("hardwareShortcuts", null));
+    }
+
+    void saveHardwareShortcuts(HardwareShortcuts shortcuts) {
+        prefs.edit().putString("hardwareShortcuts", shortcuts.write()).apply();
+    }
+
     WorkspaceStore.Space privateSpace(String containerId) {
         WorkspaceStore.Space space = new WorkspaceStore.Space("private", "Private", containerId, 2);
         String saved = prefs.getString("privateSpaceTheme", null);

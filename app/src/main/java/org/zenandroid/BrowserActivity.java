@@ -35,6 +35,7 @@ import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.DragEvent;
 import static android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
 import static android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
@@ -101,7 +102,7 @@ public final class BrowserActivity extends ComponentActivity {
     private static final int SEARCH_FIELD_HEIGHT = 46;
     private static GeckoRuntime runtime;
 
-    private enum Screen { PAGE, SPACE, SETTINGS, APPEARANCE, BROWSING, SEARCH_SHORTCUTS, PRIVACY, SITES, SYNC, SPACES, ROUTING, CONTAINERS, BOOKMARKS, HISTORY, PASSWORDS, DOWNLOADS }
+    private enum Screen { PAGE, SPACE, SETTINGS, APPEARANCE, BROWSING, SEARCH_SHORTCUTS, HARDWARE_SHORTCUTS, PRIVACY, SITES, SYNC, SPACES, ROUTING, CONTAINERS, BOOKMARKS, HISTORY, PASSWORDS, DOWNLOADS }
 
     static final class SpaceTabs {
         final ArrayList<Tab> tabs = new ArrayList<>();
@@ -188,6 +189,8 @@ public final class BrowserActivity extends ComponentActivity {
     private record RoutingPort(Space space, Tab tab) {}
     private final Map<WebExtension.Port, RoutingPort> routingPorts = new HashMap<>();
 
+    private final HardwareShortcuts hardwareShortcuts = new HardwareShortcuts();
+    private int consumedShortcut = KeyEvent.KEYCODE_UNKNOWN;
     private final SpaceLocks spaceLocks = new SpaceLocks();
     private final Runnable idleSpaceLock = this::lockSpacesNow;
     private CancellationSignal spaceAuthentication;
@@ -265,6 +268,7 @@ public final class BrowserActivity extends ComponentActivity {
         super.onCreate(state);
         ui = new ZenChrome(this);
         prefs = new BrowserPreferences(this);
+        prefs.loadHardwareShortcuts(hardwareShortcuts);
         haptics = new BrowserHaptics(this);
         ui.light = prefs.light(this);
         configureWindow();
@@ -1766,6 +1770,7 @@ public final class BrowserActivity extends ComponentActivity {
             case APPEARANCE -> renderAppearance();
             case BROWSING -> renderBrowsing();
             case SEARCH_SHORTCUTS -> renderSearchShortcuts();
+            case HARDWARE_SHORTCUTS -> renderHardwareShortcuts();
             case PRIVACY -> renderPrivacy();
             case SITES -> renderSites();
             case SYNC -> renderSync();
@@ -3986,6 +3991,7 @@ public final class BrowserActivity extends ComponentActivity {
         body.addView(section("General"));
         body.addView(settingRow(R.drawable.ic_search, "Search engine", store.searchEngine, this::chooseSearch));
         body.addView(settingRow(R.drawable.ic_search, "Site search shortcuts", null, () -> show(Screen.SEARCH_SHORTCUTS)));
+        body.addView(settingRow(R.drawable.ic_sliders, "Hardware shortcuts", null, () -> show(Screen.HARDWARE_SHORTCUTS)));
         body.addView(section("Tabs"));
         choose(body, R.drawable.ic_tabs, "On startup", "startup", "Show current Space", "Continue last tab");
         toggle(body, R.drawable.ic_toolbar, "Show full address", "Keep the complete URL visible on pages", "fullUrl", false);
@@ -4142,6 +4148,120 @@ public final class BrowserActivity extends ComponentActivity {
         TextView note = ui.text("Reload open pages after changing these settings. Mozilla sign-in uses a separate session.", 14, MUTED);
         note.setPadding(ui.dp(8), ui.dp(14), ui.dp(8), 0);
         body.addView(note);
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_UP && event.getKeyCode() == consumedShortcut) {
+            consumedShortcut = KeyEvent.KEYCODE_UNKNOWN;
+            return true;
+        }
+        if (event.getAction() == KeyEvent.ACTION_DOWN && (screen == Screen.PAGE || screen == Screen.SPACE)
+                && foreground && fullscreenSession == null && linkPreview == null && sheet == null) {
+            var action = hardwareShortcuts.action(HardwareShortcuts.Chord.from(event));
+            if (action != null && (event.getRepeatCount() == 0 ? runHardwareShortcut(action)
+                    : consumedShortcut == event.getKeyCode())) {
+                consumedShortcut = event.getKeyCode();
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    private boolean runHardwareShortcut(HardwareShortcuts.Action action) {
+        Space space = currentSpace();
+        if (action == HardwareShortcuts.Action.NEXT_SPACE || action == HardwareShortcuts.Action.PREVIOUS_SPACE) {
+            int index = store.spaces.indexOf(space) + (action == HardwareShortcuts.Action.NEXT_SPACE ? 1 : -1);
+            if (privateSpace != null || index < 0 || index >= store.spaces.size()) return false;
+            switchSpace(store.spaces.get(index));
+            return true;
+        }
+        if (spaceLocks.requiresUnlock(space)) return false;
+        Tab tab = current();
+        switch (action) {
+            case ADDRESS -> {
+                address.requestFocus();
+                address.selectAll();
+                getSystemService(InputMethodManager.class).showSoftInput(address, 0);
+            }
+            case NEW_TAB -> startNewTab(space.containerId);
+            case CLOSE_TAB -> {
+                if (tab == null) return false;
+                closeTabFromUi(tab);
+            }
+            case RELOAD, FIND -> {
+                if (tab == null || !isWebUrl(tab.url)) return false;
+                select(tab);
+                show(Screen.PAGE);
+                if (action == HardwareShortcuts.Action.RELOAD) tab.session.reload();
+                else openFinder(tab.session);
+            }
+            case COMMANDS -> openCommandPalette("");
+            case HOME -> {
+                hideKeyboard();
+                show(Screen.SPACE);
+            }
+            case NEXT_TAB, PREVIOUS_TAB -> {
+                var openTabs = tabs().tabs;
+                if (openTabs.size() < 2) return false;
+                int step = action == HardwareShortcuts.Action.NEXT_TAB ? 1 : -1;
+                int index = Math.floorMod(openTabs.indexOf(tab) + step, openTabs.size());
+                hideKeyboard();
+                select(openTabs.get(index));
+                show(Screen.PAGE);
+            }
+            default -> { return false; }
+        }
+        return true;
+    }
+
+    private void renderHardwareShortcuts() {
+        LinearLayout body = settingsPage("Hardware shortcuts", Screen.BROWSING);
+        for (var action : HardwareShortcuts.Action.values()) {
+            HardwareShortcuts.Chord binding = hardwareShortcuts.chord(action);
+            body.addView(settingRow(R.drawable.ic_sliders, action.label,
+                    binding == null ? "Unassigned" : binding.label(), () -> editHardwareShortcut(action)));
+        }
+        body.addView(settingRow(R.drawable.ic_refresh, "Reset shortcuts", null,
+                () -> popup(R.drawable.ic_refresh, "Reset hardware shortcuts?")
+                        .cancelButton("Cancel").confirm("Reset", false, () -> {
+                            hardwareShortcuts.reset();
+                            saveHardwareShortcuts();
+                        }).show()));
+    }
+
+    private void editHardwareShortcut(HardwareShortcuts.Action action) {
+        ZenDialog dialog = popup(R.drawable.ic_sliders, action.label)
+                .setMessage("Press a key combination on your hardware keyboard.")
+                .cancelButton("Cancel")
+                .secondaryButton("Clear shortcut", () -> {
+                    hardwareShortcuts.assign(action, null);
+                    saveHardwareShortcuts();
+                });
+        dialog.setOnKeyListener((window, keyCode, event) -> {
+            var chord = HardwareShortcuts.Chord.from(event);
+            if (chord == null) return false;
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                dialog.dismiss();
+                var existing = hardwareShortcuts.action(chord);
+                if (existing != null && existing != action) {
+                    popup(R.drawable.ic_sliders, chord.label() + " is assigned to " + existing.label)
+                            .cancelButton("Cancel").confirm("Reassign", false, () -> {
+                                hardwareShortcuts.assign(action, chord);
+                                saveHardwareShortcuts();
+                            }).show();
+                } else {
+                    hardwareShortcuts.assign(action, chord);
+                    saveHardwareShortcuts();
+                }
+            }
+            return true;
+        });
+        dialog.show();
+    }
+
+    private void saveHardwareShortcuts() {
+        prefs.saveHardwareShortcuts(hardwareShortcuts);
+        show(Screen.HARDWARE_SHORTCUTS);
     }
 
     private void renderSearchShortcuts() {
@@ -5889,7 +6009,7 @@ public final class BrowserActivity extends ComponentActivity {
         switch (screen) {
             case SYNC, SPACES, CONTAINERS, APPEARANCE, BROWSING, PRIVACY, SITES -> show(Screen.SETTINGS);
             case ROUTING -> show(Screen.SPACES);
-            case SEARCH_SHORTCUTS -> show(Screen.BROWSING);
+            case SEARCH_SHORTCUTS, HARDWARE_SHORTCUTS -> show(Screen.BROWSING);
             case SETTINGS -> show(returnFromSettings);
             case HISTORY, BOOKMARKS, PASSWORDS, DOWNLOADS -> show(libraryBack);
             case SPACE -> {
