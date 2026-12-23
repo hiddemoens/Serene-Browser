@@ -4149,6 +4149,7 @@ public final class BrowserActivity extends ComponentActivity {
         private View outgoing;
         private LinearLayout preview;
         private Space target;
+        private SpaceBackdrop.Morph backdropMorph;
         private android.view.VelocityTracker velocity;
         private android.animation.ValueAnimator settling;
         private final HashMap<String, SpaceButton> switcherButtons = new HashMap<>();
@@ -4203,8 +4204,13 @@ public final class BrowserActivity extends ComponentActivity {
             ScrollView overlay = (ScrollView) preview.getParent();
             overlay.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             overlay.setAlpha(0f);
-            if (target == null) populateSpace(preview, prefs.privateSpace(""), null, true, null);
-            else populateSpace(preview, target, sessions.get(target.id), false, null);
+            Space destination = target == null ? prefs.privateSpace("") : target;
+            populateSpace(preview, destination, target == null ? null : sessions.get(target.id),
+                    target == null, null);
+            if (root.getBackground() instanceof SpaceBackdrop source) {
+                backdropMorph = new SpaceBackdrop.Morph(source, backdrop(destination));
+                root.setBackground(backdropMorph);
+            }
             return true;
         }
 
@@ -4215,6 +4221,12 @@ public final class BrowserActivity extends ComponentActivity {
             }
             outgoing.setTranslationX(0f);
             outgoing.setAlpha(1f);
+        }
+
+        private void clearBackdropMorph() {
+            if (backdropMorph == null) return;
+            if (root.getBackground() == backdropMorph) root.setBackground(backdropMorph.source);
+            backdropMorph = null;
         }
 
         private void finishSwitcherMotion() {
@@ -4241,6 +4253,7 @@ public final class BrowserActivity extends ComponentActivity {
         }
 
         private void drawProgress() {
+            if (backdropMorph != null) backdropMorph.setProgress(progress);
             if (preview == null || preview.getWidth() == 0) return;
             ScrollView overlay = (ScrollView) preview.getParent();
             overlay.setAlpha(1f);
@@ -4295,14 +4308,16 @@ public final class BrowserActivity extends ComponentActivity {
                     if (!isAttachedToWindow()) return;
                     removePreview();
                     progress = release = 0f;
-                    if (!commit) return;
-                    if (target == null) {
-                        previousSpaceButton = PRIVATE_SPACE_BUTTON;
-                        enterPrivate();
-                    } else if (store.spaces.contains(target)) {
-                        previousSpaceButton = target.id;
-                        switchSpace(target);
+                    if (commit) {
+                        if (target == null) {
+                            previousSpaceButton = PRIVATE_SPACE_BUTTON;
+                            enterPrivate();
+                        } else if (store.spaces.contains(target)) {
+                            previousSpaceButton = target.id;
+                            switchSpace(target);
+                        }
                     }
+                    clearBackdropMorph();
                 }
             });
             settling.start();
@@ -4397,6 +4412,7 @@ public final class BrowserActivity extends ComponentActivity {
                 settling.cancel();
                 settling = null;
             }
+            clearBackdropMorph();
             recycleVelocity();
             super.onDetachedFromWindow();
         }
@@ -6978,7 +6994,10 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private SpaceBackdrop backdrop() {
-        Space space = currentSpace();
+        return backdrop(currentSpace());
+    }
+
+    private SpaceBackdrop backdrop(Space space) {
         return new SpaceBackdrop(prefs.palette(space), prefs.gradient(space), space.theme, ui.light,
                 prefs.texture(space).paint(getResources()));
     }

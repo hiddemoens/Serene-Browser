@@ -9,12 +9,55 @@ import android.graphics.PixelFormat;
 import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.Shader;
+import android.graphics.drawable.Drawable;
 
 import org.json.JSONObject;
-import android.graphics.drawable.Drawable;
 
 /** Layered light behind the active Space. */
 final class SpaceBackdrop extends Drawable {
+    /** Blends complete backdrops at the same coordinates, including their texture layers. */
+    static final class Morph extends Drawable {
+        final SpaceBackdrop source;
+        private final SpaceBackdrop destination;
+        private int alpha;
+
+        Morph(SpaceBackdrop source, SpaceBackdrop destination) {
+            this.source = source;
+            this.destination = destination;
+        }
+
+        void setProgress(float progress) {
+            setAlpha(Math.round(progress * 255));
+        }
+
+        @Override protected void onBoundsChange(Rect bounds) {
+            source.setBounds(bounds);
+            destination.setBounds(bounds);
+        }
+
+        @Override public void draw(Canvas canvas) {
+            if (alpha < 255) source.draw(canvas);
+            if (alpha == 0) return;
+            if (alpha == 255) {
+                destination.draw(canvas);
+                return;
+            }
+            Rect bounds = getBounds();
+            int layer = canvas.saveLayerAlpha(bounds.left, bounds.top, bounds.right, bounds.bottom, alpha);
+            destination.draw(canvas);
+            canvas.restoreToCount(layer);
+        }
+
+        @Override public void setAlpha(int alpha) {
+            if (this.alpha == alpha) return;
+            this.alpha = alpha;
+            invalidateSelf();
+        }
+
+        @Override public void setColorFilter(ColorFilter filter) {}
+        @Override public int getOpacity() { return PixelFormat.OPAQUE; }
+    }
+
     private static final int[][] PALETTES = {
         {0xff42333e, 0xff24212c, 0xff29202a, 0xffbc654a, 0xff7c73b7},
         {0xff244044, 0xff142329, 0xff13272c, 0xff3d9580, 0xff385d98},
