@@ -214,6 +214,9 @@ public final class BrowserActivity extends ComponentActivity {
     private SwipeRefreshLayout homeRefresh;
     private FrameLayout updateArea;
     private FrameLayout content;
+    private LinearLayout workspaceSidebar;
+    private ScrollView sidebarScroll;
+    private String sidebarSpaceId;
     private PageView browser;
     private PageView firstPane, secondPane;
     private SplitPaneLayout panes;
@@ -308,8 +311,14 @@ public final class BrowserActivity extends ComponentActivity {
             return insets;
         });
 
+        LinearLayout viewport = ui.row();
+        viewport.setGravity(Gravity.TOP);
+        workspaceSidebar = ui.column();
+        workspaceSidebar.setVisibility(View.GONE);
+        viewport.addView(workspaceSidebar, new LinearLayout.LayoutParams(0, -1));
         content = new FrameLayout(this);
-        root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+        viewport.addView(content, new LinearLayout.LayoutParams(0, -1, 1));
+        root.addView(viewport, new LinearLayout.LayoutParams(-1, 0, 1));
         content.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             if (right - left != oldRight - oldLeft) sizePageBar();
             if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) dismissPageContextMenu();
@@ -584,6 +593,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
+        updateWorkspaceSidebar();
         sizePageBar();
         scheduleSiteColor();
     }
@@ -657,6 +667,7 @@ public final class BrowserActivity extends ComponentActivity {
                 ? View.GONE : barDismissed ? View.INVISIBLE : View.VISIBLE);
         updateArea.setVisibility(fullscreen ? View.GONE : View.VISIBLE);
         root.requestApplyInsets();
+        updateWorkspaceSidebar();
         updatePageBackground();
         scheduleSiteColor();
     }
@@ -1107,6 +1118,8 @@ public final class BrowserActivity extends ComponentActivity {
                 if (session.getSettings().getUsePrivateMode()) return;
                 rememberVisit(tab);
                 if (screen == Screen.SPACE && space == store.active && !address.hasFocus()) show(screen);
+                else if (screen == Screen.PAGE && space == store.active && workspaceSidebar.isShown())
+                    updateWorkspaceSidebar();
             }
         });
         session.setContentDelegate(new GeckoSession.ContentDelegate() {
@@ -1377,7 +1390,10 @@ public final class BrowserActivity extends ComponentActivity {
         }
         tabs().selected = tab;
         updatePanes(screen == Screen.PAGE || screen == Screen.SPACE);
-        if (previous != tab && screen == Screen.PAGE && !address.hasFocus()) browser.requestFocus();
+        if (previous != tab && screen == Screen.PAGE) {
+            if (!address.hasFocus()) browser.requestFocus();
+            if (workspaceSidebar.isShown()) updateWorkspaceSidebar();
+        }
         updateSearchLoadOutline();
         if (screen == Screen.PAGE && wasStandalone != tab.standalone()) positionBar(Screen.PAGE);
         updateToolbar();
@@ -1696,11 +1712,13 @@ public final class BrowserActivity extends ComponentActivity {
             return;
         }
         if (next != store.active) haptic();
+        boolean fromSidebar = screen == Screen.PAGE && workspaceSidebar.isShown();
         hideKeyboard();
         store.active = next;
         restoreSpace();
         snapshotTabs();
-        show(Screen.SPACE);
+        show(fromSidebar && !spaceLocks.requiresUnlock(next) && isWebUrl(current().url)
+                ? Screen.PAGE : Screen.SPACE);
     }
 
     private void show(Screen next) {
@@ -1717,7 +1735,7 @@ public final class BrowserActivity extends ComponentActivity {
         }
         updateSpaceCaptureProtection();
         if (next == Screen.PAGE && current() != null && !current().session.isOpen()) select(current());
-        if (tabDrag != null && next == Screen.SPACE) return;
+        if (tabDrag != null && (next == Screen.SPACE || next == screen)) return;
         if (tabDrag != null) finishTabDrag(null);
         if (pageMorph != null) pageMorph.cancel();
         if (searchBarMorph != null) searchBarMorph.cancel();
@@ -1849,6 +1867,40 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void renderSpace(PageReturn pageReturn) {
+        renderWorkspace(chromePage, pageReturn);
+    }
+
+    private void updateWorkspaceSidebar() {
+        if (workspaceSidebar == null || tabDrag != null) return;
+        Configuration config = getResources().getConfiguration();
+        int width = WorkspaceSidebar.widthDp(config.screenWidthDp, config.smallestScreenWidthDp,
+                prefs.choice("workspaceSidebar"));
+        boolean visible = screen == Screen.PAGE && privateSpace == null && fullscreenSession == null
+                && current() != null && !current().standalone() && !spaceLocks.requiresUnlock(currentSpace())
+                && width > 0;
+        if (!visible) {
+            workspaceSidebar.setVisibility(View.GONE);
+            workspaceSidebar.removeAllViews();
+            sidebarScroll = null;
+            sidebarSpaceId = null;
+            return;
+        }
+        Space space = currentSpace();
+        int offset = sidebarScroll != null && space.id.equals(sidebarSpaceId) ? sidebarScroll.getScrollY() : 0;
+        var params = (LinearLayout.LayoutParams) workspaceSidebar.getLayoutParams();
+        params.width = ui.dp(width);
+        workspaceSidebar.setLayoutParams(params);
+        workspaceSidebar.setBackground(backdrop(false));
+        workspaceSidebar.setVisibility(View.VISIBLE);
+        workspaceSidebar.removeAllViews();
+        liveFolderViews.clear();
+        sidebarScroll = renderWorkspace(workspaceSidebar, null);
+        sidebarSpaceId = space.id;
+        ScrollView scroll = sidebarScroll;
+        if (offset > 0) scroll.post(() -> scroll.scrollTo(0, offset));
+    }
+
+    private ScrollView renderWorkspace(LinearLayout host, PageReturn pageReturn) {
         Space space = currentSpace();
         LinearLayout header = ui.row();
         header.setPadding(ui.dp(20), ui.dp(8), ui.dp(12), ui.dp(6));
@@ -1860,7 +1912,7 @@ public final class BrowserActivity extends ComponentActivity {
         header.addView(logo, new LinearLayout.LayoutParams(0, ui.dp(31), 1));
         header.addView(ui.icon(R.drawable.ic_downloads, TEXT, "Downloads", this::openDownloads), square(48));
         header.addView(ui.icon(R.drawable.ic_settings, TEXT, "Settings", this::openSettings), square(48));
-        chromePage.addView(header);
+        host.addView(header);
 
         SpaceGestureFrame swipe = new SpaceGestureFrame();
         swipe.content = scrollBody(swipe, 17);
@@ -1887,9 +1939,10 @@ public final class BrowserActivity extends ComponentActivity {
             swipe.outgoing = refresh;
             homeRefresh = refresh;
         }
-        chromePage.addView(swipe, new LinearLayout.LayoutParams(-1, 0, 1));
+        host.addView(swipe, new LinearLayout.LayoutParams(-1, 0, 1));
         openTabsStart = populateSpace(swipe.content, space, tabs(), privateSpace != null, pageReturn);
-        addSpaceSwitcher(space, swipe);
+        addSpaceSwitcher(host, space, swipe);
+        return (ScrollView) swipe.content.getParent();
     }
 
     private View populateSpace(LinearLayout list, Space space, SpaceTabs owner, boolean privateMode,
@@ -1995,7 +2048,7 @@ public final class BrowserActivity extends ComponentActivity {
     private String previousSpaceButton;
     private View spaceSwitcher;
 
-    private void addSpaceSwitcher(Space active, SpaceGestureFrame swipe) {
+    private void addSpaceSwitcher(LinearLayout host, Space active, SpaceGestureFrame swipe) {
         android.widget.HorizontalScrollView scroll = new android.widget.HorizontalScrollView(this);
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.setFillViewport(true);
@@ -2023,7 +2076,7 @@ public final class BrowserActivity extends ComponentActivity {
         swipe.switcherButtons.put(PRIVATE_SPACE_BUTTON, privateButton);
         row.addView(privateButton, new LinearLayout.LayoutParams(ui.dp(SPACE_BUTTON_WIDTH), -1));
         privateButton.setSelection(privateActive ? 1f : 0f);
-        chromePage.addView(scroll, new LinearLayout.LayoutParams(-1, ui.dp(SPACE_SWITCHER_HEIGHT)));
+        host.addView(scroll, new LinearLayout.LayoutParams(-1, ui.dp(SPACE_SWITCHER_HEIGHT)));
         spaceSwitcher = scroll;
         SpaceButton selected = swipe.switcherButtons.get(activeId);
         SpaceButton previous = swipe.switcherButtons.get(oldId);
@@ -2425,7 +2478,8 @@ public final class BrowserActivity extends ComponentActivity {
     private void openFromSpace(View origin, int radius, Runnable open) {
         if (pageMorph != null) pageMorph.cancel();
         if (searchBarMorph != null) searchBarMorph.cancel();
-        if (!ValueAnimator.areAnimatorsEnabled() || root.getWidth() == 0 || root.getHeight() == 0) {
+        if (screen != Screen.SPACE || !ValueAnimator.areAnimatorsEnabled() || root.getWidth() == 0
+                || root.getHeight() == 0) {
             open.run();
             return;
         }
@@ -2578,7 +2632,9 @@ public final class BrowserActivity extends ComponentActivity {
         // Match the root's safe-area padding so tiles occupy the bottom search bar's slot.
         dragActionSlot = new FrameLayout(this);
         int extraHeight = ui.dp(10);
-        var slot = new FrameLayout.LayoutParams(-1, toolbar.getHeight() + extraHeight, Gravity.BOTTOM);
+        boolean fromSidebar = screen == Screen.PAGE && workspaceSidebar.isShown();
+        int slotWidth = fromSidebar ? workspaceSidebar.getWidth() : -1;
+        var slot = new FrameLayout.LayoutParams(slotWidth, toolbar.getHeight() + extraHeight, Gravity.BOTTOM | Gravity.START);
         slot.bottomMargin = root.getPaddingBottom();
         slot.leftMargin = root.getPaddingLeft();
         slot.rightMargin = root.getPaddingRight();
@@ -2592,10 +2648,10 @@ public final class BrowserActivity extends ComponentActivity {
             if (event.getLocalState() != drag) return false;
             trackTabDrag(view, event);
             switch (event.getAction()) {
-                case DragEvent.ACTION_DRAG_LOCATION -> highlightOpenTabs(isOverOpenTabs(drag, event.getY()));
+                case DragEvent.ACTION_DRAG_LOCATION -> highlightOpenTabs(isOverOpenTabs(drag, event.getX(), event.getY()));
                 case DragEvent.ACTION_DRAG_EXITED -> highlightOpenTabs(false);
                 case DragEvent.ACTION_DROP -> {
-                    if (isOverOpenTabs(drag, event.getY())) finishTabDrag(() -> {
+                    if (isOverOpenTabs(drag, event.getX(), event.getY())) finishTabDrag(() -> {
                         if (makeOpenTab(drag) != null) {
                             snapshotTabs();
                             saveAndRefresh();
@@ -2611,12 +2667,14 @@ public final class BrowserActivity extends ComponentActivity {
         } else finishTabDrag(drag.more());
     }
 
-    private boolean isOverOpenTabs(TabDrag drag, float y) {
+    private boolean isOverOpenTabs(TabDrag drag, float x, float y) {
         if (drag.item() == null || openTabsStart == null || drag.space() != currentSpace()) return false;
         int[] location = new int[2];
         openTabsStart.getLocationInWindow(location);
         int start = location[1] - ui.dp(8);
+        int left = location[0], right = left + openTabsStart.getWidth();
         browserFrame.getLocationInWindow(location);
+        if (screen == Screen.PAGE && (x + location[0] < left || x + location[0] > right)) return false;
         return y + location[1] >= start;
     }
 
@@ -3939,6 +3997,8 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void renderAppearance() {
         LinearLayout body = settingsPage("Look and feel", Screen.SETTINGS);
+        choose(body, R.drawable.ic_layout, "Workspace sidebar", "workspaceSidebar",
+                "Automatic on tablets", "On wide windows", "Off");
         body.addView(section("Browser theme"));
         LinearLayout themes = ui.row();
         themes.setPadding(0, 0, 0, ui.dp(6));
