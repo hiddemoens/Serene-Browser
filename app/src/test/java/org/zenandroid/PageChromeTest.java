@@ -188,6 +188,8 @@ public class PageChromeTest {
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
         grid.layout(0, 0, 600, grid.getMeasuredHeight());
         assertEquals(62, grid.getChildAt(0).getHeight());
+        assertEquals(144, grid.getChildAt(0).getWidth());
+        assertEquals(145, grid.getChildAt(1).getWidth());
         assertEquals(grid.getChildAt(0).getTop(), grid.getChildAt(1).getTop());
         assertTrue(grid.getChildAt(1).getLeft() >= grid.getChildAt(0).getRight());
     }

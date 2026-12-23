@@ -2298,6 +2298,23 @@ public final class BrowserActivity extends ComponentActivity {
             super(context);
             setColumnCount(columns);
         }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            if (View.MeasureSpec.getMode(widthSpec) == View.MeasureSpec.EXACTLY) {
+                int width = View.MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight();
+                int columns = getColumnCount();
+                int gap = getChildCount() > 1
+                        ? ((GridLayout.LayoutParams) getChildAt(1).getLayoutParams()).getMarginStart() : 0;
+                if (getChildCount() == 1) gap = ((GridLayout.LayoutParams) getChildAt(0).getLayoutParams()).bottomMargin;
+                int available = Math.max(0, width - gap * (columns - 1));
+                for (int i = 0; i < getChildCount(); i++) {
+                    int column = i % columns;
+                    getChildAt(i).getLayoutParams().width = available * (column + 1) / columns
+                            - available * column / columns;
+                }
+            }
+            super.onMeasure(widthSpec, heightSpec);
+        }
     }
 
     private void addEssentials(LinearLayout list, Space space, ArrayList<Shortcut> tiles, SpaceTabs owner,
@@ -2350,7 +2367,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     static GridLayout.LayoutParams essentialTileSize(int index, int columns, int height, int spacing) {
         GridLayout.LayoutParams size = new GridLayout.LayoutParams(
-                GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f));
+                GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED));
         size.width = 0;
         size.height = height;
         size.setMarginStart(index % columns == 0 ? 0 : spacing);
