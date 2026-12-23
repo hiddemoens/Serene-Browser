@@ -4694,13 +4694,21 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void choose(LinearLayout body, int icon, String title, String key, String... values) {
+        chooseWithDescription(body, icon, title, key, null, values);
+    }
+
+    private void chooseWithDescription(LinearLayout body, int icon, String title, String key,
+                                       String description, String... values) {
         int selected = prefs.choice(key);
-        body.addView(settingRow(icon, title, values[selected], () ->
-                popup(icon, title).setSingleChoiceItems(values, selected, (dialog, index) -> {
-                    if (index != selected) haptic();
-                    prefs.choose(key, index);
-                    refreshPreferences(key);
-                }).show()));
+        body.addView(settingRow(icon, title, values[selected], () -> {
+            ZenDialog dialog = popup(icon, title);
+            if (description != null) dialog.setMessage(description);
+            dialog.setSingleChoiceItems(values, selected, (window, index) -> {
+                if (index != selected) haptic();
+                prefs.choose(key, index);
+                refreshPreferences(key);
+            }).show();
+        }));
     }
 
     private void toggle(LinearLayout body, int icon, String title, String subtitle, String key, boolean fallback) {
@@ -5171,7 +5179,10 @@ public final class BrowserActivity extends ComponentActivity {
     private void renderPrivacy() {
         LinearLayout body = settingsPage("Privacy and security", Screen.SETTINGS);
         body.addView(section("Protection"));
-        choose(body, R.drawable.ic_shield, "Tracking protection", "tracking", "Standard", "Strict");
+        chooseWithDescription(body, R.drawable.ic_shield, "Tracking protection", "tracking",
+                "Standard blocks known trackers while keeping most sites working.\n\n"
+                        + "Strict blocks a wider range of trackers. Some site features may stop working.",
+                "Standard", "Strict");
         choose(body, R.drawable.ic_globe, "Cross-site cookies", "cookies", "Isolate by site", "Block third-party cookies");
         toggle(body, R.drawable.ic_lock, "HTTPS-Only Mode", "Require encrypted connections for websites", "https", false);
         toggle(body, R.drawable.ic_eye, "Global Privacy Control", "Ask sites not to sell or share your data", "gpc", false);

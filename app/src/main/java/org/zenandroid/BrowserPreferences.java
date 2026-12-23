@@ -115,12 +115,14 @@ final class BrowserPreferences {
         settings.setAllowInsecureConnections(enabled("https", false)
                 ? GeckoRuntimeSettings.HTTPS_ONLY : GeckoRuntimeSettings.ALLOW_ALL);
         boolean strict = choice("tracking") == 1;
+        int cookieBehavior = choice("cookies") == 1 ? ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY
+                : ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS;
         settings.getContentBlocking()
                 .setAntiTracking(strict ? ContentBlocking.AntiTracking.STRICT : ContentBlocking.AntiTracking.DEFAULT)
                 .setEnhancedTrackingProtectionLevel(strict ? ContentBlocking.EtpLevel.STRICT : ContentBlocking.EtpLevel.DEFAULT)
                 .setEnhancedTrackingProtectionCategory(strict ? ContentBlocking.EtpCategory.STRICT : ContentBlocking.EtpCategory.STANDARD)
-                .setCookieBehavior(choice("cookies") == 1 ? ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY
-                        : ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS);
+                .setCookieBehavior(cookieBehavior)
+                .setCookieBehaviorPrivateMode(cookieBehavior);
     }
 
     void applySession(GeckoSession session, boolean desktop) {
