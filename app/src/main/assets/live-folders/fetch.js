@@ -78,6 +78,7 @@ if (window === window.top && ["http:", "https:"].includes(location.protocol) &&
     } catch (error) {
       if (active) port.postMessage({error: message.preview
         ? (abort.signal.aborted ? "Preview timed out. Try again."
+          : message.preview === "GMAIL" ? "Gmail’s unread mail feed could not be loaded. Open the pinned tab to view your inbox."
           : "Could not load the preview. Check your sign-in and access in this Container.")
         : error.name === "AbortError" ? "Live Folder refresh timed out. Try again." : error.message});
     } finally {

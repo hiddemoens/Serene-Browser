@@ -12,6 +12,8 @@ record ExternalAppLink(Intent intent, Uri fallback, boolean webLink) {
         String scheme = target.getScheme();
         if (scheme == null) return null;
         boolean webLink = isWebScheme(scheme);
+        if (webLink && ("github.com".equalsIgnoreCase(target.getHost())
+                || "www.github.com".equalsIgnoreCase(target.getHost()))) return null;
         String packageName = null;
         Uri fallback = null;
         if ("intent".equals(scheme)) {

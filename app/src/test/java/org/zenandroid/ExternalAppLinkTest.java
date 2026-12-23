@@ -37,6 +37,12 @@ public class ExternalAppLinkTest {
                 link.intent().getFlags());
     }
 
+    @Test public void githubWebLinksStayInGecko() {
+        assertNull(ExternalAppLink.parse("https://github.com/example/project/pull/42"));
+        assertNull(ExternalAppLink.parse("https://www.GitHub.com/example/project"));
+        assertTrue(ExternalAppLink.parse("https://github.com.example.test/project").webLink());
+    }
+
     @Test public void internalTargetsAndNonWebFallbacksAreRejected() {
         assertNull(ExternalAppLink.parse("intent://secret#Intent;scheme=content;end"));
         assertNull(ExternalAppLink.parse("intent://callback#Intent;scheme=examplebank"));

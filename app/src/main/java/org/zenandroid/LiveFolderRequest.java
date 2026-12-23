@@ -1,7 +1,9 @@
 package org.zenandroid;
 
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -51,8 +53,9 @@ final class LiveFolderRequest implements WebExtension.MessageDelegate, WebExtens
         String label = preview == null ? "Live Folder" : preview.provider().label;
         timeout = () -> finish(null, label + " request timed out. Try again.");
         boolean calendar = preview != null && preview.provider() == PinIntegrations.Provider.CALENDAR;
+        boolean gmail = preview != null && preview.provider() == PinIntegrations.Provider.GMAIL;
         var settings = new GeckoSessionSettings.Builder().contextId(container);
-        if (calendar) settings.userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP)
+        if (calendar || gmail) settings.userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP)
                 .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_DESKTOP);
         session = new GeckoSession(settings.build());
         session.getSettings().setAllowJavascript(calendar);
@@ -60,7 +63,9 @@ final class LiveFolderRequest implements WebExtension.MessageDelegate, WebExtens
             @Override public GeckoResult<AllowOrDeny> onLoadRequest(GeckoSession session, LoadRequest request) {
                 boolean allowed = page.equals(request.uri);
                 if (preview != null && request.isRedirect && !allowed) {
-                    handler.post(() -> finish(null, "Open the pinned tab and sign in to " + label + " in this Container."));
+                    String error = gmail ? gmailRedirectMessage(request.uri)
+                            : "Open the pinned tab and sign in to " + label + " in this Container.";
+                    handler.post(() -> finish(null, error));
                 } else if (preview == null && !github && request.isRedirect) {
                     try {
                         LiveFolders.webAddress(request.uri);
@@ -74,7 +79,8 @@ final class LiveFolderRequest implements WebExtension.MessageDelegate, WebExtens
         });
         session.setProgressDelegate(new GeckoSession.ProgressDelegate() {
             @Override public void onPageStop(GeckoSession session, boolean success) {
-                if (!success) finish(null, "Could not load " + label + ". Check your sign-in in this Container.");
+                if (!success) finish(null, gmail ? "Could not load Gmail Peek. Try again."
+                        : "Could not load " + label + ". Check your sign-in in this Container.");
             }
         });
         handler.postDelayed(timeout, 30000);
@@ -85,6 +91,16 @@ final class LiveFolderRequest implements WebExtension.MessageDelegate, WebExtens
             session.open(runtime);
             session.loadUri(page);
         }), failure -> handler.post(() -> finish(null, "Could not start the " + label + " request. Try again.")));
+    }
+
+    private static String gmailRedirectMessage(String address) {
+        Uri destination = Uri.parse(address);
+        if ("https".equals(destination.getScheme()) && "accounts.google.com".equals(destination.getHost())) {
+            Log.d("ZenAndroid", "Gmail Peek redirected to Google Accounts");
+            return "Open the pinned tab and sign in to Gmail in this Container.";
+        }
+        Log.d("ZenAndroid", "Gmail Peek received an unexpected page redirect");
+        return "Gmail redirected the preview to an unexpected page. Open the pinned tab to view your inbox.";
     }
 
     @Override public void onConnect(WebExtension.Port port) {
