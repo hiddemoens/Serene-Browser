@@ -6264,7 +6264,6 @@ public final class BrowserActivity extends ComponentActivity {
                             updateWorkspaceSidebar();
                             if (toolbar.getParent() == content) toolbar.setBackground(backdrop());
                             addressIcon.setColorFilter(accent());
-                            if (!workspaceSidebar.isShown()) root.setBackground(backdrop());
                         }
                         if (!automatic && error == null) toast("Synced " + count + (count == 1 ? " Space" : " Spaces"));
                     } catch (org.json.JSONException invalid) {
