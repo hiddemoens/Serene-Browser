@@ -156,6 +156,7 @@ public final class BrowserActivity extends ComponentActivity {
         Integer siteColor;
         boolean canGoBack;
         boolean canGoForward;
+        TabOpener opener;
         GeckoSession.SessionState sessionState;
         WebsiteApp installableApp;
         WebsiteApp launchedApp;
@@ -174,6 +175,8 @@ public final class BrowserActivity extends ComponentActivity {
             return tiles.stream().anyMatch(tile -> tile.id().equals(id) && tile.containerId().equals(containerId));
         }
     }
+
+    private record TabOpener(String spaceId, String tabId) {}
 
     static final class ToolbarScroll {
         private float anchor;
@@ -1165,6 +1168,7 @@ public final class BrowserActivity extends ComponentActivity {
                 String context = containerId.equals(space.containerId) ? destination.containerId : containerId;
                 SpaceTabs destinationTabs = restoreRoutingDestination(destination);
                 Tab child = createTab(destination, uri, context);
+                child.opener = new TabOpener(space.id, tab.id);
                 destinationTabs.tabs.add(child);
                 if (foregroundTab) {
                     closeFinder();
@@ -7255,6 +7259,24 @@ public final class BrowserActivity extends ComponentActivity {
         root.requestFocus();
     }
 
+    private boolean returnToTabOpener(Tab tab) {
+        TabOpener opener = tab.opener;
+        if (opener == null) return false;
+        Space currentSpace = currentSpace();
+        Space space = currentSpace.id.equals(opener.spaceId()) ? currentSpace
+                : privateSpace == null ? spaceById(opener.spaceId()) : null;
+        if (space == null || spaceLocks.requiresUnlock(space)) return false;
+        SpaceTabs owner = sessions.get(space.id);
+        if (owner == null) return false;
+        Tab parent = owner.tabs.stream().filter(item -> item.id.equals(opener.tabId())).findFirst().orElse(null);
+        if (parent == null || parent == tab) return false;
+        if (space != currentSpace) store.active = space;
+        select(parent);
+        if (space != currentSpace) show(Screen.PAGE);
+        snapshotTabs();
+        return true;
+    }
+
     private void navigateBack() {
         if (pinPreview != null) {
             dismissPinPreview();
@@ -7288,7 +7310,7 @@ public final class BrowserActivity extends ComponentActivity {
             }
             case PAGE -> {
                 if (current().canGoBack) current().session.goBack();
-                else show(Screen.SPACE);
+                else if (!returnToTabOpener(current())) show(Screen.SPACE);
             }
         }
     }
