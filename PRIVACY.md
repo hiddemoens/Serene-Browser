@@ -18,6 +18,10 @@ Pairing with desktop Zen uses the Google Play services code scanner when you cho
 
 On sites and devices where passkeys are available, Android and the chosen credential provider handle passkey selection and user verification. Zen Android does not receive passkey private keys.
 
+## Website notifications
+
+When Background Web Push is enabled under **Settings → Privacy and security**, Zen registers with Firebase Cloud Messaging when you first subscribe to a website’s notifications. The push service uses a device registration token and subscription identifiers to route encrypted messages. The website sends messages to the subscription URL, and Zen decrypts the message on your device for the website’s service worker. Use **Page menu → Site permissions** to change a site’s notification permission. You can also turn off Zen notifications in Android settings. [Firebase privacy information](https://firebase.google.com/support/privacy)
+
 ## Updates and support
 
 Zen Android contacts GitHub to check for releases and to download updates you choose. You can turn off automatic checks in **Settings → App updates**. GitHub handles these requests and repository activity under its own privacy statement. [GitHub General Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)

@@ -23,6 +23,8 @@ internal class WebsitePush(
 ) : WebPushDelegate {
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
+    @Volatile var isEnabled = false
+        private set
     private var currentToken: String? = null
     private val manager: PushManager by lazy(LazyThreadSafetyMode.NONE) {
         MozillaSync.get(app).initialize()
@@ -38,20 +40,26 @@ internal class WebsitePush(
         )
     }
 
-    fun start() {
-        // Fresh installs only register with Firebase when a site subscribes.
-        if (firebase.isAutoInitEnabled) {
-            firebase.token.addOnSuccessListener(::updateToken)
-            firebase.token.addOnFailureListener(::reportFailure)
+    fun setEnabled(enabled: Boolean) {
+        val changed = isEnabled != enabled
+        isEnabled = enabled
+        if (!enabled) {
+            firebase.isAutoInitEnabled = false
+        } else if (changed && File(app.filesDir, "website-push.sqlite").isFile) {
+            firebase.isAutoInitEnabled = true
+            firebase.token.addOnSuccessListener(::updateToken).addOnFailureListener(::reportFailure)
         }
     }
 
     fun updateToken(token: String) {
         worker.execute {
+            if (!isEnabled) return@execute
             try {
                 register(token)
                 manager.verifyConnection(false).forEach { subscription ->
-                    main.post { app.runtime.webPushController.onSubscriptionChanged(subscription.scope) }
+                    main.post {
+                        if (isEnabled) app.runtime.webPushController.onSubscriptionChanged(subscription.scope)
+                    }
                 }
             } catch (failure: Exception) {
                 reportFailure(failure)
@@ -68,10 +76,12 @@ internal class WebsitePush(
 
     fun receive(data: Map<String, String>) {
         worker.execute {
+            if (!isEnabled) return@execute
             try {
                 val message = manager.decrypt(data)
                 val bytes = message.result.toByteArray()
                 main.post {
+                    if (!isEnabled) return@post
                     val controller = app.runtime.webPushController
                     if (bytes.isEmpty()) controller.onPushEvent(message.scope)
                     else controller.onPushEvent(message.scope, bytes)
@@ -83,23 +93,38 @@ internal class WebsitePush(
     }
 
     override fun onSubscribe(scope: String, appServerKey: ByteArray?): GeckoResult<WebPushSubscription> {
+        if (!isEnabled) return GeckoResult.fromValue(null)
         val result = GeckoResult<WebPushSubscription>()
-        firebase.isAutoInitEnabled = true
         firebase.token.addOnSuccessListener { token ->
             complete(result) {
+                if (!isEnabled) return@complete null
                 register(token)
                 val key = appServerKey?.let { Base64.encodeToString(it, BASE64_FLAGS) }.orEmpty()
-                manager.subscribe(scope, key).toGecko(scope, appServerKey)
+                val subscription = manager.subscribe(scope, key).toGecko(scope, appServerKey)
+                main.post {
+                    if (isEnabled) firebase.isAutoInitEnabled = true
+                }
+                subscription.takeIf { isEnabled }
             }
         }.addOnFailureListener { result.completeExceptionally(it) }
         return result
     }
 
     override fun onGetSubscription(scope: String): GeckoResult<WebPushSubscription> =
-        complete(GeckoResult()) { manager.getSubscription(scope)?.toGecko(scope, null) }
+        complete(GeckoResult()) {
+            if (isEnabled) manager.getSubscription(scope)?.toGecko(scope, null) else null
+        }
 
     override fun onUnsubscribe(scope: String): GeckoResult<Void> = complete(GeckoResult()) {
         manager.unsubscribe(scope)
+        null
+    }
+
+    fun clearSubscriptions(): GeckoResult<Void> = complete(GeckoResult()) {
+        if (File(app.filesDir, "website-push.sqlite").isFile) {
+            manager.unsubscribeAll()
+            firebase.isAutoInitEnabled = false
+        }
         null
     }
 

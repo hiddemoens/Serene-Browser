@@ -4,6 +4,9 @@ import android.app.ActivityManager
 import android.app.Application
 import android.os.Build
 import android.os.Process
+import android.util.Log
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailabilityLight
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.messaging.FirebaseMessaging
@@ -13,17 +16,21 @@ class ZenApplication : Application() {
     internal var websitePush: WebsitePush? = null
         private set
 
-    val runtime: GeckoRuntime by lazy(LazyThreadSafetyMode.NONE) {
+    private val browserRuntime = lazy(LazyThreadSafetyMode.NONE) {
         GeckoRuntime.create(this).also {
             it.setWebNotificationDelegate(WebsiteNotifications(this))
-            websitePush?.let(it.webPushController::setDelegate)
+            it.webPushController.setDelegate(websitePush?.takeIf { push -> push.isEnabled })
         }
     }
 
+    val runtime: GeckoRuntime get() = browserRuntime.value
+
     override fun onCreate() {
         super.onCreate()
-        if (BuildConfig.ZEN_PUSH_HOST.isEmpty() || !inMainProcess()) return
+        if (inMainProcess()) refreshWebsitePush()
+    }
 
+    private fun firebaseMessaging(): FirebaseMessaging {
         val options = FirebaseOptions.Builder()
             .setApplicationId(BuildConfig.ZEN_FIREBASE_APP_ID)
             .setApiKey(BuildConfig.ZEN_FIREBASE_API_KEY)
@@ -33,8 +40,40 @@ class ZenApplication : Application() {
         if (FirebaseApp.getApps(this).none { it.name == FirebaseApp.DEFAULT_APP_NAME }) {
             FirebaseApp.initializeApp(this, options)
         }
-        websitePush = WebsitePush(this, FirebaseMessaging.getInstance()).also { it.start() }
+        return FirebaseMessaging.getInstance()
     }
+
+    fun refreshWebsitePush(): Boolean {
+        val available = BuildConfig.ZEN_PUSH_HOST.isNotEmpty() && try {
+            GoogleApiAvailabilityLight.getInstance().isGooglePlayServicesAvailable(this) == ConnectionResult.SUCCESS
+        } catch (_: RuntimeException) {
+            false
+        } catch (_: LinkageError) {
+            false
+        }
+        try {
+            if (available && websitePush == null) websitePush = WebsitePush(this, firebaseMessaging())
+            websitePush?.setEnabled(available && BrowserPreferences(this).enabled(WEBSITE_PUSH_PREF, false))
+            if (browserRuntime.isInitialized()) {
+                runtime.webPushController.setDelegate(websitePush?.takeIf { it.isEnabled })
+            }
+            return available && websitePush != null
+        } catch (failure: RuntimeException) {
+            Log.w("ZenWebPush", failure.javaClass.simpleName)
+        } catch (failure: LinkageError) {
+            Log.w("ZenWebPush", failure.javaClass.simpleName)
+        }
+        websitePush = null
+        if (browserRuntime.isInitialized()) runtime.webPushController.setDelegate(null)
+        return false
+    }
+
+    companion object {
+        const val WEBSITE_PUSH_PREF = "backgroundWebPush"
+    }
+
+    fun clearWebsitePushSubscriptions() = websitePush?.clearSubscriptions()
+        ?: org.mozilla.geckoview.GeckoResult.fromValue<Void>(null)
 
     private fun inMainProcess(): Boolean {
         val name = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

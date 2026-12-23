@@ -69,6 +69,7 @@ import com.google.mlkit.vision.barcode.common.Barcode;
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions;
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning;
 
+import org.mozilla.geckoview.AllowOrDeny;
 import org.mozilla.geckoview.GeckoResult;
 import org.mozilla.geckoview.GeckoRuntime;
 import org.mozilla.geckoview.GeckoSession;
@@ -716,6 +717,30 @@ public final class BrowserActivity extends ComponentActivity {
             }
         });
         session.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
+            @Override public GeckoResult<AllowOrDeny> onLoadRequest(
+                    GeckoSession session, LoadRequest request) {
+                if (activeWebsiteSession() != session || linkPreview != null || request.isDirectNavigation
+                        || (!request.hasUserGesture && !request.isRedirect)) return null;
+                ExternalAppLink link = ExternalAppLink.parse(request.uri);
+                if (link == null) return null;
+                if (link.webLink()) {
+                    if (!request.hasUserGesture || !startExternalApp(link.intent())) return null;
+                } else if (request.hasUserGesture) {
+                    if (!startExternalApp(link.intent())) showAppLinkFallback(session, link);
+                } else {
+                    root.post(() -> {
+                        if (activeWebsiteSession() != session || linkPreview != null) return;
+                        popup(R.drawable.ic_globe, "Open external app?")
+                                .cancelButton("Cancel").confirm("Open app", false, () -> {
+                                    if (activeWebsiteSession() == session && !startExternalApp(link.intent())) {
+                                        showAppLinkFallback(session, link);
+                                    }
+                                }).show();
+                    });
+                }
+                return GeckoResult.fromValue(AllowOrDeny.DENY);
+            }
+
             @Override public void onLocationChange(GeckoSession session, String url,
                     java.util.List<GeckoSession.PermissionDelegate.ContentPermission> permissions,
                     Boolean hasUserGesture) {
@@ -967,6 +992,8 @@ public final class BrowserActivity extends ComponentActivity {
 
     @Override protected void onStart() {
         super.onStart();
+        if (screen == Screen.PRIVACY) show(Screen.PRIVACY);
+        else ((ZenApplication) getApplication()).refreshWebsitePush();
         if (privateSpace == null) updates.start(prefs.enabled("updateChecks", true));
         foreground = true;
         if (firstStart || changesPending || System.currentTimeMillis() - sync.getLastSync() >= 300000L)
@@ -2038,6 +2065,11 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void refreshPreferences(String key) {
+        if (ZenApplication.WEBSITE_PUSH_PREF.equals(key)) {
+            ((ZenApplication) getApplication()).refreshWebsitePush();
+            show(screen);
+            return;
+        }
         ui.light = prefs.light(this);
         prefs.applyRuntime(runtime);
         for (SpaceTabs owner : sessions.values()) {
@@ -2168,6 +2200,27 @@ public final class BrowserActivity extends ComponentActivity {
                 && getPackageName().equals(browser.activityInfo.packageName);
     }
 
+    private boolean startExternalApp(Intent intent) {
+        // An intent URL can name this browser as its target.
+        if (getPackageName().equals(intent.getPackage())) return false;
+        try {
+            startActivity(intent);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            return false;
+        }
+    }
+
+    private void showAppLinkFallback(GeckoSession session, ExternalAppLink link) {
+        if (link.fallback() == null) {
+            toast("No app can open this link");
+        } else {
+            root.post(() -> {
+                if (activeWebsiteSession() == session) session.loadUri(link.fallback().toString());
+            });
+        }
+    }
+
     private void requestDefaultBrowser() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             RoleManager roles = getSystemService(RoleManager.class);
@@ -2195,6 +2248,12 @@ public final class BrowserActivity extends ComponentActivity {
         choose(body, R.drawable.ic_globe, "Cross-site cookies", "cookies", "Isolate by site", "Block third-party cookies");
         toggle(body, R.drawable.ic_lock, "HTTPS-Only Mode", "Require encrypted connections for websites", "https", false);
         toggle(body, R.drawable.ic_eye, "Global Privacy Control", "Ask sites not to sell or share your data", "gpc", false);
+        if (((ZenApplication) getApplication()).refreshWebsitePush()) {
+            body.addView(section("Website notifications"));
+            toggle(body, R.drawable.zen_picker_bell, "Background Web Push",
+                    "Receive notifications from allowed sites via Google Play services",
+                    ZenApplication.WEBSITE_PUSH_PREF, false);
+        }
         body.addView(section("On this device"));
         toggle(body, R.drawable.ic_history, "Remember history", sync.getHistoryEnabled()
                 ? "Save visited pages here and in Mozilla Sync" : "Save visited pages in the local library", "history", true);
@@ -2252,7 +2311,12 @@ public final class BrowserActivity extends ComponentActivity {
                     long flags = selected[1] ? org.mozilla.geckoview.StorageController.ClearFlags.ALL_CACHES : 0;
                     if (selected[2]) flags |= org.mozilla.geckoview.StorageController.ClearFlags.SITE_DATA;
                     if (flags != 0) runtime.getStorageController().clearData(flags)
-                            .accept(ignored -> toast("Browsing data deleted"), error -> toast("Could not clear site data"));
+                            .accept(ignored -> {
+                                if (selected[2]) ((ZenApplication) getApplication()).clearWebsitePushSubscriptions()
+                                        .accept(done -> toast("Browsing data deleted"),
+                                                error -> toast("Browsing data deleted. Could not clear push subscriptions."));
+                                else toast("Browsing data deleted");
+                            }, error -> toast("Could not clear site data"));
                     else if (selected[0]) toast("Local history cleared");
                 }).show();
     }
