@@ -100,6 +100,7 @@ final class WorkspaceStore {
         final java.util.Set<String> unloadedTabs = new java.util.HashSet<>();
         int selected;
         boolean starter;
+        boolean locked;
         String icon = "";
         JSONObject theme;
         int[] gradient = new int[0];
@@ -160,6 +161,7 @@ final class WorkspaceStore {
                     TabSplit.read(state.optJSONArray("splits"), space.splits);
                     loadSplitEssentials(space, state.optJSONArray("splitEssentials"));
                     space.selected = state.optInt("selected");
+                    space.locked = state.optBoolean("locked");
                 }
                 loadShortcuts(history, data.optJSONArray("history"));
                 loadShortcuts(bookmarks, data.optJSONArray("bookmarks"));
@@ -235,7 +237,7 @@ final class WorkspaceStore {
     }
 
     boolean demoSpace(Space space) {
-        if (!space.starter || !space.pages.isEmpty() || !space.splitEssentials.isEmpty() || !space.pins.isEmpty() || !space.folders.folders.isEmpty() || desktopOwner(space.id) != null || !space.icon.isEmpty()) {
+        if (!space.starter || space.locked || !space.pages.isEmpty() || !space.splitEssentials.isEmpty() || !space.pins.isEmpty() || !space.folders.folders.isEmpty() || desktopOwner(space.id) != null || !space.icon.isEmpty()) {
             return false;
         }
         Container container = container(space.containerId);
@@ -441,7 +443,7 @@ final class WorkspaceStore {
                         .put("splitEssentials", saveSplitEssentials(space))
                         .put("tabStates", new JSONObject(space.tabStates))
                         .put("unloadedTabs", new JSONArray(space.unloadedTabs))
-                        .put("selected", space.selected));
+                        .put("selected", space.selected).put("locked", space.locked));
             }
             preferences.edit().putString("layout", data.toString()).putString("search", searchEngine).apply();
         } catch (JSONException failure) {

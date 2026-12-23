@@ -188,6 +188,10 @@ public final class BrowserActivity extends ComponentActivity {
     private record RoutingPort(Space space, Tab tab) {}
     private final Map<WebExtension.Port, RoutingPort> routingPorts = new HashMap<>();
 
+    private final SpaceLocks spaceLocks = new SpaceLocks();
+    private final Runnable idleSpaceLock = this::lockSpacesNow;
+    private CancellationSignal spaceAuthentication;
+
     private final HashMap<String, SpaceTabs> sessions = new HashMap<>();
     private WorkspaceStore store;
     private ZenChrome ui;
@@ -497,7 +501,8 @@ public final class BrowserActivity extends ComponentActivity {
         boolean page = next == Screen.PAGE;
         boolean top = prefs.choice("toolbar") == 1;
         boolean standalone = page && current() != null && current().standalone();
-        toolbar.setVisibility(fullscreenSession == null && !standalone && (page || next == Screen.SPACE)
+        toolbar.setVisibility(!spaceLocks.requiresUnlock(currentSpace()) && fullscreenSession == null
+                && !standalone && (page || next == Screen.SPACE)
                 ? View.VISIBLE : View.GONE);
         spaceButton.setVisibility(page ? View.VISIBLE : View.GONE);
         pageMenu.setVisibility(page ? View.VISIBLE : View.GONE);
@@ -679,7 +684,7 @@ public final class BrowserActivity extends ComponentActivity {
         discardPrivate();
         restoreSpace();
         show(Screen.SPACE);
-        getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        updateSpaceCaptureProtection();
     }
 
     @Override protected void onNewIntent(android.content.Intent intent) {
@@ -696,6 +701,10 @@ public final class BrowserActivity extends ComponentActivity {
         Space route = launched == null ? routingTarget(link, true) : null;
         if (route != null) {
             openRoutedTab(route, link, route.containerId);
+            return;
+        }
+        if (spaceLocks.requiresUnlock(currentSpace())) {
+            unlockSpace(currentSpace(), () -> openExternal(intent));
             return;
         }
         openTab(link, currentSpace().containerId);
@@ -792,13 +801,18 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private GeckoSession activeWebsiteSession() {
-        return foreground && screen == Screen.PAGE && current() != null ? current().session : null;
+        return foreground && screen == Screen.PAGE && !spaceLocks.requiresUnlock(currentSpace()) && current() != null
+                ? current().session : null;
     }
 
     private void openTab(String url, String containerId) {
         Space space = currentSpace();
         Tab tab = createTab(space, url, space == privateSpace ? space.containerId : containerId);
         tabs().tabs.add(tab);
+        if (spaceLocks.requiresUnlock(space)) {
+            tabs().selected = tab;
+            return;
+        }
         tab.session.open(runtime);
         select(tab);
         if (!BLANK.equals(url)) tab.session.loadUri(url);
@@ -820,6 +834,10 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void openRoutedTab(Space space, String url, String container) {
+        if (spaceLocks.requiresUnlock(space)) {
+            unlockSpace(space, () -> openRoutedTab(space, url, container));
+            return;
+        }
         boolean switched = space != store.active;
         if (switched) {
             restoreRoutingDestination(space);
@@ -1006,6 +1024,8 @@ public final class BrowserActivity extends ComponentActivity {
                 }
                 Space route = space == privateSpace || tab.standalone() ? null : routingTarget(uri, false);
                 Space destination = route == null ? space : route;
+                // Leave Gecko's original request in its source Space when authentication would be needed.
+                if (spaceLocks.requiresUnlock(destination)) destination = space;
                 String context = containerId.equals(space.containerId) ? destination.containerId : containerId;
                 SpaceTabs destinationTabs = restoreRoutingDestination(destination);
                 Tab child = createTab(destination, uri, context);
@@ -1265,6 +1285,10 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void select(Tab tab) {
+        if (spaceLocks.requiresUnlock(currentSpace())) {
+            tabs().selected = tab;
+            return;
+        }
         loadTab(tab);
         attachTab(tab);
     }
@@ -1275,6 +1299,12 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void updatePanes(boolean showSplit) {
+        if (spaceLocks.requiresUnlock(currentSpace())) {
+            releasePanes();
+            browser = firstPane;
+            panes.configure(null, accent());
+            return;
+        }
         Tab active = current();
         TabSplit split = showSplit && fullscreenSession == null ? splitFor(active) : null;
         Tab first = split == null ? active : findTab(split.first());
@@ -1539,7 +1569,7 @@ public final class BrowserActivity extends ComponentActivity {
         else ((ZenApplication) getApplication()).refreshWebsitePush();
         if (privateSpace == null) updates.start(prefs.enabled("updateChecks", true));
         foreground = true;
-        liveFolders.setActive(privateSpace == null);
+        liveFolders.setActive(privateSpace == null && !spaceLocks.requiresUnlock(store.active));
         if (firstStart || changesPending || System.currentTimeMillis() - sync.getLastSync() >= 300000L)
             scheduleSync(1500L);
         firstStart = false;
@@ -1574,8 +1604,56 @@ public final class BrowserActivity extends ComponentActivity {
         websiteDownloads.resume();
     }
 
+    @Override public void onUserInteraction() {
+        super.onUserInteraction();
+        armSpaceLock();
+    }
+
+    private void armSpaceLock() {
+        root.removeCallbacks(idleSpaceLock);
+        if (foreground && spaceLocks.hasUnlocked()) root.postDelayed(idleSpaceLock, SpaceLocks.IDLE_TIMEOUT_MS);
+    }
+
+    private void updateSpaceCaptureProtection() {
+        int flag = android.view.WindowManager.LayoutParams.FLAG_SECURE;
+        if (privateSpace != null || currentSpace().locked) getWindow().addFlags(flag);
+        else getWindow().clearFlags(flag);
+    }
+
+    private void lockSpacesNow() {
+        root.removeCallbacks(idleSpaceLock);
+        if (!spaceLocks.lockAll() || !spaceLocks.requiresUnlock(currentSpace())) return;
+        hideKeyboard();
+        dismissPageContextMenu();
+        show(Screen.SPACE);
+    }
+
+    private void authenticateSpace(String title, Runnable authenticated) {
+        if (spaceAuthentication != null) return;
+        KeyguardManager keyguard = getSystemService(KeyguardManager.class);
+        if (keyguard == null || !keyguard.isDeviceSecure()) {
+            toast("Set an Android screen lock to lock Spaces");
+            return;
+        }
+        spaceAuthentication = new CancellationSignal();
+        authenticateFormFill(spaceAuthentication, title, success -> {
+            spaceAuthentication = null;
+            if (success && !isFinishing() && !isDestroyed()) authenticated.run();
+        });
+    }
+
+    private void unlockSpace(Space space, Runnable afterUnlock) {
+        authenticateSpace("Unlock " + space.name, () -> {
+            if (!store.spaces.contains(space)) return;
+            spaceLocks.unlockAll(store.spaces);
+            armSpaceLock();
+            afterUnlock.run();
+        });
+    }
+
     @Override protected void onStop() {
         foreground = false;
+        lockSpacesNow();
         liveFolders.setActive(false);
         if (pageMorph != null) pageMorph.cancel();
         if (searchBarMorph != null) searchBarMorph.cancel();
@@ -1609,6 +1687,11 @@ public final class BrowserActivity extends ComponentActivity {
     private record SearchBarFrame(Bitmap image, Rect bounds) {}
 
     private void show(Screen next, PageReturn pageReturn) {
+        if (next == Screen.PAGE && spaceLocks.requiresUnlock(currentSpace())) {
+            show(Screen.SPACE);
+            return;
+        }
+        updateSpaceCaptureProtection();
         if (next == Screen.PAGE && current() != null && !current().session.isOpen()) select(current());
         if (tabDrag != null && next == Screen.SPACE) return;
         if (tabDrag != null) finishTabDrag(null);
@@ -1631,7 +1714,7 @@ public final class BrowserActivity extends ComponentActivity {
         }
         liveFolderViews.clear();
         reconcileLiveFolderOwnership();
-        liveFolders.setActive(foreground && privateSpace == null);
+        liveFolders.setActive(foreground && privateSpace == null && !spaceLocks.requiresUnlock(store.active));
         int color = accent();
         if (next != Screen.PAGE) {
             root.setBackground(backdrop(next == Screen.SPACE
@@ -1794,6 +1877,16 @@ public final class BrowserActivity extends ComponentActivity {
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         list.addView(heading);
+        if (spaceLocks.requiresUnlock(space) || space.locked && space != currentSpace()) {
+            View unlock = settingRow(R.drawable.ic_lock, "Unlock Space", "Confirm your Android screen lock",
+                    () -> unlockSpace(space, () -> {
+                        if (currentSpace() != space) return;
+                        restoreSpace();
+                        show(Screen.SPACE);
+                    }));
+            list.addView(unlock);
+            return unlock;
+        }
         if (!privateMode) {
             onLongPress(heading, () -> createTabFolder(space, TabFolders.ROOT));
             onLongPress(list, () -> createTabFolder(space, TabFolders.ROOT));
@@ -4798,9 +4891,16 @@ public final class BrowserActivity extends ComponentActivity {
         LinearLayout body = settingsPage("Spaces", Screen.SETTINGS);
         body.addView(settingRow(R.drawable.ic_globe, "Space Routing", null, () -> show(Screen.ROUTING)));
         for (Space space : store.spaces) {
-            body.addView(settingRow(spaceImage(space, accent()), space.name, store.containerName(space.containerId) + " container",
+            String detail = store.containerName(space.containerId) + " container";
+            if (space.locked) detail += " · Screen lock";
+            body.addView(settingRow(spaceImage(space, accent()), space.name, detail,
                     () -> editSpace(space), ui.icon(R.drawable.ic_next, MUTED, null, null)));
         }
+        if (spaceLocks.hasUnlocked())
+            body.addView(settingRow(R.drawable.ic_lock, "Lock Spaces now", null, () -> {
+                lockSpacesNow();
+                if (screen == Screen.SPACES) show(screen);
+            }));
         body.addView(settingRow(R.drawable.ic_plus, "New Space", null, this::createSpace));
     }
 
@@ -4911,9 +5011,9 @@ public final class BrowserActivity extends ComponentActivity {
         haptic();
         popup(spaceIcon(space), space.name)
                 .icons(R.drawable.ic_type, R.drawable.ic_space, R.drawable.ic_palette, R.drawable.ic_container,
-                        R.drawable.ic_close, R.drawable.ic_trash)
+                        R.drawable.ic_close, R.drawable.ic_trash, R.drawable.ic_lock)
                 .setItems(new String[]{"Rename Space", "Change icon", "Edit Space theme", "Default Container", "Unload Space",
-                                "Delete Space"},
+                                "Delete Space", space.locked ? "Turn off Space lock" : "Protect with screen lock"},
                         (dialog, index) -> {
                             switch (index) {
                                 case 0 -> askName("Rename Space", space.name, name -> {
@@ -4929,8 +5029,38 @@ public final class BrowserActivity extends ComponentActivity {
                                 case 3 -> chooseDefault(space);
                                 case 4 -> confirmUnload(space, null);
                                 case 5 -> confirmDeleteSpace(space);
+                                case 6 -> changeSpaceLock(space);
                             }
                         }).show();
+    }
+
+    private void changeSpaceLock(Space space) {
+        if (space.locked) {
+            authenticateSpace("Turn off Space lock", () -> {
+                if (!store.spaces.contains(space)) return;
+                space.locked = false;
+                spaceLocks.forget(space);
+                store.save();
+                show(Screen.SPACES);
+            });
+        } else {
+            KeyguardManager keyguard = getSystemService(KeyguardManager.class);
+            if (keyguard == null || !keyguard.isDeviceSecure()) {
+                toast("Set an Android screen lock to lock Spaces");
+                return;
+            }
+            popup(R.drawable.ic_lock, "Protect " + space.name + "?")
+                    .setMessage("Hide this Space’s tabs until you confirm your Android screen lock. "
+                            + "Spaces relock when you leave Zen or after five minutes of inactivity.")
+                    .cancelButton("Cancel").confirm("Protect Space", false, () -> {
+                        if (!store.spaces.contains(space)) return;
+                        space.locked = true;
+                        spaceLocks.markUnlocked(space);
+                        armSpaceLock();
+                        store.save();
+                        show(Screen.SPACES);
+                    }).show();
+        }
     }
 
     private void confirmDeleteSpace(Space space) {
@@ -4957,6 +5087,7 @@ public final class BrowserActivity extends ComponentActivity {
                         toast("Keep at least one Space");
                         return;
                     }
+                    spaceLocks.forget(space);
                     prefs.removeSpaceOverrides(space);
                     liveFolders.reconcile();
                     if (privateSpace == null && deletingActive) restoreSpace();
@@ -5382,6 +5513,13 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void openShortcut(Shortcut item, boolean essential) {
+        if (spaceLocks.requiresUnlock(currentSpace())) {
+            Space space = currentSpace();
+            unlockSpace(space, () -> {
+                if (currentSpace() == space) openShortcut(item, essential);
+            });
+            return;
+        }
         haptic();
         SpaceTabs owner = tabs();
         Tab tab = owner.essentialTab(item);
@@ -5620,7 +5758,7 @@ public final class BrowserActivity extends ComponentActivity {
             case HISTORY, BOOKMARKS, PASSWORDS, DOWNLOADS -> show(libraryBack);
             case SPACE -> {
                 if (privateSpace != null) leavePrivate();
-                else if (!BLANK.equals(current().url)) show(Screen.PAGE);
+                else if (!spaceLocks.requiresUnlock(currentSpace()) && !BLANK.equals(current().url)) show(Screen.PAGE);
                 else finish();
             }
             case PAGE -> {
@@ -5631,6 +5769,8 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     @Override protected void onDestroy() {
+        root.removeCallbacks(idleSpaceLock);
+        if (spaceAuthentication != null) spaceAuthentication.cancel();
         liveFolders.close();
         for (WebExtension.Port port : new ArrayList<>(routingPorts.keySet())) port.disconnect();
         routingPorts.clear();
