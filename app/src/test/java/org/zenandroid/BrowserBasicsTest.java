@@ -71,14 +71,23 @@ public class BrowserBasicsTest {
     }
 
     @Test public void deferredDownloadWritesAndOpensSavedDocument() throws Exception {
+        checkDownload(null);
+    }
+
+    @Test public void privateDownloadStaysAvailableUntilSessionEnds() throws Exception {
+        checkDownload("private-test-session");
+    }
+
+    private void checkDownload(String privateSession) throws Exception {
         try (var controller = Robolectric.buildActivity(ComponentActivity.class).create()) {
             var activity = controller.get();
             var downloads = new WebsiteDownloads(activity, message -> {}, rebuild -> {});
             controller.start().resume().visible();
+            if (privateSession != null) downloads.beginPrivateSession(privateSession);
             var shadow = shadowOf(activity);
             byte[] content = {42, 43};
             downloads.save(new WebResponse.Builder("https://example.test/document.txt")
-                    .header("Content-Type", "text/plain").body(new ByteArrayInputStream(content)).build(), false);
+                    .header("Content-Type", "text/plain").body(new ByteArrayInputStream(content)).build(), privateSession);
             assertNull(shadow.peekNextStartedActivityForResult());
             downloads.resume();
             var picker = shadow.getNextStartedActivityForResult();
@@ -106,6 +115,12 @@ public class BrowserBasicsTest {
             assertEquals(Intent.ACTION_VIEW, opened.getAction());
             assertEquals(target, opened.getData());
             assertTrue((opened.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
+            if (privateSession != null) {
+                assertTrue(activity.getSharedPreferences("websiteDownloads", Activity.MODE_PRIVATE).getAll().isEmpty());
+                downloads.endPrivateSession();
+                assertTrue(downloads.entries().isEmpty());
+                assertArrayEquals(content, output.toByteArray());
+            }
             downloads.close();
         }
     }
