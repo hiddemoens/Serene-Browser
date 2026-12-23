@@ -1188,6 +1188,8 @@ public final class BrowserActivity extends ComponentActivity {
                     == Configuration.ORIENTATION_LANDSCAPE ? "vsep" : "hsep");
             if (tab.loadSucceeded && isWebUrl(tab.url)) rememberVisit(tab);
         } : null);
+        if (currentSpace().locked)
+            preview.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         linkPreview = preview;
         preview.setOnDismissListener(dialog -> {
             if (linkPreview == preview) linkPreview = null;
@@ -5360,6 +5362,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private <T extends ZenPanel> T trackPanel(T panel) {
+        if (currentSpace().locked) panel.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         dismissSheet();
         panel.onClose(() -> { if (sheet == panel) sheet = null; });
         sheet = panel;
