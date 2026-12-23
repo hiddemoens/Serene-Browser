@@ -52,7 +52,7 @@ public class SpaceThemeEditorTest {
         var background = new SpaceBackdrop(space.color, space.gradient, false, false, null);
         var sheet = new ZenSheet(activity, ui, ZenChrome.TEXT, background, false, false,
                 new View(activity), "Work theme");
-        new SpaceThemeEditor(sheet, space.color, space.gradient, space.texture, space, false, saved::add);
+        new SpaceThemeEditor(sheet, space.color, space.gradient, space.texture, space, false, view -> {}, saved::add);
         sheet.show();
         return sheet;
     }

@@ -11,13 +11,13 @@ import android.graphics.RadialGradient;
 import android.graphics.Shader;
 import android.os.Build;
 import android.os.Bundle;
-import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.SeekBar;
 
+import java.util.function.Consumer;
 import java.util.function.DoubleConsumer;
 import java.util.function.IntConsumer;
 
@@ -28,6 +28,7 @@ final class TextureDial extends View {
     private static final int STEPS = 16;
     private final ZenChrome ui;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Consumer<View> haptic;
     private final DoubleConsumer strengthChanged;
     private final IntConsumer cycle;
     private SpaceTexture texture = SpaceTexture.NONE;
@@ -35,9 +36,10 @@ final class TextureDial extends View {
     private boolean turning;
     private float downX;
 
-    TextureDial(Context context, ZenChrome ui, DoubleConsumer strengthChanged, IntConsumer cycle) {
+    TextureDial(Context context, ZenChrome ui, Consumer<View> haptic, DoubleConsumer strengthChanged, IntConsumer cycle) {
         super(context);
         this.ui = ui;
+        this.haptic = haptic;
         this.strengthChanged = strengthChanged;
         this.cycle = cycle;
         setContentDescription("Texture dial");
@@ -121,13 +123,13 @@ final class TextureDial extends View {
     private void setStrength(float value) {
         if (value == texture.strength()) return;
         strengthChanged.accept(value);
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        haptic.accept(this);
     }
 
     @Override public boolean performClick() {
         super.performClick();
         cycle.accept(1);
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        haptic.accept(this);
         return true;
     }
 

@@ -1,3 +1,9 @@
+import com.android.build.api.artifact.SingleArtifact
+import java.nio.charset.StandardCharsets
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
 plugins {
     id 'com.android.application'
 }
@@ -18,6 +24,24 @@ android {
         def sourceUrl = "https://github.com/${sourceRepository}"
         if (sourceRevision) sourceUrl += "/tree/${sourceRevision}"
         buildConfigField 'String', 'SOURCE_URL', '"' + sourceUrl + '"'
+
+        def pushFields = [
+            'ZEN_PUSH_HOST', 'ZEN_PUSH_ROUTE', 'ZEN_FIREBASE_APP_ID',
+            'ZEN_FIREBASE_API_KEY', 'ZEN_FIREBASE_PROJECT_ID', 'ZEN_FIREBASE_SENDER_ID'
+        ]
+        def pushValues = pushFields.collectEntries { name ->
+            [ (name): providers.environmentVariable(name).orElse('').get().trim() ]
+        }
+        if (pushValues.any { it.value } && pushValues.any { !it.value }) {
+            throw new GradleException('Web Push configuration is incomplete. Set all ZEN_PUSH and ZEN_FIREBASE fields.')
+        }
+        if (pushValues.ZEN_PUSH_HOST && !(pushValues.ZEN_PUSH_HOST ==~ /[A-Za-z0-9][A-Za-z0-9.-]+/)) {
+            throw new GradleException('ZEN_PUSH_HOST must be an HTTPS host name without a scheme, port or path.')
+        }
+        if (pushValues.ZEN_PUSH_ROUTE && !(pushValues.ZEN_PUSH_ROUTE ==~ /[A-Za-z0-9_-]+/)) {
+            throw new GradleException('ZEN_PUSH_ROUTE must be an Autopush routing identifier.')
+        }
+        pushValues.each { name, value -> buildConfigField 'String', name, groovy.json.JsonOutput.toJson(value) }
     }
 
     // Keep local development builds universal. Publish one standalone APK per GeckoView ABI.
@@ -50,6 +74,8 @@ dependencies {
     implementation 'org.mozilla.appservices:places:162.0'
     implementation 'org.mozilla.appservices:autofill:162.0'
     implementation 'org.mozilla.appservices:logins:162.0'
+    implementation 'org.mozilla.appservices:push:162.0'
+    implementation 'com.google.firebase:firebase-messaging:25.0.2'
     implementation 'org.mozilla.appservices:db-crypto:162.0'
     implementation 'org.mozilla.appservices:viaduct:162.0'
     implementation 'org.mozilla.components:lib-fetch-httpurlconnection:162.0.2'
@@ -61,4 +87,80 @@ dependencies {
 // GeckoView includes Glean's native implementation in libxul.
 configurations.configureEach {
     exclude group: 'org.mozilla.telemetry', module: 'glean-native'
+}
+
+@CacheableTask
+abstract class PatchGeckoDatePicker extends DefaultTask {
+    @InputDirectory
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getInputDirectory()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDirectory()
+
+    @Inject
+    abstract FileSystemOperations getFiles()
+
+    @TaskAction
+    void patch() {
+        File source = inputDirectory.file("omni.ja").get().asFile
+        if (!source.isFile()) throw new GradleException("Missing GeckoView omni.ja")
+
+        // GeckoView bug 2105966. On Android the input already handles the bubbling click.
+        // Leave the button listener in place on platforms that do not register the input listener.
+        String widget = "chrome/toolkit/content/global/elements/datetimebox.js"
+        String original = '''    this.mPickerButton.addEventListener(
+      "click",
+      this,
+      { mozSystemGroup: true },
+      false
+    );'''
+        String patched = '''    if (!this.showPickerOnClick) {
+      this.mPickerButton.addEventListener(
+        "click",
+        this,
+        { mozSystemGroup: true },
+        false
+      );
+    }'''
+
+        files.sync {
+            from(inputDirectory) { exclude("omni.ja") }
+            into(outputDirectory)
+        }
+        new ZipFile(source).withCloseable { archive ->
+            def entry = archive.getEntry(widget)
+            if (entry == null) throw new GradleException("Missing GeckoView date/time widget")
+            String js = archive.getInputStream(entry).withCloseable {
+                new String(it.readAllBytes(), StandardCharsets.UTF_8)
+            }
+            if (js.count(original) != 1) {
+                throw new GradleException("GeckoView date/time widget changed. Recheck bug 2105966 before updating GeckoView.")
+            }
+            byte[] updated = js.replace(original, patched).getBytes(StandardCharsets.UTF_8)
+            File target = outputDirectory.file("omni.ja").get().asFile
+            new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(target))).withCloseable { output ->
+                archive.entries().each { item ->
+                    def copy = new ZipEntry(item.name)
+                    copy.time = item.time
+                    if (item.name != widget && item.method == ZipEntry.STORED) {
+                        copy.method = ZipEntry.STORED
+                        copy.size = item.size
+                        copy.crc = item.crc
+                    }
+                    output.putNextEntry(copy)
+                    if (item.name == widget) output.write(updated)
+                    else archive.getInputStream(item).withCloseable { it.transferTo(output) }
+                    output.closeEntry()
+                }
+            }
+        }
+    }
+}
+
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    def task = tasks.register("patch${variant.name.capitalize()}GeckoDatePicker", PatchGeckoDatePicker)
+    variant.artifacts.use(task)
+        .wiredWithDirectories({ it.inputDirectory }, { it.outputDirectory })
+        .toTransform(SingleArtifact.ASSETS.INSTANCE)
 }

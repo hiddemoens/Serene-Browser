@@ -2,15 +2,9 @@ package org.zenandroid;
 
 import static org.zenandroid.ZenChrome.*;
 
-import android.content.res.ColorStateList;
-import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.ColorFilter;
 import android.graphics.Outline;
 import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.PixelFormat;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
@@ -40,8 +34,7 @@ final class SpaceThemeEditor {
     private final OrbColorPad pad;
     private final View add;
     private final View remove;
-    private final SeekBar brightness;
-    private final WaveTrack wave;
+    private final WaveSlider brightness;
     private final TextureDial dial;
     private final TextView textureLabel;
     private final TextView save;
@@ -61,7 +54,7 @@ final class SpaceThemeEditor {
     private Paint texturePaint;
 
     SpaceThemeEditor(ZenSheet sheet, int palette, int[] colors, SpaceTexture texture, WorkspaceStore.Space space,
-                     boolean hasOverrides, Consumer<Edits> onSave) {
+                     boolean hasOverrides, Consumer<View> haptic, Consumer<Edits> onSave) {
         ui = sheet.ui;
         this.palette = palette;
         spacePalette = space.color;
@@ -83,6 +76,7 @@ final class SpaceThemeEditor {
             @Override public void select(int index) {
                 if (selected == index) return;
                 selected = index;
+                haptic.accept(preview);
                 loadColor();
                 refresh();
             }
@@ -97,10 +91,16 @@ final class SpaceThemeEditor {
         preview.addView(pad, padSize);
         LinearLayout actions = ui.row();
         actions.setBackground(ui.surface(ui.light ? 0x9affffff : 0x700f0d16, 24));
-        remove = button("−", Color.TRANSPARENT, this::removeColor);
+        remove = button("−", Color.TRANSPARENT, () -> {
+            haptic.accept(preview);
+            removeColor();
+        });
         remove.setContentDescription("Remove selected color");
         actions.addView(remove, ui.dp(48), ui.dp(46));
-        add = ui.icon(R.drawable.ic_plus, TEXT, "Add color", this::addColor);
+        add = ui.icon(R.drawable.ic_plus, TEXT, "Add color", () -> {
+            haptic.accept(preview);
+            addColor();
+        });
         actions.addView(add, ui.dp(48), ui.dp(46));
         FrameLayout.LayoutParams actionsSize = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         actionsSize.bottomMargin = ui.dp(8);
@@ -122,6 +122,7 @@ final class SpaceThemeEditor {
             target.addView(orb, new FrameLayout.LayoutParams(ui.dp(27), ui.dp(27), Gravity.CENTER));
             target.setContentDescription(PRESET_NAMES[i]);
             ui.action(target, Color.TRANSPARENT, 20, () -> {
+                haptic.accept(target);
                 replaceColors(preset);
                 colorsEdited = true;
                 loadColor();
@@ -133,33 +134,35 @@ final class SpaceThemeEditor {
         TextView brightnessLabel = ui.text("Brightness", 13, MUTED);
         brightnessLabel.setPadding(ui.dp(9), ui.dp(6), 0, 0);
         colorControls.addView(brightnessLabel);
-        brightness = new SeekBar(body.getContext());
+        brightness = new WaveSlider(body.getContext(), ui, ui.resolve(TEXT));
         brightness.setMax(100);
         brightness.setContentDescription("Brightness");
-        int thumbOffset = ui.dp(2.5f);
-        GradientDrawable thumb = new GradientDrawable();
-        thumb.setColor(ui.resolve(TEXT));
-        thumb.setSize(thumbOffset * 2, ui.dp(22));
-        thumb.setCornerRadius(thumbOffset);
-        brightness.setThumb(thumb);
-        brightness.setThumbOffset(thumbOffset);
-        brightness.setThumbTintList(ColorStateList.valueOf(ui.resolve(TEXT)));
-        wave = new WaveTrack(ui.resolve(LINE));
-        brightness.setProgressDrawable(wave);
         brightness.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private int start;
+            private boolean dragging;
+
             @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
                 if (!fromUser) return;
                 hsv[2] = value / 100f;
                 changeColor();
+                if (!dragging) haptic.accept(bar);
             }
-            @Override public void onStartTrackingTouch(SeekBar bar) {}
-            @Override public void onStopTrackingTouch(SeekBar bar) {}
+
+            @Override public void onStartTrackingTouch(SeekBar bar) {
+                dragging = true;
+                start = bar.getProgress();
+            }
+
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                dragging = false;
+                if (bar.getProgress() != start) haptic.accept(bar);
+            }
         });
         colorControls.addView(brightness, -1, ui.dp(42));
 
         LinearLayout textureControls = ui.column();
         textureControls.setGravity(Gravity.CENTER_HORIZONTAL);
-        dial = new TextureDial(body.getContext(), ui, value -> {
+        dial = new TextureDial(body.getContext(), ui, haptic, value -> {
             if (textureIndex == 0 && value > 0) textureIndex = 1;
             textureStrength = (float) value;
             textureEdited = true;
@@ -284,8 +287,7 @@ final class SpaceThemeEditor {
         add.setAlpha(add.isEnabled() ? 1f : .35f);
         remove.setAlpha(remove.isEnabled() ? 1f : .35f);
         brightness.setProgress(Math.round(hsv[2] * 100));
-        wave.update(Color.HSVToColor(new float[]{hsv[0], hsv[1], 1}),
-                brightness.getProgress() / (float) brightness.getMax());
+        brightness.setWaveColor(Color.HSVToColor(new float[]{hsv[0], hsv[1], 1}));
         dial.showTexture(texture, TEXTURE_NAMES[textureIndex]);
         textureLabel.setText(textureIndex == 0 ? "Texture: None"
                 : TEXTURE_NAMES[textureIndex] + " · " + Math.round(texture.strength() * 100) + "%");
@@ -293,45 +295,4 @@ final class SpaceThemeEditor {
         save.setAlpha(save.isEnabled() ? 1f : .45f);
     }
 
-    private final class WaveTrack extends Drawable {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path path = new Path();
-        private final int trackColor;
-        private int color;
-        private float fraction;
-
-        WaveTrack(int trackColor) { this.trackColor = trackColor; }
-
-        void update(int color, float fraction) {
-            this.color = color;
-            this.fraction = fraction;
-            invalidateSelf();
-        }
-
-        @Override public void draw(Canvas canvas) {
-            var bounds = getBounds();
-            float w = bounds.width();
-            float y = bounds.exactCenterY();
-            path.rewind();
-            path.moveTo(bounds.left, y);
-            for (int i = 1; i <= 96; i++) {
-                float x = i / 96f;
-                path.lineTo(bounds.left + w * x, y + ui.dp(4) * (float) Math.sin(x * Math.PI * 8));
-            }
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(ui.dp(3));
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setColor(trackColor);
-            canvas.drawPath(path, paint);
-            canvas.save();
-            canvas.clipRect(bounds.left, y - ui.dp(7), bounds.left + w * fraction, y + ui.dp(7));
-            paint.setColor(color);
-            canvas.drawPath(path, paint);
-            canvas.restore();
-        }
-
-        @Override public void setAlpha(int alpha) {}
-        @Override public void setColorFilter(ColorFilter filter) {}
-        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
-    }
 }

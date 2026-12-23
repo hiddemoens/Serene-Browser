@@ -5,7 +5,7 @@ import static org.robolectric.Shadows.shadowOf;
 import static org.robolectric.util.ReflectionHelpers.callConstructor;
 import static org.robolectric.util.ReflectionHelpers.ClassParameter.from;
 
-import android.app.Activity;
+import androidx.activity.ComponentActivity;
 import android.content.Context;
 import android.os.Looper;
 import android.view.View;
@@ -54,8 +54,8 @@ public class LoginPromptsTest {
     }
 
     @Test public void notNowSkipsPasswordFillUntilLeavingOrReloadingPage() {
-        try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
-            Activity activity = controller.get();
+        try (var controller = Robolectric.buildActivity(ComponentActivity.class).create()) {
+            ComponentActivity activity = controller.get();
             activity.getSharedPreferences("mozilla", Context.MODE_PRIVATE).edit()
                     .putString("account", "test").putString("wrappedLoginKey", "test").commit();
             GeckoSession tab = new GeckoSession();
@@ -65,13 +65,14 @@ public class LoginPromptsTest {
             var unlock = new AtomicReference<Consumer<Boolean>>();
             ZenChrome ui = new ZenChrome(activity);
             var sync = callConstructor(MozillaSync.class, from(Context.class, activity.getApplicationContext()));
-            LoginPrompts prompts = new LoginPrompts(sync, active::get, url::get, title -> {
+            LoginPrompts prompts = new LoginPrompts(activity, title -> null, view -> {}, sync, active::get, url::get, title -> {
                 ZenSheet sheet = new ZenSheet(activity, ui, ZenChrome.TEXT,
                         new SpaceBackdrop(0, new int[0], false, false, null), false, true,
                         new View(activity), title);
                 sheets.add(sheet);
                 return sheet;
-            }, (cancel, done) -> unlock.set(done), (type, saved) -> fail("No save was selected"));
+            }, (cancel, done) -> unlock.set(done), (type, saved) -> fail("No save was selected"), () -> true, () -> false, (cancel, done) -> done.accept(false));
+            controller.start().resume().visible();
             var login = new Autocomplete.LoginEntry.Builder()
                     .guid("login").origin(ORIGIN).username("user").password("example").build();
             var fill = new Autocomplete.LoginSelectOption[]{new Autocomplete.LoginSelectOption(login)};

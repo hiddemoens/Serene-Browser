@@ -51,15 +51,19 @@ final class PageView extends GeckoView {
     }
 
     Integer topEdgeColor() {
+        Bitmap sample = captureViewport(15, 32);
+        if (sample == null) return null;
+        try {
+            return topEdgeColor(sample);
+        } finally {
+            sample.recycle();
+        }
+    }
+
+    Bitmap captureViewport(int width, int height) {
         for (int i = 0; i < getChildCount(); i++) {
             if (getChildAt(i) instanceof TextureView texture && texture.isAvailable()) {
-                Bitmap sample = texture.getBitmap(15, 32);
-                if (sample == null) return null;
-                try {
-                    return topEdgeColor(sample);
-                } finally {
-                    sample.recycle();
-                }
+                return texture.getBitmap(width, height);
             }
         }
         return null;

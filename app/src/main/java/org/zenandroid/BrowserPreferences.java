@@ -32,6 +32,15 @@ final class BrowserPreferences {
         };
     }
 
+    int hapticStrength() {
+        int previous = switch (choice("haptics")) {
+            case 1 -> 7;
+            case 2 -> 0;
+            default -> 3;
+        };
+        return prefs.getInt("hapticStrength", previous);
+    }
+
     int columns() { return switch (choice("columns")) { case 1 -> 3; case 2 -> 5; default -> 4; }; }
     int palette(WorkspaceStore.Space space) {
         int override = choice("palette." + space.id);

@@ -23,6 +23,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.util.function.Consumer;
+import java.util.function.IntPredicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -43,17 +44,19 @@ final class ZenDialog extends ZenPanel {
         danger = ui.light ? 0xff9f2939 : 0xffffb1ae;
         body.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(16));
         header = ui.row();
-        header.setPadding(ui.dp(3), 0, 0, ui.dp(12));
-        ImageView mark = ui.icon(icon, accent, null, null);
-        mark.setBackground(ui.surface(TILE, 14));
-        header.addView(mark, ui.dp(40), ui.dp(40));
-        TextView heading = ui.title(title, 19);
-        heading.setPadding(ui.dp(12), ui.dp(4), 0, ui.dp(4));
-        heading.setMaxLines(3);
-        heading.setEllipsize(TextUtils.TruncateAt.END);
-        androidx.core.view.ViewCompat.setAccessibilityHeading(heading, true);
-        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-        body.addView(header);
+        if (title != null && !title.trim().isEmpty()) {
+            header.setPadding(ui.dp(3), 0, 0, ui.dp(12));
+            ImageView mark = ui.icon(icon, accent, null, null);
+            mark.setBackground(ui.surface(TILE, 14));
+            header.addView(mark, ui.dp(40), ui.dp(40));
+            TextView heading = ui.title(title, 19);
+            heading.setPadding(ui.dp(12), ui.dp(4), 0, ui.dp(4));
+            heading.setMaxLines(3);
+            heading.setEllipsize(TextUtils.TruncateAt.END);
+            androidx.core.view.ViewCompat.setAccessibilityHeading(heading, true);
+            header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+            body.addView(header);
+        }
         actions = ui.row();
         actions.setPadding(0, ui.dp(16), 0, 0);
     }
@@ -111,17 +114,37 @@ final class ZenDialog extends ZenPanel {
     }
 
     ZenDialog setSingleChoiceItems(String[] labels, int selected, DialogInterface.OnClickListener listener) {
+        return addSingleChoiceItems(labels, selected, index -> true, null, listener);
+    }
+
+    ZenDialog setWebsiteChoiceItems(String[] labels, int selected, IntPredicate enabled,
+                                    Consumer<View> selectionFeedback, DialogInterface.OnClickListener listener) {
+        return addSingleChoiceItems(labels, selected, enabled, selectionFeedback, listener);
+    }
+
+    private ZenDialog addSingleChoiceItems(String[] labels, int selected, IntPredicate enabled,
+                                           Consumer<View> selectionFeedback,
+                                           DialogInterface.OnClickListener listener) {
         for (int i = 0; i < labels.length; i++) {
             int index = i;
             LinearLayout row = option(labels[i], i);
+            if (selectionFeedback != null) {
+                row.setMinimumHeight(ui.dp(48));
+                row.setPadding(ui.dp(12), ui.dp(5), ui.dp(10), ui.dp(5));
+            }
             if (i == selected) {
                 row.setSelected(true);
                 row.addView(ui.icon(R.drawable.ic_check, accent, null, null), ui.dp(28), ui.dp(28));
             }
             ui.action(row, i == selected ? SELECTED : Color.TRANSPARENT, 15, () -> {
+                if (selectionFeedback != null) selectionFeedback.accept(row);
                 dismiss();
                 listener.onClick(this, index);
             });
+            if (!enabled.test(i)) {
+                row.setEnabled(false);
+                row.setAlpha(.42f);
+            }
         }
         return this;
     }
@@ -172,6 +195,10 @@ final class ZenDialog extends ZenPanel {
 
     ZenDialog setMultiChoiceItems(String[] labels, boolean[] selected) {
         selections = selected;
+        return setMultiChoiceItems(labels, selected, index -> true);
+    }
+
+    ZenDialog setMultiChoiceItems(String[] labels, boolean[] selected, IntPredicate enabled) {
         for (int i = 0; i < labels.length; i++) {
             int index = i;
             LinearLayout row = option(labels[i], i);
@@ -191,6 +218,10 @@ final class ZenDialog extends ZenPanel {
                 updatePrimary();
             });
             check(tick, selected[i]);
+            if (!enabled.test(i)) {
+                row.setEnabled(false);
+                row.setAlpha(.42f);
+            }
         }
         return this;
     }
@@ -231,6 +262,14 @@ final class ZenDialog extends ZenPanel {
 
     ZenDialog cancelButton(String label) {
         button(label, TILE, this::cancel);
+        return this;
+    }
+
+    ZenDialog secondaryButton(String label, Runnable action) {
+        button(label, TILE, () -> {
+            action.run();
+            dismiss();
+        });
         return this;
     }
 

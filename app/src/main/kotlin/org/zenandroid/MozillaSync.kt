@@ -107,7 +107,7 @@ class MozillaSync private constructor(private val context: Context) {
         get() = prefs.getBoolean("automatic", true)
         set(value) { prefs.edit().putBoolean("automatic", value).apply() }
 
-    private fun initialize() {
+    @Synchronized internal fun initialize() {
         if (!networkingReady) {
             AppServicesInitializer.init(AppServicesInitializer.Config(null))
             RustHttpConfig.setClient(lazy { HttpURLConnectionClient() })
@@ -263,6 +263,49 @@ class MozillaSync private constructor(private val context: Context) {
                 prefs.edit().putString("addressesStatus", "On · Changes waiting to sync").apply()
                 true
             } catch (_: Exception) { false }
+            main.post { done.accept(success) }
+        }
+    }
+
+    private var savedCards: SavedCards? = null
+
+    private fun cardStore(create: Boolean): SavedCards? {
+        savedCards?.let { return it }
+        val local = context.getSharedPreferences("saved-cards", Context.MODE_PRIVATE)
+        val wrapped = local.getString("key", null) ?: if (create) {
+            protect(createKey()).also { check(local.edit().putString("key", it).commit()) }
+        } else return null
+        initialize()
+        return SavedCards(context, reveal(wrapped)).also { savedCards = it }
+    }
+
+    fun cardCandidates(done: Consumer<Array<Autocomplete.CreditCard>>) {
+        worker.execute {
+            val result = try { cardStore(false)?.candidates() } catch (_: Exception) { null }
+            main.post { done.accept(result ?: emptyArray()) }
+        }
+    }
+
+    fun resolveCard(id: String, done: Consumer<Autocomplete.CreditCard?>) {
+        worker.execute {
+            val result = try { cardStore(false)?.get(id) } catch (_: Exception) { null }
+            main.post { done.accept(result) }
+        }
+    }
+
+    fun saveCard(card: Autocomplete.CreditCard, done: Consumer<Boolean>) {
+        worker.execute {
+            val success = try {
+                checkNotNull(cardStore(true)).save(card)
+                true
+            } catch (_: Exception) { false }
+            main.post { done.accept(success) }
+        }
+    }
+
+    fun removeCard(id: String, done: Consumer<Boolean>) {
+        worker.execute {
+            val success = try { cardStore(false)?.remove(id) == true } catch (_: Exception) { false }
             main.post { done.accept(success) }
         }
     }
