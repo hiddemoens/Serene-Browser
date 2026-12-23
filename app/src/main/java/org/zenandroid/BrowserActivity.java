@@ -2384,6 +2384,8 @@ public final class BrowserActivity extends ComponentActivity {
         header.addView(logo, new LinearLayout.LayoutParams(0, ui.dp(31), 1));
         if (!spaceLocks.requiresUnlock(space))
             header.addView(ui.icon(R.drawable.ic_search, TEXT, "Search tabs", this::openTabSearch), square(48));
+        if (privateSpace == null)
+            header.addView(ui.icon(R.drawable.ic_history, TEXT, "History", () -> openLibrary(Screen.HISTORY)), square(48));
         header.addView(ui.icon(R.drawable.ic_downloads, TEXT, "Downloads", this::openDownloads), square(48));
         header.addView(ui.icon(R.drawable.ic_settings, TEXT, "Settings", this::openSettings), square(48));
         host.addView(header, 0);
@@ -2506,10 +2508,6 @@ public final class BrowserActivity extends ComponentActivity {
             TextView privateHelp = ui.text("Swipe right to end this session and clear private site data.", 14, MUTED);
             privateHelp.setPadding(ui.dp(7), ui.dp(10), ui.dp(7), ui.dp(10));
             list.addView(privateHelp);
-        }
-        if (!privateMode && !space.recentlyClosed.isEmpty()) {
-            list.addView(settingRow(R.drawable.ic_history, "Recently closed tabs", null,
-                    withHaptic(() -> showRecentlyClosed(space))));
         }
         return newTab;
     }
