@@ -247,6 +247,7 @@ public final class BrowserActivity extends ComponentActivity {
     private PageView firstPane, secondPane;
     private SplitPaneLayout panes;
     private ZenPanel sheet;
+    private PinPreview pinPreview;
     private PageContextMenu pageContextMenu;
     private LinkPreview linkPreview;
     private ImageView addressIcon;
@@ -679,6 +680,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
+        dismissPinPreview();
         clearSidebarSwipe();
         if (workspaceSidebar.getVisibility() == View.VISIBLE || workspaceSidebarWidth() > 0) updateWorkspaceSidebar();
         sizePageBar();
@@ -4593,7 +4595,7 @@ public final class BrowserActivity extends ComponentActivity {
         body.addView(settingRow(R.drawable.ic_sliders, "Browsing and search", null, () -> show(Screen.BROWSING)));
         body.addView(settingRow(R.drawable.ic_shield, "Privacy and security", null, () -> show(Screen.PRIVACY)));
         body.addView(settingRow(R.drawable.ic_globe, "Site settings", null, () -> show(Screen.SITES)));
-        body.addView(settingRow(R.drawable.zen_picker_logo_github, "Integrations", null, () -> show(Screen.INTEGRATIONS)));
+        body.addView(settingRow(R.drawable.zen_picker_extension_puzzle, "Integrations", "Previews for supported pinned tabs", () -> show(Screen.INTEGRATIONS)));
         body.addView(settingRow(R.drawable.ic_downloads, "Layout and settings backup", null, this::showBackupOptions));
         addDivider(body, 10);
         body.addView(section("Workspace"));
@@ -4717,30 +4719,31 @@ public final class BrowserActivity extends ComponentActivity {
         var target = PinIntegrations.match(url);
         if (target == null || !prefs.enabled(target.provider().pref, false)) return null;
         String label = "Preview " + target.provider().label + (target.pull() == null ? "" : " " + target.title());
-        View button = ui.icon(R.drawable.ic_eye, TEXT, label, withHaptic(() -> showPinPreview(space, target, container, open)));
+        View button = ui.icon(R.drawable.ic_eye, TEXT, label, null);
+        ui.action(button, Color.TRANSPARENT, 14, () -> {
+            haptic();
+            showPinPreview(button, space, target, container, open);
+        });
         button.setTooltipText(label);
         return button;
     }
 
-    private void showPinPreview(Space space, PinIntegrations.Target target, String container, Runnable open) {
+    private void showPinPreview(View anchor, Space space, PinIntegrations.Target target, String container, Runnable open) {
         if (privateSpace != null || currentSpace() != space || spaceLocks.requiresUnlock(space)) return;
         var provider = target.provider();
         if (provider == PinIntegrations.Provider.CALENDAR && !prefs.enabled("javascript", true)) {
             toast("Google Calendar previews need JavaScript. Enable it in Site settings or open the pinned tab.");
             return;
         }
-        ZenDialog dialog = popup(provider.icon, target.title());
-        TextView details = ui.text("Loading from " + provider.label + "…", 15, TEXT);
-        details.setPadding(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(4));
-        details.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        dialog.body.addView(details);
-        LinearLayout items = ui.column();
-        dialog.body.addView(items);
-        dialog.cancelButton("Close").confirm(target.openLabel(), false, open).show();
-        var request = LiveFolderRequest.preview(runtime, container, target, (responses, error) -> {
-            if (sheet != dialog || !dialog.isShowing()) return;
+        dismissSheet();
+        PinPreview preview = new PinPreview(anchor, target, open);
+        pinPreview = preview;
+        browserFrame.addView(preview, new FrameLayout.LayoutParams(-1, -1));
+        preview.place();
+        preview.request = LiveFolderRequest.preview(runtime, container, target, (responses, error) -> {
+            if (pinPreview != preview) return;
             if (error != null) {
-                details.setText(error);
+                preview.showMessage(error);
                 return;
             }
             new Thread(() -> {
@@ -4750,29 +4753,163 @@ public final class BrowserActivity extends ComponentActivity {
                 } catch (org.json.JSONException invalid) {
                     android.util.Log.w("ZenAndroid", "Could not read " + provider.label + " preview");
                     runOnUiThread(() -> {
-                        if (sheet == dialog && dialog.isShowing())
-                            details.setText(provider.label + " did not return a readable preview.");
+                        if (pinPreview == preview) {
+                            preview.showMessage(provider.label + " did not return a readable preview.");
+                        }
                     });
                     return;
                 }
                 runOnUiThread(() -> {
-                    if (sheet != dialog || !dialog.isShowing()) return;
-                    details.setText(panel.summary());
-                    for (var item : panel.items()) addPreviewLink(items, space, provider.icon, item, container);
-                    if (panel.action() != null) addPreviewLink(items, space, R.drawable.ic_plus, panel.action(), container);
+                    if (pinPreview != preview) return;
+                    preview.showPanel(space, panel, container);
                 });
             }, "ZenPinPreview").start();
         });
-        dialog.onClose(request::close);
     }
 
-    private void addPreviewLink(LinearLayout items, Space space, int icon, PinIntegrations.Link item, String container) {
-        items.addView(settingRow(icon, item.title(), item.detail().isBlank() ? null : item.detail(), () -> {
-            if (currentSpace() != space || spaceLocks.requiresUnlock(space)) return;
-            dismissSheet();
-            openTab(item.url(), container);
-            show(Screen.PAGE);
-        }));
+    private final class PinPreview extends FrameLayout implements View.OnAttachStateChangeListener {
+        private final View anchor;
+        private final ScrollView card;
+        private final TextView details;
+        private final LinearLayout items;
+        private final int previousAccessibility;
+        private LiveFolderRequest request;
+
+        PinPreview(View anchor, PinIntegrations.Target target, Runnable open) {
+            super(BrowserActivity.this);
+            this.anchor = anchor;
+            setOnClickListener(v -> dismissPinPreview());
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            previousAccessibility = root.getImportantForAccessibility();
+            root.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            anchor.addOnAttachStateChangeListener(this);
+
+            card = new ScrollView(BrowserActivity.this);
+            card.setBackground(backdrop());
+            card.setVerticalScrollBarEnabled(false);
+            card.setClickable(true);
+            card.setElevation(ui.dp(10));
+            card.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                @Override public void getOutline(View view, android.graphics.Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), ui.dp(16));
+                }
+            });
+            card.setClipToOutline(true);
+            androidx.core.view.ViewCompat.setAccessibilityPaneTitle(card, "Pinned tab preview");
+            androidx.core.view.ViewCompat.replaceAccessibilityAction(card,
+                    androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_DISMISS,
+                    "Dismiss preview", (view, arguments) -> {
+                        dismissPinPreview();
+                        return true;
+                    });
+            LinearLayout body = ui.column();
+            body.setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(6));
+            TextView heading = ui.title(target.title(), 15);
+            heading.setPaddingRelative(ui.dp(6), 0, 0, 0);
+            androidx.core.view.ViewCompat.setAccessibilityHeading(heading, true);
+            LinearLayout header = ui.row();
+            header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+            View openPin = ui.icon(R.drawable.ic_open_in_new, TEXT, "Open pinned tab", () -> {
+                dismissPinPreview();
+                open.run();
+            });
+            openPin.setTooltipText("Open pinned tab");
+            header.addView(openPin, square(48));
+            body.addView(header);
+            details = ui.text("Loading from " + target.provider().label + "…", 14, MUTED);
+            details.setPadding(ui.dp(6), 0, ui.dp(6), ui.dp(5));
+            details.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            body.addView(details);
+            items = ui.column();
+            body.addView(items);
+            card.addView(body);
+            addView(card, new FrameLayout.LayoutParams(-2, -2));
+        }
+
+        void showMessage(String message) {
+            details.setText(message);
+            place();
+        }
+
+        void showPanel(Space space, PinIntegrations.Panel panel, String container) {
+            for (var item : panel.items()) addPreviewLink(items, space, item, container);
+            if (panel.action() != null) {
+                var action = panel.action();
+                items.addView(pinPreviewAction(action.title(), accent(),
+                        () -> openPreviewLink(space, action, container)), -2, -2);
+            }
+            showMessage(panel.summary());
+        }
+
+        void place() {
+            Rect bounds = new Rect(0, 0, anchor.getWidth(), anchor.getHeight());
+            browserFrame.offsetDescendantRectToMyCoords(anchor, bounds);
+            int gap = ui.dp(4);
+            int left = root.getPaddingLeft() + gap;
+            int right = browserFrame.getWidth() - root.getPaddingRight() - gap;
+            int width = Math.min(ui.dp(280), Math.max(1, right - left));
+            int above = bounds.top - root.getPaddingTop() - gap * 2;
+            int below = browserFrame.getHeight() - root.getPaddingBottom() - bounds.bottom - gap * 2;
+            int maxHeight = Math.max(1, Math.min(ui.dp(320), Math.max(above, below)));
+            card.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(maxHeight, MeasureSpec.AT_MOST));
+            int height = card.getMeasuredHeight();
+            int desiredLeft = root.getLayoutDirection() == LAYOUT_DIRECTION_RTL
+                    ? bounds.left : bounds.right - width;
+            var params = new FrameLayout.LayoutParams(width, height, Gravity.TOP | Gravity.LEFT);
+            params.leftMargin = Math.max(left, Math.min(desiredLeft, right - width));
+            params.topMargin = height <= below || below >= above ? bounds.bottom + gap : bounds.top - gap - height;
+            card.setLayoutParams(params);
+        }
+
+        void close() {
+            anchor.removeOnAttachStateChangeListener(this);
+            root.setImportantForAccessibility(previousAccessibility);
+            browserFrame.removeView(this);
+            if (request != null) request.close();
+        }
+
+        @Override public void onViewAttachedToWindow(View view) {}
+
+        @Override public void onViewDetachedFromWindow(View view) {
+            if (pinPreview == this) dismissPinPreview();
+        }
+    }
+
+    private void dismissPinPreview() {
+        if (pinPreview == null) return;
+        PinPreview previous = pinPreview;
+        pinPreview = null;
+        previous.close();
+    }
+
+    private TextView pinPreviewAction(String label, int color, Runnable action) {
+        TextView button = ui.title(label, 14);
+        button.setTextColor(ui.resolve(color));
+        button.setGravity(Gravity.CENTER);
+        button.setMinimumHeight(ui.dp(48));
+        button.setPaddingRelative(ui.dp(12), 0, ui.dp(12), 0);
+        ui.action(button, Color.TRANSPARENT, 10, action);
+        return button;
+    }
+
+    private void addPreviewLink(LinearLayout items, Space space, PinIntegrations.Link item, String container) {
+        LinearLayout row = ui.row();
+        row.setMinimumHeight(ui.dp(48));
+        row.setPaddingRelative(ui.dp(6), ui.dp(4), ui.dp(4), ui.dp(4));
+        String detail = item.detail().isBlank() ? null : item.detail();
+        row.addView(rowText(item.title(), detail), new LinearLayout.LayoutParams(0, -2, 1));
+        row.addView(ui.icon(R.drawable.ic_open_in_new, MUTED, null, null), ui.dp(30), ui.dp(30));
+        row.setContentDescription(item.title() + (detail == null ? "" : ", " + detail) + ", opens in a new tab");
+        ui.action(row, Color.TRANSPARENT, 10, () -> openPreviewLink(space, item, container));
+        items.addView(row);
+    }
+
+    private void openPreviewLink(Space space, PinIntegrations.Link item, String container) {
+        if (currentSpace() != space || spaceLocks.requiresUnlock(space)) return;
+        dismissSheet();
+        openTab(item.url(), container);
+        show(Screen.PAGE);
     }
 
     private void withBackupAccess(Runnable action) {
@@ -6456,6 +6593,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void dismissSheet() {
+        dismissPinPreview();
         dismissPageContextMenu();
         if (sheet != null) sheet.dismiss();
         sheet = null;
@@ -7080,6 +7218,10 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void navigateBack() {
+        if (pinPreview != null) {
+            dismissPinPreview();
+            return;
+        }
         if (pageContextMenu != null) {
             dismissPageContextMenu();
             return;

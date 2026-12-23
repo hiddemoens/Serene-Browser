@@ -51,7 +51,6 @@ final class PinIntegrations {
     record Panel(String summary, List<Link> items, Link action) {}
     record Target(Provider provider, String page, String resource, GitHubPull pull) {
         String title() { return pull != null ? pull.label() : provider.label; }
-        String openLabel() { return pull != null ? "Open pull request" : "Open pinned tab"; }
     }
 
     private PinIntegrations() {}
@@ -141,7 +140,7 @@ final class PinIntegrations {
             if (messages.size() == MAX_ITEMS) break;
         }
         return new Panel(count + ("1".equals(count) ? " unread message" : " unread messages"), messages,
-                new Link("Compose", "", target.page() + "#inbox?compose=new"));
+                new Link("Compose email", "", target.page() + "#inbox?compose=new"));
     }
 
     private record Recent(Link link, long time) {}
