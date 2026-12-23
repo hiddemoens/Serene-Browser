@@ -518,8 +518,12 @@ public final class BrowserActivity extends ComponentActivity {
         int primary = accent(space);
         int[] stops = space == null ? new int[0] : prefs.gradient(space);
         int secondary = stops.length > 1 ? themeAccent(stops[1], true) : primary;
+        int refreshAccent = stops.length > 0 ? stops[Math.min(1, stops.length - 1)]
+                : COLORS[space == null ? 2 : prefs.palette(space)];
         searchLoadOutline.update(progress, primary, secondary, tab != null && tab == outlinedTab);
+        searchLoadOutline.setRefreshAccent(refreshAccent);
         hiddenSidebarRefreshOutline.setColors(primary, secondary);
+        hiddenSidebarRefreshOutline.setRefreshAccent(refreshAccent);
         homeSyncOutline.setColors(primary, secondary);
         if (tab != outlinedTab) {
             pullRefreshingTab = null;

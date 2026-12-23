@@ -27,6 +27,7 @@ final class SearchLoadOutline extends Drawable {
     private final Path outline = new Path();
     private final Path filled = new Path();
     private final Path refreshSweep = new Path();
+    private final Path refreshRemainder = new Path();
     private final PathMeasure measure = new PathMeasure();
     private final ValueAnimator animation = new ValueAnimator();
     private final ValueAnimator refreshPulse = ValueAnimator.ofInt(0, REFRESH_FADE_MS);
@@ -41,6 +42,7 @@ final class SearchLoadOutline extends Drawable {
     private float syncPullProgress;
     private int accent;
     private int secondaryAccent;
+    private int refreshAccent;
     private int alpha = 255;
     private float renderedProgress = -1;
 
@@ -101,6 +103,12 @@ final class SearchLoadOutline extends Drawable {
         this.secondaryAccent = secondaryAccent;
         renderedProgress = -1;
         updateCoreShader(getBounds());
+        invalidateSelf();
+    }
+
+    void setRefreshAccent(int color) {
+        if (refreshAccent == color) return;
+        refreshAccent = color;
         invalidateSelf();
     }
 
@@ -165,9 +173,16 @@ final class SearchLoadOutline extends Drawable {
 
     private void updateRefreshSweep() {
         refreshSweep.rewind();
-        if (refreshProgress >= 100) refreshSweep.set(outline);
-        else if (refreshProgress > 0) {
-            measure.getSegment(0, measure.getLength() * refreshProgress / 100f, refreshSweep, true);
+        refreshRemainder.rewind();
+        if (refreshProgress <= 0) {
+            refreshRemainder.set(outline);
+        } else if (refreshProgress >= 100) {
+            refreshSweep.set(outline);
+        } else {
+            float length = measure.getLength();
+            float distance = length * refreshProgress / 100f;
+            measure.getSegment(0, distance, refreshSweep, true);
+            measure.getSegment(distance, length, refreshRemainder, true);
         }
     }
 
@@ -223,7 +238,7 @@ final class SearchLoadOutline extends Drawable {
     }
 
     private void drawGlow(Canvas canvas, Path path, int color, int opacity) {
-        light.setColor(ZenChrome.tint(color, Color.WHITE, .18f));
+        light.setColor(color);
         int strength = opacity * Color.alpha(color) / 255;
         float width = stroke.getStrokeWidth();
         // Overlap progressively narrower strokes for a soft falloff around the whole path.
@@ -235,32 +250,32 @@ final class SearchLoadOutline extends Drawable {
     }
 
     private boolean drawLighting(Canvas canvas, int opacity) {
-        if (pulseGlowAlpha > 0) drawGlow(canvas, outline, accent, pulseGlowAlpha * opacity / 255);
+        int glowColor = ZenChrome.tint(accent, Color.WHITE, .18f);
+        if (pulseGlowAlpha > 0) drawGlow(canvas, outline, glowColor, pulseGlowAlpha * opacity / 255);
         if (!prepare()) return false;
         float pull = activePullProgress();
         int strength = pull > 0 ? Math.round(160 + 95 * pull) : 255;
-        drawGlow(canvas, filled, accent, strength * opacity / 255);
+        drawGlow(canvas, filled, glowColor, strength * opacity / 255);
         return true;
     }
 
-    private int refreshSweepColor() {
-        return secondaryAccent == accent ? ZenChrome.tint(accent, Color.WHITE, .42f) : secondaryAccent;
-    }
-
     private void drawRefreshGlow(Canvas canvas, int opacity) {
-        int color = ZenChrome.tint(accent, refreshSweepColor(), refreshProgress / 100f);
         int strength = refreshFading ? fadeAlpha(REFRESH_FADE_MS) : 255;
-        drawGlow(canvas, outline, color, strength * opacity / 255);
+        int glowOpacity = strength * opacity / 255;
+        if (refreshProgress < 100) {
+            drawGlow(canvas, refreshRemainder, ZenChrome.tint(accent, Color.WHITE, .18f), glowOpacity);
+        }
+        if (refreshProgress > 0) drawGlow(canvas, refreshSweep, refreshAccent, glowOpacity);
     }
 
-    private void drawRefreshStroke(Canvas canvas, Path path, int color, int opacity) {
+    private void drawRefreshStroke(Canvas canvas, Path path, int color, float coreHighlight, int opacity) {
         refreshStroke.setStrokeWidth(stroke.getStrokeWidth());
         refreshStroke.setColor(color);
         refreshStroke.setAlpha(opacity);
         canvas.drawPath(path, refreshStroke);
 
         refreshStroke.setStrokeWidth(core.getStrokeWidth());
-        refreshStroke.setColor(ZenChrome.tint(color, Color.WHITE, .55f));
+        refreshStroke.setColor(ZenChrome.tint(color, Color.WHITE, coreHighlight));
         refreshStroke.setAlpha(opacity);
         canvas.drawPath(path, refreshStroke);
     }
@@ -270,9 +285,12 @@ final class SearchLoadOutline extends Drawable {
             drawRefreshGlow(canvas, alpha);
             int opacity = refreshFading ? fadeAlpha(STROKE_FADE_MS) * alpha / 255 : alpha;
             if (opacity > 0) {
-                if (refreshProgress < 100) drawRefreshStroke(canvas, outline, accent, opacity);
+                if (refreshProgress < 100) {
+                    int paleAccent = ZenChrome.tint(accent, Color.WHITE, .48f);
+                    drawRefreshStroke(canvas, outline, paleAccent, .45f, opacity);
+                }
                 if (refreshProgress > 0) {
-                    drawRefreshStroke(canvas, refreshSweep, refreshSweepColor(), opacity);
+                    drawRefreshStroke(canvas, refreshSweep, refreshAccent, .08f, opacity);
                 }
             }
             return;
