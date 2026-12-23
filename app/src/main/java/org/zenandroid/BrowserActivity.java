@@ -755,6 +755,8 @@ public final class BrowserActivity extends ComponentActivity {
             dismissSheet();
             closeFinder();
             hideKeyboard();
+            // Gecko still needs the requesting session to be focused to finish entering fullscreen.
+            browser.requestFocus();
             systemBars.hide(WindowInsetsCompat.Type.systemBars());
         } else {
             systemBars.show(WindowInsetsCompat.Type.systemBars());
