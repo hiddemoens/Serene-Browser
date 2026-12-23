@@ -80,6 +80,10 @@ import org.mozilla.geckoview.GeckoRuntime;
 import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.GeckoSessionSettings;
 import org.mozilla.geckoview.GeckoView;
+import org.mozilla.geckoview.WebExtension;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -97,7 +101,7 @@ public final class BrowserActivity extends ComponentActivity {
     private static final int SEARCH_FIELD_HEIGHT = 46;
     private static GeckoRuntime runtime;
 
-    private enum Screen { PAGE, SPACE, SETTINGS, APPEARANCE, BROWSING, PRIVACY, SITES, SYNC, SPACES, CONTAINERS, BOOKMARKS, HISTORY, PASSWORDS, DOWNLOADS }
+    private enum Screen { PAGE, SPACE, SETTINGS, APPEARANCE, BROWSING, PRIVACY, SITES, SYNC, SPACES, ROUTING, CONTAINERS, BOOKMARKS, HISTORY, PASSWORDS, DOWNLOADS }
 
     static final class SpaceTabs {
         final ArrayList<Tab> tabs = new ArrayList<>();
@@ -178,6 +182,11 @@ public final class BrowserActivity extends ComponentActivity {
             return offset > 0 && !hidden;
         }
     }
+
+    private static final String ROUTING_CHANNEL = "zenSpaceRouting";
+    private WebExtension routingExtension;
+    private record RoutingPort(Space space, Tab tab) {}
+    private final Map<WebExtension.Port, RoutingPort> routingPorts = new HashMap<>();
 
     private final HashMap<String, SpaceTabs> sessions = new HashMap<>();
     private WorkspaceStore store;
@@ -330,6 +339,15 @@ public final class BrowserActivity extends ComponentActivity {
         });
         root.requestFocus();
         root.requestApplyInsets();
+        runtime.getWebExtensionController().ensureBuiltIn("resource://android/assets/space-routing/",
+                "space-routing@zenandroid.org").accept(extension -> {
+            if (isDestroyed()) return;
+            routingExtension = extension;
+            for (Space space : store.spaces) {
+                SpaceTabs owner = sessions.get(space.id);
+                if (owner != null) for (Tab tab : owner.tabs) registerRouting(space, tab);
+            }
+        }, error -> android.util.Log.w("ZenAndroid", "Could not enable routing for page links", error));
         restoreSpace();
         show(prefs.choice("startup") == 1 && !BLANK.equals(current().url) ? Screen.PAGE : Screen.SPACE);
         if (state == null) openExternal(getIntent());
@@ -430,6 +448,11 @@ public final class BrowserActivity extends ComponentActivity {
                 haptic();
                 hideKeyboard();
                 String destination = addressUrl(value);
+                Space route = routingTarget(destination, false);
+                if (route != null && route != currentSpace()) {
+                    openRoutedTab(route, destination, routeContainer(route, current().containerId));
+                    return true;
+                }
                 if (screen == Screen.SPACE && !BLANK.equals(current().url)) {
                     openTab(destination, currentSpace().containerId);
                 } else {
@@ -670,6 +693,11 @@ public final class BrowserActivity extends ComponentActivity {
         if (link == null || !isWebUrl(link) || Uri.parse(link).getUserInfo() != null) return;
         hideKeyboard();
         WebsiteApp launched = view && privateSpace == null ? WebsiteApp.fromShortcut(this, intent) : null;
+        Space route = launched == null ? routingTarget(link, true) : null;
+        if (route != null) {
+            openRoutedTab(route, link, route.containerId);
+            return;
+        }
         openTab(link, currentSpace().containerId);
         current().launchedApp = launched;
         show(Screen.PAGE);
@@ -776,6 +804,108 @@ public final class BrowserActivity extends ComponentActivity {
         if (!BLANK.equals(url)) tab.session.loadUri(url);
     }
 
+    private Space routingTarget(String url, boolean external) {
+        if (privateSpace != null) return null;
+        String id = store.routing.destination(url, external, target -> spaceById(target) != null);
+        return spaceById(id);
+    }
+
+    private Space spaceById(String id) {
+        for (Space space : store.spaces) if (space.id.equals(id)) return space;
+        return null;
+    }
+
+    private String routeContainer(Space target, String inherited) {
+        return inherited.equals(currentSpace().containerId) ? target.containerId : inherited;
+    }
+
+    private void openRoutedTab(Space space, String url, String container) {
+        boolean switched = space != store.active;
+        if (switched) {
+            restoreRoutingDestination(space);
+            store.active = space;
+        }
+        openTab(url, container);
+        snapshotTabs();
+        show(Screen.PAGE);
+        if (switched) toast("New tab opened in " + space.name);
+    }
+
+    private void openWebLink(Tab source, String url) {
+        Space target = routingTarget(url, false);
+        if (target != null) openRoutedTab(target, url, routeContainer(target, source.containerId));
+        else openTab(url, source.containerId);
+    }
+
+    private SpaceTabs restoreRoutingDestination(Space space) {
+        SpaceTabs owner = tabsFor(space);
+        if (owner.tabs.isEmpty()) for (Shortcut saved : space.pages) restoreTab(space, saved);
+        return owner;
+    }
+
+    private boolean handlesPageRouting(Space space, Tab tab) {
+        return !tab.standalone() && !LiveFolders.generated(tab.id)
+                && store.savedTab(space, new Shortcut(tab.id, "", tab.url, tab.containerId)) == null;
+    }
+
+    private void registerRouting(Space space, Tab tab) {
+        if (routingExtension == null || space == privateSpace) return;
+        GeckoSession session = tab.session;
+        session.getWebExtensionController().setMessageDelegate(routingExtension, new WebExtension.MessageDelegate() {
+            @Override public void onConnect(WebExtension.Port port) {
+                if (port.sender.session != session || !port.sender.isTopLevel() || !ROUTING_CHANNEL.equals(port.name)) {
+                    port.disconnect();
+                    return;
+                }
+                var connection = new RoutingPort(space, tab);
+                routingPorts.put(port, connection);
+                port.setDelegate(new WebExtension.PortDelegate() {
+                    @Override public void onDisconnect(WebExtension.Port closed) {
+                        routingPorts.remove(closed);
+                    }
+
+                    @Override public void onPortMessage(Object value, WebExtension.Port sender) {
+                        if (!(value instanceof JSONObject message)) return;
+                        String url = message.optString("url");
+                        Space target = activeWebsiteSession() == session && currentSpace() == space
+                                && linkPreview == null && handlesPageRouting(space, tab) ? routingTarget(url, false) : null;
+                        boolean handled = target != null && target != space;
+                        try {
+                            sender.postMessage(new JSONObject().put("id", message.optInt("id")).put("handled", handled));
+                        } catch (JSONException failure) {
+                            throw new IllegalStateException(failure);
+                        }
+                        if (handled) openRoutedTab(target, url, routeContainer(target, tab.containerId));
+                    }
+                });
+                updateRoutingPort(port, connection);
+            }
+        }, ROUTING_CHANNEL);
+    }
+
+    private void updateRoutingPort(WebExtension.Port port, RoutingPort source) {
+        try {
+            JSONArray rules = new JSONArray();
+            if (handlesPageRouting(source.space(), source.tab())) {
+                for (SpaceRouting.Rule rule : store.routing.rules) {
+                    Space destination = spaceById(rule.destination());
+                    if (destination == null && !SpaceRouting.CURRENT.equals(rule.destination())) continue;
+                    rules.put(new JSONObject().put("matchType", rule.match().key).put("reference", rule.reference())
+                            .put("route", destination != null && destination != source.space()));
+                }
+            }
+            port.postMessage(new JSONObject().put("rules", rules));
+        } catch (JSONException failure) {
+            throw new IllegalStateException(failure);
+        }
+    }
+
+    private void saveRouting() {
+        store.saveRouting();
+        routingPorts.forEach(this::updateRoutingPort);
+        show(Screen.ROUTING);
+    }
+
     private Tab createTab(Space space, String url, String containerId) {
         SpaceTabs owner = tabsFor(space);
         GeckoSession session = new GeckoSession(new GeckoSessionSettings.Builder()
@@ -783,6 +913,7 @@ public final class BrowserActivity extends ComponentActivity {
         session.setPromptDelegate(formPrompts);
         session.setPermissionDelegate(websitePermissions);
         Tab tab = new Tab(session, containerId, url);
+        registerRouting(space, tab);
         tab.desktop = prefs.enabled("desktop", false);
         prefs.applySession(session, tab.desktop);
         session.setScrollDelegate(new GeckoSession.ScrollDelegate() {
@@ -843,14 +974,20 @@ public final class BrowserActivity extends ComponentActivity {
             @Override public GeckoResult<GeckoSession> onNewSession(GeckoSession session, String uri) {
                 if (sessions.get(space.id) != owner || !owner.tabs.contains(tab) || uri == null
                         || !isWebUrl(uri) || !prefs.enabled("newWindows", true)) return GeckoResult.fromValue(null);
-                Tab child = createTab(space, uri, containerId);
-                owner.tabs.add(child);
-                if (foreground && currentSpace() == space && owner.selected == tab && screen == Screen.PAGE
-                        && linkPreview == null) {
+                boolean foregroundTab = foreground && currentSpace() == space && owner.selected == tab
+                        && screen == Screen.PAGE && linkPreview == null;
+                Space route = space == privateSpace || tab.standalone() ? null : routingTarget(uri, false);
+                Space destination = route == null ? space : route;
+                String context = containerId.equals(space.containerId) ? destination.containerId : containerId;
+                SpaceTabs destinationTabs = restoreRoutingDestination(destination);
+                Tab child = createTab(destination, uri, context);
+                destinationTabs.tabs.add(child);
+                if (foregroundTab) {
                     closeFinder();
                     hideKeyboard();
-                    // Attach the view now. Gecko opens the returned session and starts the original request.
+                    store.active = privateSpace == null ? destination : store.active;
                     attachTab(child);
+                    if (destination != space) toast("New tab opened in " + destination.name);
                 }
                 return GeckoResult.fromValue(child.session);
             }
@@ -874,6 +1011,7 @@ public final class BrowserActivity extends ComponentActivity {
                 tab.loadProgress = 0;
                 if (current() == tab) updateSearchLoadOutline();
                 if (screen == Screen.PAGE && current() == tab) {
+                    if (browser.getSession() != session) show(Screen.PAGE);
                     leaveFullscreen();
                     dismissSheet();
                     toolbarScroll.reset(0);
@@ -1003,7 +1141,7 @@ public final class BrowserActivity extends ComponentActivity {
             if (!privateMode) {
                 actions.add(new PageContextMenu.Item(R.drawable.ic_eye, "Preview link", () -> showLinkPreview(tab, link)));
             }
-            actions.add(new PageContextMenu.Item(R.drawable.ic_plus, "Open in new tab", () -> openTab(link, tab.containerId)));
+            actions.add(new PageContextMenu.Item(R.drawable.ic_plus, "Open in new tab", () -> openWebLink(tab, link)));
             if (!privateMode) {
                 actions.add(new PageContextMenu.Item(R.drawable.ic_container, "Open in Container",
                         () -> chooseContainerId("Open link in Container", id -> openTab(link, id))));
@@ -1491,6 +1629,7 @@ public final class BrowserActivity extends ComponentActivity {
             case SITES -> renderSites();
             case SYNC -> renderSync();
             case SPACES -> renderSpaceSettings();
+            case ROUTING -> renderSpaceRouting();
             case CONTAINERS -> renderContainers();
             case HISTORY, BOOKMARKS -> renderLibrary(screen == Screen.HISTORY);
             case PASSWORDS -> renderSavedPasswords();
@@ -4480,6 +4619,7 @@ public final class BrowserActivity extends ComponentActivity {
                         if (!sameAccount) scheduleChanges();
                         siteIcons.importIcons(records, account, aliases);
                         reconcileSyncedSessions();
+                        routingPorts.forEach(this::updateRoutingPort);
                         if (previous != store.active && privateSpace == null) restoreSpace();
                         for (String id : new ArrayList<>(sessions.keySet())) {
                             if ((privateSpace != null && id.equals(privateSpace.id)) || store.spaces.stream().anyMatch(s -> s.id.equals(id))) continue;
@@ -4534,8 +4674,90 @@ public final class BrowserActivity extends ComponentActivity {
         android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show();
     }
 
+    private void renderSpaceRouting() {
+        LinearLayout body = settingsPage("Space Routing", Screen.SPACES);
+        body.addView(settingRow(R.drawable.ic_globe, "Unmatched external links", routingName(store.routing.external),
+                () -> chooseRoutingSpace("Unmatched external links", id -> {
+                    store.routing.external = id;
+                    saveRouting();
+                })));
+        TextView description = ui.text("First matching rule wins.", 14, MUTED);
+        description.setPadding(ui.dp(6), ui.dp(14), ui.dp(6), ui.dp(8));
+        body.addView(description);
+        for (SpaceRouting.Rule rule : store.routing.rules) {
+            body.addView(settingRow(R.drawable.ic_space, rule.reference(),
+                    rule.match().label + " · " + routingName(rule.destination()), () -> editRoutingRule(rule)));
+        }
+        body.addView(settingRow(R.drawable.ic_plus, "Add rule", null, () -> chooseRoutingMatch(null)));
+    }
+
+    private String routingName(String id) {
+        Space space = spaceById(id);
+        return space == null ? "Current Space" : space.name;
+    }
+
+    private void chooseRoutingSpace(String title, Consumer<String> choice) {
+        List<Space> spaces = new ArrayList<>(store.spaces);
+        ArrayList<String> names = new ArrayList<>();
+        names.add("Current Space");
+        for (Space space : spaces) names.add(space.name);
+        popup(R.drawable.ic_space, title).setItems(names.toArray(String[]::new), (dialog, index) -> {
+            if (index == 0) choice.accept(SpaceRouting.CURRENT);
+            else if (store.spaces.contains(spaces.get(index - 1))) choice.accept(spaces.get(index - 1).id);
+        }).show();
+    }
+
+    private void editRoutingRule(SpaceRouting.Rule rule) {
+        List<String> options = new ArrayList<>(List.of("Edit rule", "Remove rule"));
+        int index = store.routing.rules.indexOf(rule);
+        if (index > 0) options.add("Move up");
+        if (index + 1 < store.routing.rules.size()) options.add("Move down");
+        popup(R.drawable.ic_space, rule.reference()).setItems(options.toArray(String[]::new), (dialog, item) -> {
+            switch (options.get(item)) {
+                case "Edit rule" -> chooseRoutingMatch(rule);
+                case "Remove rule" -> {
+                    store.routing.rules.remove(rule);
+                    saveRouting();
+                }
+                case "Move up", "Move down" -> {
+                    int next = index + ("Move up".equals(options.get(item)) ? -1 : 1);
+                    java.util.Collections.swap(store.routing.rules, index, next);
+                    saveRouting();
+                }
+            }
+        }).show();
+    }
+
+    private void chooseRoutingMatch(SpaceRouting.Rule rule) {
+        var modes = SpaceRouting.Match.values();
+        popup(R.drawable.ic_space, "Match URL").setItems(java.util.Arrays.stream(modes).map(mode -> mode.label)
+                .toArray(String[]::new), (dialog, index) -> inputRoutingReference(rule, modes[index],
+                        rule == null ? "" : rule.reference())).show();
+    }
+
+    private void inputRoutingReference(SpaceRouting.Rule rule, SpaceRouting.Match match, String reference) {
+        popup(R.drawable.ic_globe, match.label)
+                .input(reference, true, "Next", value -> {
+                    String pattern = value.trim();
+                    if (match == SpaceRouting.Match.REGEX) {
+                        try {
+                            java.util.regex.Pattern.compile(pattern);
+                        } catch (java.util.regex.PatternSyntaxException invalid) {
+                            toast("Enter a valid regular expression");
+                            inputRoutingReference(rule, match, value);
+                            return;
+                        }
+                    }
+                    chooseRoutingSpace("Open in Space", destination -> {
+                        store.routing.put(rule, pattern, match, destination);
+                        saveRouting();
+                    });
+                }).show();
+    }
+
     private void renderSpaceSettings() {
         LinearLayout body = settingsPage("Spaces", Screen.SETTINGS);
+        body.addView(settingRow(R.drawable.ic_globe, "Space Routing", null, () -> show(Screen.ROUTING)));
         for (Space space : store.spaces) {
             body.addView(settingRow(spaceImage(space, accent()), space.name, store.containerName(space.containerId) + " container",
                     () -> editSpace(space), ui.icon(R.drawable.ic_next, MUTED, null, null)));
@@ -5354,6 +5576,7 @@ public final class BrowserActivity extends ComponentActivity {
         if (address.hasFocus()) { hideKeyboard(); return; }
         switch (screen) {
             case SYNC, SPACES, CONTAINERS, APPEARANCE, BROWSING, PRIVACY, SITES -> show(Screen.SETTINGS);
+            case ROUTING -> show(Screen.SPACES);
             case SETTINGS -> show(returnFromSettings);
             case HISTORY, BOOKMARKS, PASSWORDS, DOWNLOADS -> show(libraryBack);
             case SPACE -> {
@@ -5370,6 +5593,8 @@ public final class BrowserActivity extends ComponentActivity {
 
     @Override protected void onDestroy() {
         liveFolders.close();
+        for (WebExtension.Port port : new ArrayList<>(routingPorts.keySet())) port.disconnect();
+        routingPorts.clear();
         root.removeCallbacks(saveTabState);
         browser.removeCallbacks(sampleSiteColor);
         updates.close();
