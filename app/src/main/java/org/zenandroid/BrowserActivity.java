@@ -24,6 +24,7 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import static android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
 import static android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -524,6 +525,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void enterPrivate() {
+        haptic();
         hideKeyboard();
         snapshotTabs();
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
@@ -548,6 +550,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void leavePrivate() {
+        haptic();
         hideKeyboard();
         discardPrivate();
         restoreSpace();
@@ -934,6 +937,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void switchSpace(Space next) {
+        if (next != store.active) haptic();
         hideKeyboard();
         store.active = next;
         restoreSpace();
@@ -1003,22 +1007,28 @@ public final class BrowserActivity extends ComponentActivity {
         chromePage.addView(header);
 
         SpaceGestureFrame swipe = new SpaceGestureFrame();
-        LinearLayout list = scrollBody(swipe, 17);
+        swipe.content = scrollBody(swipe, 17);
         chromePage.addView(swipe, new LinearLayout.LayoutParams(-1, 0, 1));
-        ArrayList<Shortcut> tiles = privateSpace == null ? store.essentialsFor(space.containerId) : new ArrayList<>();
+        populateSpace(swipe.content, space, tabs(), privateSpace != null);
+        addSpaceSwitcher(space, swipe);
+    }
+
+    private void populateSpace(LinearLayout list, Space space, SpaceTabs owner, boolean privateMode) {
+        ArrayList<Shortcut> tiles = privateMode ? new ArrayList<>()
+                : store.essentials.getOrDefault(space.containerId, new ArrayList<>());
         LinearLayout heading = ui.row();
         TextView title = ui.title(space.name, 19);
         singleLine(title);
         title.setPadding(ui.dp(5), 0, 0, 0);
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        if (privateSpace == null) heading.addView(ui.icon(R.drawable.ic_plus, MUTED, "Add Essential", this::addEssential), square(48));
+        if (!privateMode) heading.addView(ui.icon(R.drawable.ic_plus, MUTED, "Add Essential", this::addEssential), square(48));
         list.addView(heading);
-        if (privateSpace != null) {
+        if (privateMode) {
             TextView privateHelp = ui.text("Swipe right to end this session and clear private site data.", 14, MUTED);
             privateHelp.setPadding(ui.dp(7), ui.dp(10), ui.dp(7), ui.dp(10));
             list.addView(privateHelp);
-        } else if (!tiles.isEmpty()) addEssentials(list, tiles);
+        } else if (!tiles.isEmpty()) addEssentials(list, tiles, owner);
         else list.addView(settingRow(R.drawable.ic_plus, "Add an Essential", null, this::addEssential));
         addDivider(list, 12);
         for (Shortcut pin : space.pins) addPin(list, space, pin);
@@ -1028,29 +1038,46 @@ public final class BrowserActivity extends ComponentActivity {
         newTab.addView(ui.icon(R.drawable.ic_plus, TEXT, null, null), square(42));
         newTab.addView(ui.title("New tab", 16), new LinearLayout.LayoutParams(0, -2, 1));
         ui.action(newTab, TILE, 15, () -> startNewTab(space.containerId));
-        if (privateSpace == null) newTab.setOnLongClickListener(view -> {
+        if (!privateMode) newTab.setOnLongClickListener(view -> {
             chooseContainerId("New tab in Container", this::startNewTab);
             return true;
         });
         list.addView(newTab, new LinearLayout.LayoutParams(-1, ui.dp(51)));
-        for (Tab tab : tabs().tabs) {
-            if (isWebUrl(tab.url) && !tab.hasTile(tiles)) addTab(list, tab);
+        if (owner != null && !owner.tabs.isEmpty()) {
+            for (Tab tab : owner.tabs) {
+                if (isWebUrl(tab.url) && !tab.hasTile(tiles)) addTab(list, tab, space, owner, privateMode);
+            }
+        } else {
+            for (Shortcut page : space.pages) {
+                if (isWebUrl(page.url()) && tiles.stream().noneMatch(tile -> tile.id().equals(page.id()))) {
+                    list.addView(settingRow(siteIcon(page.url(), page.title(), 22, null), page.title(), null,
+                            () -> {}, ui.icon(R.drawable.ic_close, MUTED, null, null)));
+                }
+            }
         }
-        addSpaceSwitcher(space);
     }
 
-    private void addSpaceSwitcher(Space active) {
+    private static final int SPACE_SWITCHER_HEIGHT = 24;
+    private static final int SPACE_BUTTON_WIDTH = 20;
+    private static final int ACTIVE_SPACE_BUTTON_WIDTH = 30;
+    private static final String PRIVATE_SPACE_BUTTON = "private";
+
+    private String previousSpaceButton;
+
+    private void addSpaceSwitcher(Space active, SpaceGestureFrame swipe) {
         android.widget.HorizontalScrollView scroll = new android.widget.HorizontalScrollView(this);
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.setFillViewport(true);
         LinearLayout row = ui.row();
         row.setGravity(Gravity.CENTER);
         scroll.addView(row, new android.widget.FrameLayout.LayoutParams(-2, -1));
-        View selected = null;
+        String activeId = active == privateSpace ? PRIVATE_SPACE_BUTTON : active.id;
+        String oldId = previousSpaceButton;
+        previousSpaceButton = activeId;
         for (Space space : store.spaces) {
             boolean current = space == active;
-            View icon = spaceImage(space, current ? accent() : MUTED);
-            addSpaceButton(row, icon, space.name, current, () -> {
+            View icon = spaceImage(space, MUTED);
+            SpaceButton button = new SpaceButton(icon, space.icon, space.name, current, accent(space), () -> {
                 if (privateSpace == null) {
                     if (space != store.active) switchSpace(space);
                 } else {
@@ -1059,35 +1086,100 @@ public final class BrowserActivity extends ComponentActivity {
                     store.save();
                 }
             });
-            if (current) selected = icon;
+            swipe.switcherButtons.put(space.id, button);
+            row.addView(button, new LinearLayout.LayoutParams(ui.dp(SPACE_BUTTON_WIDTH), -1));
+            button.setSelection(current ? 1f : 0f);
         }
         boolean privateActive = active == privateSpace;
-        View privateIcon = ui.icon(R.drawable.ic_private, privateActive ? accent() : MUTED, null, null);
-        addSpaceButton(row, privateIcon, "Private", privateActive, () -> {
+        View privateIcon = ui.icon(R.drawable.ic_private, MUTED, null, null);
+        SpaceButton privateButton = new SpaceButton(privateIcon, "", "Private", privateActive, accent(privateSpace), () -> {
             if (privateSpace == null) enterPrivate();
         });
-        if (privateActive) selected = privateIcon;
-        chromePage.addView(scroll, new LinearLayout.LayoutParams(-1, ui.dp(28)));
-        if (selected != null) {
-            View button = selected;
-            scroll.post(() -> scroll.scrollTo(button.getLeft() - (scroll.getWidth() - button.getWidth()) / 2, 0));
+        swipe.switcherButtons.put(PRIVATE_SPACE_BUTTON, privateButton);
+        row.addView(privateButton, new LinearLayout.LayoutParams(ui.dp(SPACE_BUTTON_WIDTH), -1));
+        privateButton.setSelection(privateActive ? 1f : 0f);
+        chromePage.addView(scroll, new LinearLayout.LayoutParams(-1, ui.dp(SPACE_SWITCHER_HEIGHT)));
+        SpaceButton selected = swipe.switcherButtons.get(activeId);
+        SpaceButton previous = swipe.switcherButtons.get(oldId);
+        swipe.activeButton = selected;
+        if (previous == null || previous == selected) {
+            scroll.post(() -> scroll.scrollTo(spaceButtonCenter(scroll, selected), 0));
+        } else {
+            previous.setSelection(1f);
+            selected.setSelection(0f);
+            android.animation.ValueAnimator motion = android.animation.ValueAnimator.ofFloat(0f, 1f);
+            motion.setDuration(160);
+            motion.setInterpolator(new android.view.animation.DecelerateInterpolator());
+            motion.addUpdateListener(animator -> {
+                float progress = (float) animator.getAnimatedValue();
+                previous.setSelection(1f - progress);
+                selected.setSelection(progress);
+                if (progress == 1f) {
+                    scroll.post(() -> scroll.smoothScrollTo(spaceButtonCenter(scroll, selected), 0));
+                }
+            });
+            swipe.switcherMotion = motion;
+            swipe.previousButton = previous;
+            scroll.post(() -> {
+                if (scroll.isAttachedToWindow() && swipe.switcherMotion == motion) {
+                    scroll.scrollTo(spaceButtonCenter(scroll, previous), 0);
+                    motion.start();
+                }
+            });
         }
     }
 
-    private void addSpaceButton(LinearLayout row, View icon, String name, boolean selected, Runnable action) {
-        if (icon instanceof ImageView image) {
-            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            int horizontal = ui.dp(selected ? 6 : 7);
-            int vertical = ui.dp(selected ? 4 : 5);
-            image.setPadding(horizontal, vertical, horizontal, vertical);
-        } else if (selected && icon instanceof FrameLayout marker) {
-            View dot = marker.getChildAt(0);
-            dot.setLayoutParams(new FrameLayout.LayoutParams(ui.dp(9), ui.dp(9), Gravity.CENTER));
+    private int spaceButtonCenter(android.widget.HorizontalScrollView scroll, View button) {
+        return button.getLeft() - (scroll.getWidth() - button.getWidth()) / 2;
+    }
+
+    private final class SpaceButton extends FrameLayout {
+        private final View icon;
+        private final int activeColor;
+        private final int inactiveColor = ui.resolve(MUTED);
+        private final boolean fullColor;
+        private float selection = -1f;
+
+        SpaceButton(View icon, String iconValue, String name, boolean selected, int activeColor, Runnable action) {
+            super(BrowserActivity.this);
+            this.icon = icon;
+            this.activeColor = activeColor;
+            fullColor = iconValue.startsWith("data:image/") || SpaceIcons.isEmoji(iconValue);
+            if (icon instanceof ImageView image) image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            addView(icon, new FrameLayout.LayoutParams(ui.dp(20), ui.dp(20), Gravity.CENTER));
+            setContentDescription(name);
+            setSelected(selected);
+            ui.action(this, Color.TRANSPARENT, 12, action);
         }
-        icon.setContentDescription(name);
-        icon.setSelected(selected);
-        ui.action(icon, Color.TRANSPARENT, 12, action);
-        row.addView(icon, new LinearLayout.LayoutParams(ui.dp(32), -1));
+
+        void setSelection(float amount) {
+            if (selection == amount) return;
+            selection = amount;
+            int width = ui.dp(SPACE_BUTTON_WIDTH)
+                    + Math.round(ui.dp(ACTIVE_SPACE_BUTTON_WIDTH - SPACE_BUTTON_WIDTH) * amount);
+            ViewGroup.LayoutParams params = getLayoutParams();
+            if (params.width != width) {
+                params.width = width;
+                setLayoutParams(params);
+            }
+            float scale = .60f + .40f * amount;
+            icon.setScaleX(scale);
+            icon.setScaleY(scale);
+            int color = ColorUtils.blendARGB(inactiveColor, activeColor, amount);
+            if (icon instanceof ImageView image) {
+                if (fullColor) {
+                    android.graphics.ColorMatrix saturation = new android.graphics.ColorMatrix();
+                    saturation.setSaturation(amount);
+                    image.setColorFilter(new android.graphics.ColorMatrixColorFilter(saturation));
+                } else {
+                    image.setColorFilter(color);
+                }
+            } else if (icon instanceof FrameLayout marker) {
+                GradientDrawable dot = (GradientDrawable) marker.getChildAt(0).getBackground();
+                dot.mutate();
+                dot.setColor(color);
+            }
+        }
     }
 
     private LinearLayout.LayoutParams square(int size) {
@@ -1149,20 +1241,28 @@ public final class BrowserActivity extends ComponentActivity {
         return icon;
     }
 
-    private void addEssentials(LinearLayout list, ArrayList<Shortcut> tiles) {
+    private static final class EssentialRow extends LinearLayout {
+        EssentialRow(android.content.Context context) {
+            super(context);
+            setGravity(Gravity.CENTER_VERTICAL);
+        }
+    }
+
+    private void addEssentials(LinearLayout list, ArrayList<Shortcut> tiles, SpaceTabs owner) {
         int columns = prefs.columns();
         for (int start = 0; start < tiles.size(); start += columns) {
-            LinearLayout row = ui.row();
+            LinearLayout row = new EssentialRow(this);
             int end = Math.min(start + columns, tiles.size());
             for (int i = start; i < end; i++) {
                 Shortcut item = tiles.get(i);
-                Tab attached = tabs().essentialTab(item);
+                Tab attached = owner == null ? null : owner.essentialTab(item);
+                boolean selected = attached != null && attached == owner.selected;
                 FrameLayout tile = new FrameLayout(this);
                 tile.addView(siteIcon(item.url(), item.title(), 29, item.id(), item.customIcon(), true),
                         new FrameLayout.LayoutParams(ui.dp(29), ui.dp(29), Gravity.CENTER));
-                tile.setContentDescription(item.title() + (attached == current() ? ", current tab" : ""));
+                tile.setContentDescription(item.title() + (selected ? ", current tab" : ""));
                 tile.setTooltipText(item.title());
-                ui.action(tile, attached == current() ? SELECTED : TILE, 15,
+                ui.action(tile, selected ? SELECTED : TILE, 15,
                         () -> openShortcut(item, true));
                 tile.setOnLongClickListener(view -> {
                     editShortcut(tiles, item, attached);
@@ -1198,6 +1298,7 @@ public final class BrowserActivity extends ComponentActivity {
             ArrayList<Shortcut> tiles = store.essentialsFor(context);
             if (tiles.stream().noneMatch(tile -> tile.url().equals(url))) {
                 tiles.add(new Shortcut(Uri.parse(url).getHost(), url, context));
+                haptic();
                 saveAndRefresh();
             }
         }).show();
@@ -1247,38 +1348,55 @@ public final class BrowserActivity extends ComponentActivity {
         list.addView(row, new LinearLayout.LayoutParams(-1, ui.dp(53)));
     }
 
-    private void addTab(LinearLayout list, Tab tab) {
+    private void addTab(LinearLayout list, Tab tab, Space space, SpaceTabs owner, boolean privateMode) {
         LinearLayout row = ui.row();
         LinearLayout open = ui.row();
         LinearLayout.LayoutParams mark = square(22);
         mark.setMargins(ui.dp(10), 0, ui.dp(11), 0);
-        open.addView(privateSpace == null ? siteIcon(tab.url, tab.title, 22, null)
+        open.addView(!privateMode ? siteIcon(tab.url, tab.title, 22, null)
                 : ui.icon(R.drawable.ic_private, accent(), null, null), mark);
-        LinearLayout text = rowText(tabTitle(tab), tab.containerId.equals(currentSpace().containerId) ? null : store.containerName(tab.containerId));
+        LinearLayout text = rowText(tabTitle(tab), tab.containerId.equals(space.containerId) ? null : store.containerName(tab.containerId));
         open.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
         open.setContentDescription(tabTitle(tab) + ", " + store.containerName(tab.containerId)
-                + " container" + (tab == current() ? ", current tab" : ""));
+                + " container" + (tab == owner.selected ? ", current tab" : ""));
         ui.action(open, Color.TRANSPARENT, 12, () -> {
+            haptic();
             select(tab);
             show(Screen.PAGE);
         });
-        if (privateSpace == null) open.setOnLongClickListener(view -> {
+        if (!privateMode) open.setOnLongClickListener(view -> {
             showTabSheet(tab, false);
             return true;
         });
         row.addView(open, new LinearLayout.LayoutParams(0, -1, 1));
         row.addView(ui.icon(R.drawable.ic_close, MUTED, "Close " + tabTitle(tab), () -> closeTab(tab)),
                 new LinearLayout.LayoutParams(ui.dp(48), -1));
-        if (tab == current()) row.setBackground(ui.surface(SELECTED, 12));
+        if (tab == owner.selected) row.setBackground(ui.surface(SELECTED, 12));
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, ui.dp(48));
         size.topMargin = size.bottomMargin = ui.dp(2);
         list.addView(row, size);
     }
 
     private final class SpaceGestureFrame extends FrameLayout {
+        private final ViewConfiguration touch = ViewConfiguration.get(BrowserActivity.this);
+        private final int slop = touch.getScaledTouchSlop();
+        private LinearLayout content;
+        private LinearLayout preview;
+        private Space target;
+        private android.view.VelocityTracker velocity;
+        private android.animation.ValueAnimator settling;
+        private final HashMap<String, SpaceButton> switcherButtons = new HashMap<>();
+        private android.animation.ValueAnimator switcherMotion;
+        private SpaceButton previousButton;
+        private SpaceButton activeButton;
+        private SpaceButton targetButton;
         private float startX;
         private float startY;
-        private final int slop = ViewConfiguration.get(BrowserActivity.this).getScaledTouchSlop();
+        private float originY;
+        private float progress;
+        private float release;
+        private int direction;
+        private boolean verticalDrag;
 
         SpaceGestureFrame() {
             super(BrowserActivity.this);
@@ -1295,54 +1413,216 @@ public final class BrowserActivity extends ComponentActivity {
                 }
 
                 @Override public boolean performAccessibilityAction(View host, int action, Bundle args) {
-                    if (action == ACTION_SCROLL_BACKWARD || action == ACTION_SCROLL_FORWARD) return moveBy(action == ACTION_SCROLL_BACKWARD ? -1 : 1);
+                    if (action == ACTION_SCROLL_BACKWARD || action == ACTION_SCROLL_FORWARD) {
+                        originY = getHeight() / 2f;
+                        if (settling != null || !prepare(action == ACTION_SCROLL_FORWARD ? 1 : -1)) return false;
+                        settle(true);
+                        return true;
+                    }
                     return super.performAccessibilityAction(host, action, args);
                 }
             });
         }
 
-        private boolean moveBy(int step) {
-            if (privateSpace != null) {
-                if (step > 0) return false;
-                leavePrivate();
-            } else {
-                int index = store.spaces.indexOf(store.active) + step;
-                if (index < 0) return false;
-                if (index == store.spaces.size()) enterPrivate();
-                else switchSpace(store.spaces.get(index));
-            }
-            View panel = chromePage.getChildAt(1);
-            panel.setTranslationX(step * ui.dp(42));
-            panel.setAlpha(.5f);
-            panel.animate().translationX(0).alpha(1).setDuration(180).start();
+        private boolean prepare(int step) {
+            int current = privateSpace == null ? store.spaces.indexOf(store.active) : store.spaces.size();
+            int next = current + step;
+            if (next < 0 || next > store.spaces.size()) return false;
+            removePreview();
+            direction = step;
+            target = next == store.spaces.size() ? null : store.spaces.get(next);
+            finishSwitcherMotion();
+            targetButton = switcherButtons.get(target == null ? PRIVATE_SPACE_BUTTON : target.id);
+            preview = scrollBody(this, 17);
+            ScrollView overlay = (ScrollView) preview.getParent();
+            overlay.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            overlay.setAlpha(0f);
+            if (target == null) populateSpace(preview, new Space("Private", "private", 2), null, true);
+            else populateSpace(preview, target, sessions.get(target.id), false);
             return true;
         }
 
+        private void removePreview() {
+            if (preview != null) {
+                removeView((View) preview.getParent());
+                preview = null;
+            }
+            View outgoing = (View) content.getParent();
+            outgoing.setTranslationX(0f);
+            outgoing.setAlpha(1f);
+        }
+
+        private void finishSwitcherMotion() {
+            if (switcherMotion == null) return;
+            switcherMotion.cancel();
+            switcherMotion = null;
+            previousButton.setSelection(0f);
+            activeButton.setSelection(1f);
+        }
+
+        private float travel() {
+            return Math.max(1f, getWidth() * .8f);
+        }
+
+        @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            super.onLayout(changed, left, top, right, bottom);
+            drawProgress();
+        }
+
+        private void updateSwitcher(float amount) {
+            if (targetButton == null) return;
+            activeButton.setSelection(1f - amount);
+            targetButton.setSelection(amount);
+        }
+
+        private void drawProgress() {
+            if (preview == null || preview.getWidth() == 0) return;
+            ScrollView overlay = (ScrollView) preview.getParent();
+            overlay.setAlpha(1f);
+            View outgoing = (View) content.getParent();
+            outgoing.setTranslationX(-direction * travel() * .5f * progress);
+            outgoing.setAlpha(1f - progress);
+
+            float viewportRange = Math.max(1f, getHeight() * .42f);
+            float backgroundProgress = Math.min(clamp((progress - .88f) / .12f), clamp((release - .70f) / .30f));
+            for (int i = 0; i < preview.getChildCount(); i++) {
+                View row = preview.getChildAt(i);
+                float top = row.getTop() - overlay.getScrollY();
+                float distance = Math.max(0f, Math.max(top - originY, originY - top - row.getHeight()));
+                float resistance = clamp(distance / viewportRange);
+                float resisted = Math.max(0f, progress - resistance * .48f) * (1f - resistance * .36f);
+                float rowProgress = resisted + (progress - resisted) * release;
+                row.setTranslationX(direction * getWidth() * .75f * (1f - rowProgress));
+                row.setAlpha(clamp(rowProgress * 5f));
+                if (row instanceof EssentialRow tiles) {
+                    // Fan the columns out slightly as they enter, then close the gaps as they settle.
+                    float spread = ui.dp(8) * (1f - rowProgress);
+                    for (int column = 0; column < tiles.getChildCount(); column++) {
+                        View tile = tiles.getChildAt(column);
+                        float fromCenter = (tile.getLeft() + tile.getWidth() / 2f - row.getWidth() / 2f)
+                                / Math.max(1f, row.getWidth() / 2f);
+                        tile.setTranslationX(fromCenter * spread);
+                        tile.getBackground().mutate().setAlpha(Math.round(255 * backgroundProgress));
+                    }
+                }
+            }
+        }
+
+        private float clamp(float value) {
+            return Math.max(0f, Math.min(1f, value));
+        }
+
+        private void settle(boolean commit) {
+            float from = progress;
+            float to = commit ? 1f : 0f;
+            settling = android.animation.ValueAnimator.ofFloat(0f, 1f);
+            settling.setDuration(commit ? 270 : 190);
+            settling.setInterpolator(new android.view.animation.DecelerateInterpolator(1.35f));
+            settling.addUpdateListener(animator -> {
+                float fraction = (float) animator.getAnimatedValue();
+                progress = from + (to - from) * fraction;
+                release = commit ? fraction : 0f;
+                drawProgress();
+                updateSwitcher(progress);
+            });
+            settling.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(android.animation.Animator animator) {
+                    settling = null;
+                    if (!isAttachedToWindow()) return;
+                    removePreview();
+                    progress = release = 0f;
+                    if (!commit) return;
+                    if (target == null) {
+                        previousSpaceButton = PRIVATE_SPACE_BUTTON;
+                        enterPrivate();
+                    } else if (store.spaces.contains(target)) {
+                        previousSpaceButton = target.id;
+                        if (privateSpace == null) switchSpace(target);
+                        else leavePrivate();
+                    }
+                }
+            });
+            settling.start();
+        }
+
         @Override public boolean onInterceptTouchEvent(MotionEvent event) {
-            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                startX = event.getX();
-                startY = event.getY();
-            } else if (event.getActionMasked() == MotionEvent.ACTION_MOVE) {
-                float dx = Math.abs(event.getX() - startX);
-                if (dx > slop && dx > 1.6f * Math.abs(event.getY() - startY)) return true;
+            if (settling != null) return true;
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> {
+                    startX = event.getX();
+                    startY = originY = event.getY();
+                    verticalDrag = false;
+                    recycleVelocity();
+                }
+                case MotionEvent.ACTION_MOVE -> {
+                    float dx = Math.abs(event.getX() - startX);
+                    float dy = Math.abs(event.getY() - startY);
+                    if (dy > slop && dy >= dx) verticalDrag = true;
+                    if (!verticalDrag && dx > slop && dx > 1.6f * dy) {
+                        drag(event);
+                        return true;
+                    }
+                }
             }
             return super.onInterceptTouchEvent(event);
         }
 
-        @Override public boolean performClick() {
-            return super.performClick();
+        private void drag(MotionEvent event) {
+            float delta = event.getX() - startX;
+            if (preview == null && !prepare(delta < 0f ? 1 : -1)) return;
+            if (velocity == null) velocity = android.view.VelocityTracker.obtain();
+            velocity.addMovement(event);
+            originY = event.getY();
+            progress = clamp((-delta * direction - slop) / travel());
+            drawProgress();
+            updateSwitcher(progress);
+        }
+
+        private void recycleVelocity() {
+            if (velocity == null) return;
+            velocity.recycle();
+            velocity = null;
+        }
+
+        private boolean shouldCommit(MotionEvent event) {
+            velocity.addMovement(event);
+            velocity.computeCurrentVelocity(1000, touch.getScaledMaximumFlingVelocity());
+            float speed = -direction * velocity.getXVelocity();
+            int position = Math.round(progress * travel());
+            if (Math.abs(speed) < touch.getScaledMinimumFlingVelocity()) return position >= travel() * .55f;
+            android.widget.OverScroller fling = new android.widget.OverScroller(BrowserActivity.this);
+            fling.fling(position, 0, Math.round(speed), 0, 0, Math.round(travel()), 0, 0);
+            return fling.getFinalX() >= travel() * .55f;
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
-            if (event.getActionMasked() == MotionEvent.ACTION_UP) {
-                float dx = event.getX() - startX;
-                if (Math.abs(dx) < slop && Math.abs(event.getY() - startY) < slop) {
-                    performClick();
-                } else if (Math.abs(dx) >= ui.dp(60)) {
-                    moveBy(dx < 0 ? 1 : -1);
+            if (settling != null) return true;
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_MOVE -> {
+                    float dx = Math.abs(event.getX() - startX);
+                    float dy = Math.abs(event.getY() - startY);
+                    if (preview != null || (!verticalDrag && dx > slop && dx > 1.6f * dy)) drag(event);
+                }
+                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                    if (preview != null) settle(event.getActionMasked() == MotionEvent.ACTION_UP && shouldCommit(event));
+                    recycleVelocity();
                 }
             }
             return true;
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (switcherMotion != null) {
+                switcherMotion.cancel();
+                switcherMotion = null;
+            }
+            if (settling != null) {
+                settling.removeAllListeners();
+                settling.cancel();
+                settling = null;
+            }
+            recycleVelocity();
+            super.onDetachedFromWindow();
         }
     }
 
@@ -1356,6 +1636,48 @@ public final class BrowserActivity extends ComponentActivity {
         returnFromSettings = screen;
         hideKeyboard();
         show(Screen.SYNC);
+    }
+
+    private enum Haptics {
+        SUBTLE("Subtle"), STANDARD("Standard"), OFF("Off");
+
+        final String label;
+
+        Haptics(String label) {
+            this.label = label;
+        }
+    }
+
+    private Haptics haptics() {
+        int selected = prefs.choice("haptics");
+        return switch (selected) {
+            case 1 -> Haptics.STANDARD;
+            case 2 -> Haptics.OFF;
+            default -> Haptics.SUBTLE;
+        };
+    }
+
+    private void haptic() {
+        Haptics strength = haptics();
+        if (strength == Haptics.OFF) return;
+        int feedback;
+        if (Build.VERSION.SDK_INT >= 34) {
+            feedback = strength == Haptics.SUBTLE ? HapticFeedbackConstants.SEGMENT_FREQUENT_TICK
+                    : HapticFeedbackConstants.SEGMENT_TICK;
+        } else {
+            feedback = strength == Haptics.SUBTLE ? HapticFeedbackConstants.CLOCK_TICK
+                    : HapticFeedbackConstants.VIRTUAL_KEY;
+        }
+        root.performHapticFeedback(feedback);
+    }
+
+    private void chooseHaptics() {
+        String[] labels = {Haptics.SUBTLE.label, Haptics.STANDARD.label, Haptics.OFF.label};
+        popup(R.drawable.ic_sliders, "Haptics").setSingleChoiceItems(labels, haptics().ordinal(), (dialog, index) -> {
+            prefs.choose("haptics", index);
+            show(screen);
+            haptic();
+        }).show();
     }
 
     private void renderSettings() {
@@ -1375,6 +1697,7 @@ public final class BrowserActivity extends ComponentActivity {
                 this::requestDefaultBrowser));
         body.addView(settingRow(R.drawable.ic_palette, "Appearance", null, () -> show(Screen.APPEARANCE)));
         body.addView(settingRow(R.drawable.ic_sliders, "Browsing and search", null, () -> show(Screen.BROWSING)));
+        body.addView(settingRow(R.drawable.ic_sliders, "Haptics", haptics().label, this::chooseHaptics));
         body.addView(settingRow(R.drawable.ic_shield, "Privacy and security", null, () -> show(Screen.PRIVACY)));
         body.addView(settingRow(R.drawable.ic_globe, "Site settings", null, () -> show(Screen.SITES)));
         addDivider(body, 10);
@@ -2386,19 +2709,23 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void chooseSpaceIcon(String current, Consumer<String> choose, Runnable cancel) {
+        Consumer<String> select = icon -> {
+            if (!icon.equals(current)) haptic();
+            choose.accept(icon);
+        };
         ZenDialog picker = popup(R.drawable.ic_space, "Space icon");
         picker.icons(R.drawable.ic_close, R.drawable.ic_ctx_chill)
                 .setSingleChoiceItems(new String[]{"No custom icon", "Enter emoji"},
                         current.isEmpty() ? 0 : SpaceIcons.isEmoji(current) ? 1 : -1, (dialog, index) -> {
-                    if (index == 0) choose.accept("");
+                    if (index == 0) select.accept("");
                     else {
                         ZenDialog emoji = popup(R.drawable.ic_ctx_chill, "Space emoji");
-                        emoji.emojiInput(SpaceIcons.isEmoji(current) ? current : "", choose);
+                        emoji.emojiInput(SpaceIcons.isEmoji(current) ? current : "", select);
                         emoji.setOnCancelListener(ignored -> chooseSpaceIcon(current, choose, cancel));
                         emoji.show();
                     }
                 });
-        picker.iconGrid(SpaceIcons.NAMES, current, choose);
+        picker.iconGrid(SpaceIcons.NAMES, current, select);
         picker.setOnCancelListener(ignored -> cancel.run());
         picker.show();
     }
@@ -2481,7 +2808,10 @@ public final class BrowserActivity extends ComponentActivity {
                                      String current, Consumer<String> choose) {
         int selected = java.util.Arrays.asList(keys).indexOf(current);
         popup(mark, title).icons(icons)
-                .setSingleChoiceItems(names, selected, (dialog, index) -> choose.accept(keys[index])).show();
+                .setSingleChoiceItems(names, selected, (dialog, index) -> {
+                    haptic();
+                    choose.accept(keys[index]);
+                }).show();
     }
 
     private void createContainer(Consumer<String> created) {
@@ -2594,6 +2924,7 @@ public final class BrowserActivity extends ComponentActivity {
         if (item == null) {
             item = new Shortcut(tabTitle(tab), tab.url, tab.containerId);
             list.add(item);
+            haptic();
             store.save();
             scheduleChanges();
         }
@@ -2609,6 +2940,7 @@ public final class BrowserActivity extends ComponentActivity {
                 .cancelButton("Cancel")
                 .confirm("Remove", true, () -> {
                     if (!list.remove(item)) return;
+                    haptic();
                     if (list == store.bookmarks) sync.editMobile(item, null, false, this::libraryChanged);
                     if (list == store.history) sync.forget(item.url(), this::libraryChanged);
                     saveAndRefresh();
@@ -2620,6 +2952,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void openShortcut(Shortcut item, boolean essential) {
+        haptic();
         SpaceTabs owner = tabs();
         Tab tab = essential ? owner.essentialTab(item) : null;
         if (tab == null) {
@@ -2641,6 +2974,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void startNewTab(String containerId) {
+        haptic();
         Tab current = current();
         if (BLANK.equals(current.url) && !current.containerId.equals(containerId)) {
             browser.releaseSession();
@@ -2688,8 +3022,12 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private int accent() {
-        int[] stops = prefs.gradient(currentSpace());
-        int color = stops.length > 0 ? stops[0] : COLORS[prefs.palette(currentSpace())];
+        return accent(currentSpace());
+    }
+
+    private int accent(Space space) {
+        int[] stops = space == null ? new int[0] : prefs.gradient(space);
+        int color = stops.length > 0 ? stops[0] : COLORS[space == null ? 2 : prefs.palette(space)];
         if (ui.light) return tint(color, 0xff161124, .62f);
         return stops.length > 0 ? tint(color, Color.WHITE, .52f) : color;
     }
