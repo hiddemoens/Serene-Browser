@@ -2350,11 +2350,20 @@ public final class BrowserActivity extends ComponentActivity {
             View tile = ui.icon(R.drawable.ic_layout, TEXT, label, null);
             tile.setTooltipText(label);
             ui.action(tile, selected ? SELECTED : TILE, 15, () -> openSplitEssential(saved));
-            onLongPress(tile, () -> popup(R.drawable.ic_layout, label)
+            Runnable remove = () -> popup(R.drawable.ic_layout, label)
                     .cancelButton("Cancel").confirm("Remove Essential", true, () -> {
                         space.splitEssentials.remove(saved);
                         saveAndRefresh();
-                    }).show());
+                    }).show();
+            onLongPress(tile, () -> {
+                var drag = new SplitEssentialDrag(space, saved, tile);
+                if (tile.startDragAndDrop(ClipData.newPlainText("Split Essential", ""),
+                        new View.DragShadowBuilder(tile), drag, 0)) tile.setAlpha(.25f);
+            });
+            ViewCompat.addAccessibilityAction(tile, "Remove Essential", (view, arguments) -> {
+                remove.run();
+                return true;
+            });
             grid.addView(tile, essentialTileSize(tiles.size() + index, columns));
         }
         essentialInsertionTarget(grid, tiles.size(), columns);
@@ -2377,8 +2386,45 @@ public final class BrowserActivity extends ComponentActivity {
         return size;
     }
 
+    private record SplitEssentialDrag(Space space, WorkspaceStore.SplitEssential saved, View tile) {}
+
+    private boolean handleSplitEssentialDrop(EssentialGrid grid, DragEvent event, SplitEssentialDrag drag,
+                                             int first, int columns) {
+        if (event.getAction() == DragEvent.ACTION_DRAG_ENDED) {
+            drag.tile().setAlpha(1f);
+            if (essentialGap != null && essentialGap.getParent() == grid) clearEssentialGap();
+            return true;
+        }
+        if (drag.space() != currentSpace()) return false;
+        var splits = drag.space().splitEssentials;
+        int from = splits.indexOf(drag.saved());
+        if (from < 0) return false;
+        switch (event.getAction()) {
+            case DragEvent.ACTION_DRAG_LOCATION -> {
+                int index = Math.max(first, essentialInsertionIndex(grid, first + splits.size(), columns,
+                        event.getX(), event.getY()));
+                showEssentialGap(grid, index, columns);
+            }
+            case DragEvent.ACTION_DRAG_EXITED -> {
+                if (essentialGap != null && essentialGap.getParent() == grid) clearEssentialGap();
+            }
+            case DragEvent.ACTION_DROP -> {
+                int index = Math.max(0, essentialInsertionIndex(grid, first + splits.size(), columns,
+                        event.getX(), event.getY()) - first);
+                clearEssentialGap();
+                splits.remove(from);
+                splits.add(index > from ? index - 1 : index, drag.saved());
+                store.save();
+                content.post(() -> show(screen));
+            }
+        }
+        return true;
+    }
+
     private void essentialInsertionTarget(EssentialGrid grid, int count, int columns) {
         grid.setOnDragListener((view, event) -> {
+            if (event.getLocalState() instanceof SplitEssentialDrag drag)
+                return handleSplitEssentialDrop(grid, event, drag, count, columns);
             if (!(event.getLocalState() instanceof TabDrag drag) || drag != tabDrag
                     || drag.space() != currentSpace() || drag.essential()
                     || !dragShortcut(drag).containerId().equals(drag.space().containerId)) return false;
