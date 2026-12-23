@@ -219,6 +219,7 @@ public final class BrowserActivity extends ComponentActivity {
     private LinearLayout chromePage;
     private SwipeRefreshLayout homeRefresh;
     private FrameLayout updateArea;
+    private int updateToolbarClearance;
     private FrameLayout content;
     private FrameLayout workspaceViewport;
     private LinearLayout workspaceRow;
@@ -361,6 +362,7 @@ public final class BrowserActivity extends ComponentActivity {
             if (right - left != oldRight - oldLeft) sizePageBar();
             if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) dismissPageContextMenu();
             if (linkPreview != null) linkPreview.resize(right - left, bottom - top);
+            layoutUpdateBubble();
         });
         ImageView pull = ui.icon(R.drawable.ic_refresh, TEXT, "Pull to refresh", null);
         pull.setBackground(ui.surface(PANEL, 22));
@@ -382,10 +384,13 @@ public final class BrowserActivity extends ComponentActivity {
         content.addView(chromePage, new FrameLayout.LayoutParams(-1, -1));
         setupToolbar();
         updateArea = new FrameLayout(this);
-        content.addView(updateArea, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         updates = new AppUpdates(this, ui, updateArea);
         browserFrame = new FrameLayout(this);
         browserFrame.addView(root, new FrameLayout.LayoutParams(-1, -1));
+        // Keep the bubble aligned with content while giving its elevation shadow the full window.
+        browserFrame.addView(updateArea, new FrameLayout.LayoutParams(-1, -1));
+        workspaceViewport.addOnLayoutChangeListener((view, left, top, right, bottom,
+                oldLeft, oldTop, oldRight, oldBottom) -> layoutUpdateBubble());
         setContentView(browserFrame);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
@@ -654,11 +659,22 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void positionUpdateBubble(int toolbarClearance) {
-        var params = (FrameLayout.LayoutParams) updateArea.getLayoutParams();
-        int bottom = ui.dp(12) + toolbarClearance;
-        if (params.bottomMargin == bottom) return;
-        params.bottomMargin = bottom;
-        updateArea.setLayoutParams(params);
+        updateToolbarClearance = toolbarClearance;
+        layoutUpdateBubble();
+    }
+
+    private void layoutUpdateBubble() {
+        if (browserFrame == null || content.getWidth() == 0) return;
+        var bounds = new Rect(0, 0, content.getWidth(), content.getHeight());
+        browserFrame.offsetDescendantRectToMyCoords(content, bounds);
+        int left = Math.max(0, bounds.left);
+        int right = Math.max(0, browserFrame.getWidth() - bounds.right);
+        int bottom = Math.max(0, browserFrame.getHeight() - bounds.bottom)
+                + ui.dp(12) + updateToolbarClearance;
+        if (updateArea.getPaddingLeft() != left || updateArea.getPaddingRight() != right
+                || updateArea.getPaddingBottom() != bottom) {
+            updateArea.setPadding(left, 0, right, bottom);
+        }
     }
 
     @Override public void onConfigurationChanged(Configuration configuration) {
