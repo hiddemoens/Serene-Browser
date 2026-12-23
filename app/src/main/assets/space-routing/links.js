@@ -1,6 +1,7 @@
 (() => {
   const port = browser.runtime.connectNative("zenSpaceRouting");
   let rules = [];
+  let autoGlance = false;
   let nextId = 0;
   const pending = new Map();
 
@@ -10,6 +11,7 @@
 
   port.onMessage.addListener(message => {
     if (Array.isArray(message.rules)) {
+      autoGlance = message.autoGlance === true;
       rules = message.rules.flatMap(rule => {
         const reference = rule.reference.toLowerCase();
         if (rule.matchType === "contains") return [{...rule, test: url => url.toLowerCase().includes(reference)}];
@@ -30,11 +32,12 @@
 
   port.onDisconnect.addListener(() => {
     rules = [];
+    autoGlance = false;
     pending.clear();
   });
 
   window.addEventListener("click", event => {
-    if (!rules.length || !event.isTrusted || event.defaultPrevented || event.button !== 0 ||
+    if ((!rules.length && !autoGlance) || !event.isTrusted || event.defaultPrevented || event.button !== 0 ||
         event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const link = event.composedPath().find(node => node instanceof HTMLAnchorElement && node.hasAttribute("href"));
     if (!link || link.hasAttribute("download")) return;
@@ -44,7 +47,7 @@
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return;
     if (url.origin === location.origin && url.pathname === location.pathname && url.search === location.search) return;
     const rule = rules.find(candidate => candidate.test(url.href));
-    if (!rule?.route) return;
+    if (!rule?.route && !(autoGlance && url.hostname !== location.hostname)) return;
     event.preventDefault();
     const id = ++nextId;
     pending.set(id, url.href);

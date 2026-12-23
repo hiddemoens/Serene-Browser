@@ -843,9 +843,23 @@ public final class BrowserActivity extends ComponentActivity {
         return owner;
     }
 
+    private boolean isSavedPage(Space space, Tab tab) {
+        return store.savedTab(space, new Shortcut(tab.id, "", tab.url, tab.containerId)) != null;
+    }
+
     private boolean handlesPageRouting(Space space, Tab tab) {
-        return !tab.standalone() && !LiveFolders.generated(tab.id)
-                && store.savedTab(space, new Shortcut(tab.id, "", tab.url, tab.containerId)) == null;
+        return !tab.standalone() && !LiveFolders.generated(tab.id) && !isSavedPage(space, tab);
+    }
+
+    private boolean autoGlanceEnabled(Space space, Tab tab) {
+        return space != privateSpace && !tab.standalone() && prefs.enabled("automaticGlance", false)
+                && isSavedPage(space, tab);
+    }
+
+    static boolean externalGlanceLink(String source, String destination) {
+        if (!isWebUrl(source) || !isWebUrl(destination)) return false;
+        Uri uri = Uri.parse(destination);
+        return uri.getUserInfo() == null && !Uri.parse(source).getHost().equalsIgnoreCase(uri.getHost());
     }
 
     private void registerRouting(Space space, Tab tab) {
@@ -867,15 +881,19 @@ public final class BrowserActivity extends ComponentActivity {
                     @Override public void onPortMessage(Object value, WebExtension.Port sender) {
                         if (!(value instanceof JSONObject message)) return;
                         String url = message.optString("url");
-                        Space target = activeWebsiteSession() == session && currentSpace() == space
-                                && linkPreview == null && handlesPageRouting(space, tab) ? routingTarget(url, false) : null;
-                        boolean handled = target != null && target != space;
+                        boolean active = activeWebsiteSession() == session && currentSpace() == space
+                                && linkPreview == null && fullscreenSession == null;
+                        boolean glance = active && autoGlanceEnabled(space, tab) && externalGlanceLink(tab.url, url);
+                        Space target = active && handlesPageRouting(space, tab) ? routingTarget(url, false) : null;
+                        boolean routed = target != null && target != space;
                         try {
-                            sender.postMessage(new JSONObject().put("id", message.optInt("id")).put("handled", handled));
+                            sender.postMessage(new JSONObject().put("id", message.optInt("id"))
+                                    .put("handled", glance || routed));
                         } catch (JSONException failure) {
                             throw new IllegalStateException(failure);
                         }
-                        if (handled) openRoutedTab(target, url, routeContainer(target, tab.containerId));
+                        if (glance) showLinkPreview(tab, url);
+                        else if (routed) openRoutedTab(target, url, routeContainer(target, tab.containerId));
                     }
                 });
                 updateRoutingPort(port, connection);
@@ -894,7 +912,8 @@ public final class BrowserActivity extends ComponentActivity {
                             .put("route", destination != null && destination != source.space()));
                 }
             }
-            port.postMessage(new JSONObject().put("rules", rules));
+            port.postMessage(new JSONObject().put("rules", rules)
+                    .put("autoGlance", autoGlanceEnabled(source.space(), source.tab())));
         } catch (JSONException failure) {
             throw new IllegalStateException(failure);
         }
@@ -976,6 +995,15 @@ public final class BrowserActivity extends ComponentActivity {
                         || !isWebUrl(uri) || !prefs.enabled("newWindows", true)) return GeckoResult.fromValue(null);
                 boolean foregroundTab = foreground && currentSpace() == space && owner.selected == tab
                         && screen == Screen.PAGE && linkPreview == null;
+                if (foregroundTab && fullscreenSession == null && autoGlanceEnabled(space, tab)
+                        && externalGlanceLink(tab.url, uri)) {
+                    Tab preview = createTab(space, uri, containerId);
+                    preview.desktop = tab.desktop;
+                    prefs.applySession(preview.session, preview.desktop);
+                    hideKeyboard();
+                    presentLinkPreview(tab, preview, uri);
+                    return GeckoResult.fromValue(preview.session);
+                }
                 Space route = space == privateSpace || tab.standalone() ? null : routingTarget(uri, false);
                 Space destination = route == null ? space : route;
                 String context = containerId.equals(space.containerId) ? destination.containerId : containerId;
@@ -1106,6 +1134,11 @@ public final class BrowserActivity extends ComponentActivity {
         tab.desktop = source.desktop;
         prefs.applySession(tab.session, tab.desktop);
         tab.session.open(runtime);
+        presentLinkPreview(source, tab, url);
+        tab.session.loadUri(url);
+    }
+
+    private void presentLinkPreview(Tab source, Tab tab, String url) {
         LinkPreview preview = new LinkPreview(this, ui, tab.session, url, () -> {
             haptic();
             tabs().tabs.add(tab);
@@ -1123,7 +1156,6 @@ public final class BrowserActivity extends ComponentActivity {
         });
         preview.show();
         preview.resize(content.getWidth(), content.getHeight());
-        tab.session.loadUri(url);
     }
 
     private void dismissLinkPreview() {
@@ -1592,6 +1624,11 @@ public final class BrowserActivity extends ComponentActivity {
         browser.resetPull();
         closeFinder();
         screen = next;
+        if (next == Screen.PAGE && current() != null) {
+            for (var entry : routingPorts.entrySet()) {
+                if (entry.getValue().tab() == current()) updateRoutingPort(entry.getKey(), entry.getValue());
+            }
+        }
         liveFolderViews.clear();
         reconcileLiveFolderOwnership();
         liveFolders.setActive(foreground && privateSpace == null);
@@ -3924,6 +3961,8 @@ public final class BrowserActivity extends ComponentActivity {
         toggle(body, R.drawable.ic_sliders, "JavaScript", "Allow sites to run scripts", "javascript", true);
         toggle(body, R.drawable.ic_type, "Web fonts", "Use fonts supplied by websites", "fonts", true);
         toggle(body, R.drawable.ic_tabs, "Allow new windows", "Open site requests in new tabs", "newWindows", true);
+        toggle(body, R.drawable.ic_eye, "Automatic Glance",
+                "Preview links to other sites from pins and Essentials", "automaticGlance", false);
         TextView note = ui.text("Reload open pages after changing these settings. Mozilla sign-in uses a separate session.", 14, MUTED);
         note.setPadding(ui.dp(8), ui.dp(14), ui.dp(8), 0);
         body.addView(note);

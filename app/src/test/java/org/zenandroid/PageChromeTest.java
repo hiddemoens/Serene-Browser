@@ -25,6 +25,15 @@ import java.util.List;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public class PageChromeTest {
+    @Test public void automaticGlanceOnlyConsidersWebLinksToAnotherHost() {
+        String source = "https://example.org/start";
+        assertFalse(BrowserActivity.externalGlanceLink(source, "http://EXAMPLE.org:8080/next"));
+        assertTrue(BrowserActivity.externalGlanceLink(source, "https://docs.example.org/"));
+        assertFalse(BrowserActivity.externalGlanceLink(source, "file:///test.html"));
+        assertFalse(BrowserActivity.externalGlanceLink(source, "https://user@other.test/"));
+        assertFalse(BrowserActivity.externalGlanceLink("about:blank", "https://other.test/"));
+    }
+
     @Test public void draggingPairedTabsCanFlipOrReplaceTheirSplit() {
         var splits = new java.util.ArrayList<TabSplit>();
         var original = new TabSplit("first", "second", "vsep").resize(.65f);
