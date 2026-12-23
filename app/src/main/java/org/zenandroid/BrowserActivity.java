@@ -6293,7 +6293,7 @@ public final class BrowserActivity extends ComponentActivity {
         String paletteKey = "palette." + space.id, textureKey = "texture." + space.id;
         boolean hasOverrides = prefs.choice(paletteKey) != 0 || prefs.choice(textureKey) != 0;
         ZenSheet panel = trackPanel(new ZenSheet(this, ui, accent(),
-                new SpaceBackdrop(palette, colors, ui.light, texture.paint(getResources())),
+                new SpaceBackdrop(palette, colors, space.theme, ui.light, texture.paint(getResources())),
                 false, privateSpace != null, ui.icon(R.drawable.ic_palette, accent(), null, null), space.name + " theme"));
         new SpaceThemeEditor(panel, palette, colors, texture, space, hasOverrides, this::haptic, edits -> {
             boolean editingPrivate = space == privateSpace;
@@ -6979,7 +6979,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     private SpaceBackdrop backdrop() {
         Space space = currentSpace();
-        return new SpaceBackdrop(prefs.palette(space), prefs.gradient(space), ui.light,
+        return new SpaceBackdrop(prefs.palette(space), prefs.gradient(space), space.theme, ui.light,
                 prefs.texture(space).paint(getResources()));
     }
 

@@ -1,6 +1,7 @@
 package org.zenandroid;
 
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
@@ -8,6 +9,8 @@ import android.graphics.PixelFormat;
 import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.Shader;
+
+import org.json.JSONObject;
 import android.graphics.drawable.Drawable;
 
 /** Layered light behind the active Space. */
@@ -21,27 +24,42 @@ final class SpaceBackdrop extends Drawable {
     };
 
     private final Paint texture;
-    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
     private final int[] colors;
+    private final SpaceGradient gradient;
     private Shader base, sun, haze;
 
     SpaceBackdrop(int palette, int[] stops, boolean light, Paint texture) {
+        this(palette, stops, null, light, texture);
+    }
+
+    SpaceBackdrop(int palette, int[] stops, JSONObject theme, boolean light, Paint texture) {
+        this(palette, stops, theme, true, light, texture);
+    }
+
+    SpaceBackdrop(int palette, int[] stops, JSONObject theme, boolean useSavedColors,
+                  boolean light, Paint texture) {
         this.texture = texture;
-        int[] dark = stops.length == 0 ? PALETTES[Math.floorMod(palette, PALETTES.length)] :
-                new int[]{ZenChrome.tint(ZenChrome.PANEL, stops[0], .25f),
-                        ZenChrome.tint(ZenChrome.PANEL, stops[0], .08f),
-                        ZenChrome.tint(ZenChrome.PANEL, stops[stops.length - 1], .14f),
-                        stops[1 % stops.length], stops[stops.length - 1]};
+        gradient = stops.length == 0 ? null : new SpaceGradient(stops, theme, useSavedColors, light);
+        if (gradient != null) {
+            colors = null;
+            return;
+        }
+        int[] dark = PALETTES[Math.floorMod(palette, PALETTES.length)];
         colors = light ? new int[]{
-                ZenChrome.tint(0xffffffff, stops.length == 0 ? dark[3] : stops[0], .16f),
-                0xfff9f8fb, ZenChrome.tint(0xffffffff, dark[4], .12f),
-                ZenChrome.tint(0xffffffff, dark[3], .48f), ZenChrome.tint(0xffffffff, dark[4], .45f)
+                ZenChrome.tint(Color.WHITE, dark[3], .16f),
+                0xfff9f8fb, ZenChrome.tint(Color.WHITE, dark[4], .12f),
+                ZenChrome.tint(Color.WHITE, dark[3], .48f), ZenChrome.tint(Color.WHITE, dark[4], .45f)
         } : dark;
     }
 
     @Override protected void onBoundsChange(Rect bounds) {
         float w = bounds.width(), h = bounds.height();
         if (w == 0 || h == 0) return;
+        if (gradient != null) {
+            gradient.resize(bounds);
+            return;
+        }
         base = new LinearGradient(0, 0, w * .46f, h, new int[]{colors[0], colors[1], colors[2]},
                 null, Shader.TileMode.CLAMP);
         sun = glow(w * .92f, h * .04f, w * 1.05f, colors[3]);
@@ -53,6 +71,15 @@ final class SpaceBackdrop extends Drawable {
     }
 
     @Override public void draw(Canvas canvas) {
+        if (gradient != null) {
+            gradient.draw(canvas, getBounds(), paint);
+        } else {
+            drawPalette(canvas);
+        }
+        if (texture != null) canvas.drawRect(getBounds(), texture);
+    }
+
+    private void drawPalette(Canvas canvas) {
         paint.setShader(base);
         paint.setAlpha(255);
         canvas.drawRect(getBounds(), paint);
@@ -62,7 +89,6 @@ final class SpaceBackdrop extends Drawable {
         paint.setShader(haze);
         paint.setAlpha(42);
         canvas.drawRect(getBounds(), paint);
-        if (texture != null) canvas.drawRect(getBounds(), texture);
     }
 
     @Override public void setAlpha(int alpha) {}

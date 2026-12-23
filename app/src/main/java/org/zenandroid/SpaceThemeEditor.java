@@ -42,6 +42,7 @@ final class SpaceThemeEditor {
     private final int[] initialColors;
     private final SpaceTexture initialTexture;
     private final int spacePalette;
+    private final WorkspaceStore.Space space;
     private final float[] hsv = new float[3];
     private int selected;
     private int palette;
@@ -57,6 +58,7 @@ final class SpaceThemeEditor {
                      boolean hasOverrides, Consumer<View> haptic, Consumer<Edits> onSave) {
         ui = sheet.ui;
         this.palette = palette;
+        this.space = space;
         spacePalette = space.color;
         initialColors = colors.clone();
         initialTexture = texture;
@@ -280,7 +282,8 @@ final class SpaceThemeEditor {
         }
         int[] gradient = gradient();
         int fallback = colorsChanged() ? spacePalette : palette;
-        preview.setBackground(new SpaceBackdrop(fallback, gradient, ui.light, texturePaint));
+        preview.setBackground(new SpaceBackdrop(fallback, gradient, space.theme,
+                !colorsChanged(), ui.light, texturePaint));
         pad.showColors(gradient, COLORS[palette], selected, hsv);
         add.setEnabled(colors.size() < MAX_NEW_COLORS);
         remove.setEnabled(!colors.isEmpty());
