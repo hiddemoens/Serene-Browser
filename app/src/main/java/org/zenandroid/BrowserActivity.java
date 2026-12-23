@@ -101,7 +101,7 @@ public final class BrowserActivity extends ComponentActivity {
     private static final int SEARCH_FIELD_HEIGHT = 46;
     private static GeckoRuntime runtime;
 
-    private enum Screen { PAGE, SPACE, SETTINGS, APPEARANCE, BROWSING, PRIVACY, SITES, SYNC, SPACES, ROUTING, CONTAINERS, BOOKMARKS, HISTORY, PASSWORDS, DOWNLOADS }
+    private enum Screen { PAGE, SPACE, SETTINGS, APPEARANCE, BROWSING, SEARCH_SHORTCUTS, PRIVACY, SITES, SYNC, SPACES, ROUTING, CONTAINERS, BOOKMARKS, HISTORY, PASSWORDS, DOWNLOADS }
 
     static final class SpaceTabs {
         final ArrayList<Tab> tabs = new ArrayList<>();
@@ -1765,6 +1765,7 @@ public final class BrowserActivity extends ComponentActivity {
             case SETTINGS -> renderSettings();
             case APPEARANCE -> renderAppearance();
             case BROWSING -> renderBrowsing();
+            case SEARCH_SHORTCUTS -> renderSearchShortcuts();
             case PRIVACY -> renderPrivacy();
             case SITES -> renderSites();
             case SYNC -> renderSync();
@@ -3984,6 +3985,7 @@ public final class BrowserActivity extends ComponentActivity {
         LinearLayout body = settingsPage("Browsing and search", Screen.SETTINGS);
         body.addView(section("General"));
         body.addView(settingRow(R.drawable.ic_search, "Search engine", store.searchEngine, this::chooseSearch));
+        body.addView(settingRow(R.drawable.ic_search, "Site search shortcuts", null, () -> show(Screen.SEARCH_SHORTCUTS)));
         body.addView(section("Tabs"));
         choose(body, R.drawable.ic_tabs, "On startup", "startup", "Show current Space", "Continue last tab");
         toggle(body, R.drawable.ic_toolbar, "Show full address", "Keep the complete URL visible on pages", "fullUrl", false);
@@ -4140,6 +4142,54 @@ public final class BrowserActivity extends ComponentActivity {
         TextView note = ui.text("Reload open pages after changing these settings. Mozilla sign-in uses a separate session.", 14, MUTED);
         note.setPadding(ui.dp(8), ui.dp(14), ui.dp(8), 0);
         body.addView(note);
+    }
+
+    private void renderSearchShortcuts() {
+        LinearLayout body = settingsPage("Site search shortcuts", Screen.BROWSING);
+        TextView help = ui.text("Type a keyword followed by your search in the address bar.", 14, MUTED);
+        help.setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(10));
+        body.addView(help);
+        for (SearchShortcuts.Shortcut site : store.searchShortcuts.entries) {
+            body.addView(settingRow(R.drawable.ic_search, site.keyword(), site.host(),
+                    () -> popup(R.drawable.ic_search, site.keyword())
+                            .setItems(new String[]{"Edit shortcut", "Remove shortcut"}, (dialog, index) -> {
+                                if (index == 0) editSearchShortcut(site, site.keyword());
+                                else {
+                                    store.searchShortcuts.entries.remove(site);
+                                    store.saveSearchShortcuts();
+                                    show(Screen.SEARCH_SHORTCUTS);
+                                }
+                            }).show()));
+        }
+        body.addView(settingRow(R.drawable.ic_plus, "Add shortcut", null, () -> editSearchShortcut(null, "")));
+    }
+
+    private void editSearchShortcut(SearchShortcuts.Shortcut existing, String keyword) {
+        popup(R.drawable.ic_search, "Search keyword")
+                .input(keyword, true, "Next", value -> {
+                    if (!store.searchShortcuts.available(value, existing)) {
+                        toast(SearchShortcuts.validKeyword(value) ? "Keyword already in use"
+                                : "Use letters, numbers, hyphens, or underscores");
+                        editSearchShortcut(existing, value);
+                        return;
+                    }
+                    editSearchTemplate(existing, value, existing == null ? "" : existing.template());
+                }).show();
+    }
+
+    private void editSearchTemplate(SearchShortcuts.Shortcut existing, String keyword, String template) {
+        popup(R.drawable.ic_globe, "Search URL")
+                .setMessage("Replace the search terms in the URL with %s.")
+                .input(template, true, "Save", value -> {
+                    if (!SearchShortcuts.validTemplate(value)) {
+                        toast("Enter an HTTP or HTTPS search URL containing %s");
+                        editSearchTemplate(existing, keyword, value);
+                        return;
+                    }
+                    store.searchShortcuts.put(existing, keyword, value);
+                    store.saveSearchShortcuts();
+                    show(Screen.SEARCH_SHORTCUTS);
+                }).show();
     }
 
     private void chooseSearch() {
@@ -5797,6 +5847,8 @@ public final class BrowserActivity extends ComponentActivity {
     private String addressUrl(String value) {
         if ("about:license".equals(value)) return value;
         if (isWebUrl(value)) return value;
+        String shortcut = store.searchShortcuts.resolve(value);
+        if (shortcut != null) return shortcut;
         if (!value.contains(" ") && isWebUrl("https://" + value)
                 && (value.contains(".") || value.startsWith("localhost"))) {
             return "https://" + value;
@@ -5837,6 +5889,7 @@ public final class BrowserActivity extends ComponentActivity {
         switch (screen) {
             case SYNC, SPACES, CONTAINERS, APPEARANCE, BROWSING, PRIVACY, SITES -> show(Screen.SETTINGS);
             case ROUTING -> show(Screen.SPACES);
+            case SEARCH_SHORTCUTS -> show(Screen.BROWSING);
             case SETTINGS -> show(returnFromSettings);
             case HISTORY, BOOKMARKS, PASSWORDS, DOWNLOADS -> show(libraryBack);
             case SPACE -> {

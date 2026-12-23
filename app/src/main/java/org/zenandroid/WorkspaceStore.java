@@ -124,6 +124,7 @@ final class WorkspaceStore {
     final ArrayList<Shortcut> bookmarks = new ArrayList<>();
     final LinkedHashMap<String, ArrayList<Shortcut>> essentials = new LinkedHashMap<>();
     final SpaceRouting routing = new SpaceRouting();
+    final SearchShortcuts searchShortcuts = new SearchShortcuts();
     Space active;
     String searchEngine;
     private final SharedPreferences preferences;
@@ -135,6 +136,7 @@ final class WorkspaceStore {
         desktopDeviceId = deviceId != null ? deviceId : UUID.randomUUID().toString();
         if (deviceId == null) preferences.edit().putString("desktopDeviceId", desktopDeviceId).apply();
         routing.read(preferences.getString("spaceRouting", null));
+        searchShortcuts.read(preferences.getString("searchShortcuts", null));
         searchEngine = preferences.getString("search", "DuckDuckGo");
         String raw = preferences.getString("layout", null);
         try {
@@ -421,6 +423,10 @@ final class WorkspaceStore {
             for (Shortcut page : space.recentlyClosed) space.tabStates.remove(page.id());
             space.recentlyClosed.clear();
         }
+    }
+
+    void saveSearchShortcuts() {
+        preferences.edit().putString("searchShortcuts", searchShortcuts.write()).apply();
     }
 
     void saveRouting() {
