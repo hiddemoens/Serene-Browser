@@ -4,14 +4,13 @@ import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 
-/** Layered light behind the active Space, with contours in the unused lower area. */
+/** Layered light behind the active Space. */
 final class SpaceBackdrop extends Drawable {
     private static final int[][] PALETTES = {
         {0xff42333e, 0xff24212c, 0xff29202a, 0xffbc654a, 0xff7c73b7},
@@ -23,12 +22,10 @@ final class SpaceBackdrop extends Drawable {
 
     private final Paint texture;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Path contours = new Path();
     private final int[] colors;
-    private final boolean landscapeArt;
-    private Shader base, sun, haze, lines;
+    private Shader base, sun, haze;
 
-    SpaceBackdrop(int palette, int[] stops, boolean light, boolean landscapeArt, Paint texture) {
+    SpaceBackdrop(int palette, int[] stops, boolean light, Paint texture) {
         this.texture = texture;
         int[] dark = stops.length == 0 ? PALETTES[Math.floorMod(palette, PALETTES.length)] :
                 new int[]{ZenChrome.tint(ZenChrome.PANEL, stops[0], .25f),
@@ -40,7 +37,6 @@ final class SpaceBackdrop extends Drawable {
                 0xfff9f8fb, ZenChrome.tint(0xffffffff, dark[4], .12f),
                 ZenChrome.tint(0xffffffff, dark[3], .48f), ZenChrome.tint(0xffffffff, dark[4], .45f)
         } : dark;
-        this.landscapeArt = landscapeArt;
     }
 
     @Override protected void onBoundsChange(Rect bounds) {
@@ -50,15 +46,6 @@ final class SpaceBackdrop extends Drawable {
                 null, Shader.TileMode.CLAMP);
         sun = glow(w * .92f, h * .04f, w * 1.05f, colors[3]);
         haze = glow(w * .14f, h * .84f, w * .94f, colors[4]);
-        lines = new LinearGradient(0, .51f * h, 0, .94f * h,
-                new int[]{0x00fff2ee, 0x39ffeadd, 0x00ffefe3}, null, Shader.TileMode.CLAMP);
-        contours.reset();
-        for (int i = 0; i < 38; i++) {
-            float t = i / 37f;
-            contours.moveTo(-.05f * w, (.65f + .27f * t) * h);
-            contours.cubicTo(.35f * w, (.46f + .59f * t) * h,
-                    .47f * w, (1.04f - .32f * t) * h, w * 1.05f, (.61f + .29f * t) * h);
-        }
     }
 
     private Shader glow(float x, float y, float radius, int color) {
@@ -66,24 +53,16 @@ final class SpaceBackdrop extends Drawable {
     }
 
     @Override public void draw(Canvas canvas) {
-        paint.setStyle(Paint.Style.FILL);
         paint.setShader(base);
         paint.setAlpha(255);
         canvas.drawRect(getBounds(), paint);
         paint.setShader(sun);
-        paint.setAlpha(landscapeArt ? 132 : 72);
+        paint.setAlpha(72);
         canvas.drawRect(getBounds(), paint);
         paint.setShader(haze);
-        paint.setAlpha(landscapeArt ? 100 : 42);
+        paint.setAlpha(42);
         canvas.drawRect(getBounds(), paint);
         if (texture != null) canvas.drawRect(getBounds(), texture);
-        if (landscapeArt) {
-            paint.setShader(lines);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(Math.max(1f, getBounds().width() / 1000f));
-            paint.setAlpha(195);
-            canvas.drawPath(contours, paint);
-        }
     }
 
     @Override public void setAlpha(int alpha) {}

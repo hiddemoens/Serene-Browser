@@ -130,6 +130,118 @@ final class WorkspaceStore {
     private final SharedPreferences preferences;
     final String desktopDeviceId;
 
+    private WorkspaceStore() {
+        preferences = null;
+        desktopDeviceId = null;
+    }
+
+    JSONObject backupLayout() throws JSONException {
+        JSONArray localSpaces = new JSONArray();
+        for (Space space : spaces) {
+            localSpaces.put(new JSONObject().put("id", space.id).put("starter", space.starter)
+                    .put("locked", space.locked).put("splitEssentials", saveSplitEssentials(space)));
+        }
+        return new JSONObject().put("records", ZenRecords.write(this, false))
+                .put("spaces", localSpaces).put("active", active.id).put("search", searchEngine)
+                .put("routing", new JSONObject(routing.write()))
+                .put("shortcuts", new JSONArray(searchShortcuts.write()));
+    }
+
+    static WorkspaceStore readBackupLayout(JSONObject data) throws JSONException, java.io.IOException {
+        WorkspaceStore incoming = new WorkspaceStore();
+        ZenRecords.read(data.getJSONArray("records"), incoming);
+        if (incoming.spaces.isEmpty() || incoming.containers.isEmpty()) throw new JSONException("Empty layout");
+        var contexts = new java.util.HashSet<String>();
+        for (Container container : incoming.containers) {
+            if (container.id().isBlank() || !contexts.add(container.id())) throw new JSONException("Invalid Container");
+        }
+        var ids = new java.util.HashSet<String>();
+        JSONArray states = data.getJSONArray("spaces");
+        if (states.length() != incoming.spaces.size()) throw new JSONException("Missing Space settings");
+        for (int i = 0; i < states.length(); i++) {
+            Space space = incoming.spaces.get(i);
+            JSONObject state = states.getJSONObject(i);
+            if (!space.id.equals(state.getString("id")) || !ids.add(space.id) || space.id.isBlank()
+                    || List.of("private", "records", "livePinIds", "starterIds", "active", "history", "bookmarks",
+                            SpaceRouting.CURRENT).contains(space.id) || !contexts.contains(space.containerId)
+                    || space.color < 0 || space.color >= ZenChrome.COLORS.length)
+                throw new JSONException("Invalid Space");
+            space.starter = state.getBoolean("starter");
+            space.locked = state.getBoolean("locked");
+            incoming.loadSplitEssentials(space, state.getJSONArray("splitEssentials"));
+            if (space.splitEssentials.size() != state.getJSONArray("splitEssentials").length())
+                throw new JSONException("Invalid split Essential");
+            for (var split : space.splitEssentials) {
+                checkBackupShortcut(split.first(), contexts);
+                checkBackupShortcut(split.second(), contexts);
+            }
+            for (Shortcut pin : space.pins) checkBackupShortcut(pin, contexts);
+            for (var folder : space.folders.folders.values()) {
+                var parents = new java.util.HashSet<String>();
+                for (String id = folder.id(); !id.isEmpty(); id = space.folders.parent(id)) {
+                    if (!parents.add(id) || !space.folders.folders.containsKey(id))
+                        throw new JSONException("Invalid folder hierarchy");
+                }
+                if (folder.live() != null && "rss".equals(folder.live().optString("type")))
+                    LiveFolders.webAddress(LiveFolders.state(folder.live()).getString("url"));
+            }
+            for (Shortcut pin : space.pins) {
+                String parent = space.folders.parent(pin.id());
+                if (!parent.isEmpty() && !space.folders.folders.containsKey(parent))
+                    throw new JSONException("Invalid pin placement");
+            }
+            if (space.id.equals(data.getString("active"))) incoming.active = space;
+        }
+        for (var tiles : incoming.essentials.values()) {
+            for (Shortcut item : tiles) checkBackupShortcut(item, contexts);
+        }
+        if (incoming.active == null) throw new JSONException("Missing active Space");
+        JSONObject routes = data.getJSONObject("routing");
+        incoming.routing.read(routes.toString());
+        if (incoming.routing.rules.size() != routes.getJSONArray("routes").length()
+                || !validDestination(incoming.routing.external, ids)
+                || incoming.routing.rules.stream().anyMatch(rule -> !validDestination(rule.destination(), ids)))
+            throw new JSONException("Invalid routing rules");
+        JSONArray shortcuts = data.getJSONArray("shortcuts");
+        incoming.searchShortcuts.read(shortcuts.toString());
+        if (new JSONArray(incoming.searchShortcuts.write()).length() != shortcuts.length())
+            throw new JSONException("Invalid search shortcuts");
+        incoming.searchEngine = data.getString("search");
+        if (!List.of("DuckDuckGo", "Google", "Bing", "Brave").contains(incoming.searchEngine))
+            throw new JSONException("Unsupported search engine");
+        return incoming;
+    }
+
+    private static boolean validDestination(String id, java.util.Set<String> spaces) {
+        return SpaceRouting.CURRENT.equals(id) || spaces.contains(id);
+    }
+
+    private static void checkBackupShortcut(Shortcut item, java.util.Set<String> contexts)
+            throws JSONException, java.io.IOException {
+        if (item.id().isBlank() || !contexts.contains(item.containerId()))
+            throw new JSONException("Invalid shortcut Container");
+        LiveFolders.webAddress(item.url());
+    }
+
+    void restoreBackupLayout(WorkspaceStore incoming) {
+        containers.clear();
+        containers.addAll(incoming.containers);
+        spaces.clear();
+        spaces.addAll(incoming.spaces);
+        essentials.clear();
+        essentials.putAll(incoming.essentials);
+        active = incoming.active;
+        searchEngine = incoming.searchEngine;
+        routing.external = incoming.routing.external;
+        routing.rules.clear();
+        routing.rules.addAll(incoming.routing.rules);
+        searchShortcuts.entries.clear();
+        searchShortcuts.entries.addAll(incoming.searchShortcuts.entries);
+        save();
+        saveRouting();
+        saveSearchShortcuts();
+    }
+
     WorkspaceStore(SharedPreferences preferences) {
         this.preferences = preferences;
         String deviceId = preferences.getString("desktopDeviceId", null);

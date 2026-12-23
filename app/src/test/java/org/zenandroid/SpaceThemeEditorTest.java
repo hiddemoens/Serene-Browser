@@ -49,7 +49,7 @@ public class SpaceThemeEditorTest {
 
     private static ZenSheet open(Activity activity, WorkspaceStore.Space space, List<SpaceThemeEditor.Edits> saved) {
         var ui = new ZenChrome(activity);
-        var background = new SpaceBackdrop(space.color, space.gradient, false, false, null);
+        var background = new SpaceBackdrop(space.color, space.gradient, false, null);
         var sheet = new ZenSheet(activity, ui, ZenChrome.TEXT, background, false, false,
                 new View(activity), "Work theme");
         new SpaceThemeEditor(sheet, space.color, space.gradient, space.texture, space, false, view -> {}, saved::add);

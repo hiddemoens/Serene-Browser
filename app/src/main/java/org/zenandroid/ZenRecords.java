@@ -32,6 +32,10 @@ final class ZenRecords {
     }
 
     static JSONArray write(WorkspaceStore store) throws JSONException {
+        return write(store, true);
+    }
+
+    static JSONArray write(WorkspaceStore store, boolean includeOpenTabs) throws JSONException {
         JSONArray result = new JSONArray();
         JSONArray order = new JSONArray();
         JSONObject essentials = new JSONObject();
@@ -52,7 +56,7 @@ final class ZenRecords {
             result.put(record(space.id, "space", data).put("localColor", space.color)
                     .put("textureType", space.texture.type()).put("texture", space.texture.strength())
                     .put("gradient", new JSONArray(space.gradient))
-                    .put("sidebar", space.folders.write(store.sidebarTabs(space))));
+                    .put("sidebar", space.folders.write(includeOpenTabs ? store.sidebarTabs(space) : space.pins)));
         }
         result.put(record("layout", "layout", new JSONObject().put("spaces", order)
                 .put("essentials", essentials)));

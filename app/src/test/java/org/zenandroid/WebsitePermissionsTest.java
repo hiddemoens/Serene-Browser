@@ -28,7 +28,7 @@ public class WebsitePermissionsTest {
             AtomicReference<ZenDialog> dialog = new AtomicReference<>();
             WebsitePermissions permissions = new WebsitePermissions(activity, () -> session, () -> url, title -> {
                 ZenDialog prompt = new ZenDialog(activity, new ZenChrome(activity), ZenChrome.TEXT,
-                        new SpaceBackdrop(0, new int[0], false, false, null), false, R.drawable.ic_lock, title);
+                        new SpaceBackdrop(0, new int[0], false, null), false, R.drawable.ic_lock, title);
                 dialog.set(prompt);
                 return prompt;
             });

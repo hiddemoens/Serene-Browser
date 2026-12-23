@@ -199,7 +199,7 @@ public class PageChromeTest {
             Activity activity = controller.get();
             ZenChrome ui = new ZenChrome(activity);
             ZenSheet sheet = new ZenSheet(activity, ui, ZenChrome.TEXT,
-                    new SpaceBackdrop(0, new int[0], false, false, null), false, true,
+                    new SpaceBackdrop(0, new int[0], false, null), false, true,
                     new View(activity), "example.test");
             int[] actions = {0};
             sheet.row(R.drawable.ic_search, "Find in page", true, () -> actions[0]++);

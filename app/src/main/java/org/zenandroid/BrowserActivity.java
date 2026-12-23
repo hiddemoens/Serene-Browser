@@ -82,6 +82,9 @@ import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.GeckoSessionSettings;
 import org.mozilla.geckoview.GeckoView;
 import org.mozilla.geckoview.WebExtension;
+import org.mozilla.geckoview.TranslationsController.Language;
+import org.mozilla.geckoview.TranslationsController.RuntimeTranslation;
+import org.mozilla.geckoview.TranslationsController.SessionTranslation;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -101,8 +104,9 @@ public final class BrowserActivity extends ComponentActivity {
     private static final String BLANK = "about:blank";
     private static final int SEARCH_FIELD_HEIGHT = 46;
     private static GeckoRuntime runtime;
+    private ReaderView readerView;
 
-    private enum Screen { PAGE, SPACE, SETTINGS, APPEARANCE, BROWSING, SEARCH_SHORTCUTS, HARDWARE_SHORTCUTS, PRIVACY, SITES, SYNC, SPACES, ROUTING, CONTAINERS, BOOKMARKS, HISTORY, PASSWORDS, DOWNLOADS }
+    private enum Screen { PAGE, SPACE, SETTINGS, APPEARANCE, BROWSING, SEARCH_SHORTCUTS, HARDWARE_SHORTCUTS, PRIVACY, SITES, SYNC, SPACES, ROUTING, CONTAINERS, BOOKMARKS, HISTORY, PASSWORDS, DOWNLOADS, INTEGRATIONS }
 
     static final class SpaceTabs {
         final ArrayList<Tab> tabs = new ArrayList<>();
@@ -136,6 +140,8 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     static final class Tab {
+        SessionTranslation.TranslationState translation;
+        int documentGeneration;
         final GeckoSession session;
         final String containerId;
         String id = UUID.randomUUID().toString();
@@ -214,7 +220,26 @@ public final class BrowserActivity extends ComponentActivity {
     private SwipeRefreshLayout homeRefresh;
     private FrameLayout updateArea;
     private FrameLayout content;
+    private FrameLayout workspaceViewport;
+    private LinearLayout workspaceRow;
     private LinearLayout workspaceSidebar;
+    private FrameLayout sidebarAddress;
+    private WorkspaceSidebar.Presentation sidebarPresentation = WorkspaceSidebar.Presentation.DOCKED;
+    private static final int FLOATING_SIDEBAR_INSET = 12;
+    private static final int FLOATING_SIDEBAR_TOP = 24;
+    private static final int SIDEBAR_SWIPE_START = 12;
+    private static final int SIDEBAR_SWIPE_COMMIT = 48;
+    private static final int SIDEBAR_MORPH_TRAVEL = 68;
+    private record SidebarSwipeStart(WorkspaceSidebar.Presentation presentation, int firstId, int secondId,
+                                     float firstX, float firstY, float secondX, float secondY) {}
+    private SidebarSwipeStart sidebarSwipeStart;
+    private WorkspaceSidebar.Swipe sidebarSwipeDirection;
+    private boolean sidebarSwipeOwned;
+    private boolean sidebarSwipePreview;
+    private boolean multiTouchStream;
+    private float sidebarSwipeProgress;
+    private ValueAnimator sidebarSwipeSettle;
+    private android.graphics.PointF sidebarOutsideTap;
     private ScrollView sidebarScroll;
     private String sidebarSpaceId;
     private PageView browser;
@@ -248,6 +273,14 @@ public final class BrowserActivity extends ComponentActivity {
     private final ActivityResultLauncher<Intent> defaultBrowserRequest =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
                 if (screen == Screen.SETTINGS) show(Screen.SETTINGS);
+            });
+    private final ActivityResultLauncher<String> exportBackup =
+            registerForActivityResult(new ActivityResultContracts.CreateDocument("application/json"), uri -> {
+                if (uri != null) withBackupAccess(() -> writeBackup(uri));
+            });
+    private final ActivityResultLauncher<String[]> importBackup =
+            registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
+                if (uri != null) readBackup(uri);
             });
 
     private final ActivityResultLauncher<Intent> passwordUnlock =
@@ -311,14 +344,19 @@ public final class BrowserActivity extends ComponentActivity {
             return insets;
         });
 
-        LinearLayout viewport = ui.row();
-        viewport.setGravity(Gravity.TOP);
+        workspaceViewport = new FrameLayout(this);
+        workspaceRow = ui.row();
+        workspaceRow.setGravity(Gravity.TOP);
+        workspaceViewport.addView(workspaceRow, new FrameLayout.LayoutParams(-1, -1));
         workspaceSidebar = ui.column();
         workspaceSidebar.setVisibility(View.GONE);
-        viewport.addView(workspaceSidebar, new LinearLayout.LayoutParams(0, -1));
+        sidebarAddress = new FrameLayout(this);
+        sidebarAddress.setPadding(ui.dp(17), 0, ui.dp(17), ui.dp(8));
+        workspaceSidebar.addView(sidebarAddress, new LinearLayout.LayoutParams(-1, -2));
+        workspaceRow.addView(workspaceSidebar, new LinearLayout.LayoutParams(0, -1));
         content = new FrameLayout(this);
-        viewport.addView(content, new LinearLayout.LayoutParams(0, -1, 1));
-        root.addView(viewport, new LinearLayout.LayoutParams(-1, 0, 1));
+        workspaceRow.addView(content, new LinearLayout.LayoutParams(0, -1, 1));
+        root.addView(workspaceViewport, new LinearLayout.LayoutParams(-1, 0, 1));
         content.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             if (right - left != oldRight - oldLeft) sizePageBar();
             if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) dismissPageContextMenu();
@@ -395,10 +433,27 @@ public final class BrowserActivity extends ComponentActivity {
         Tab tab = current();
         int color = fullscreenSession != null ? Color.BLACK
                 : tab != null && tab.siteColor != null ? tab.siteColor : ui.resolve(PANEL);
-        if (screen == Screen.PAGE) root.setBackgroundColor(color);
-        boolean lightBars = screen == Screen.PAGE ? ColorUtils.calculateLuminance(color) > .179 : ui.light;
+        boolean tabletPage = screen == Screen.PAGE && workspaceSidebar.getVisibility() == View.VISIBLE
+                && sidebarPresentation == WorkspaceSidebar.Presentation.DOCKED;
+        if (tabletPage) content.setBackground(ui.surface(color, 12));
+        else if (screen == Screen.PAGE) root.setBackgroundColor(color);
+        boolean lightBars = screen == Screen.PAGE && !tabletPage
+                ? ColorUtils.calculateLuminance(color) > .179 : ui.light;
         systemBars.setAppearanceLightStatusBars(lightBars);
         systemBars.setAppearanceLightNavigationBars(lightBars);
+    }
+
+    private void updateWorkspaceFrame(boolean tabletPage) {
+        int gutter = tabletPage ? ui.dp(8) : 0;
+        var params = (LinearLayout.LayoutParams) content.getLayoutParams();
+        if (params.topMargin != gutter) {
+            params.setMargins(gutter, gutter, gutter, gutter);
+            content.setLayoutParams(params);
+        }
+        content.setClipToOutline(tabletPage);
+        if (tabletPage) root.setBackground(backdrop());
+        else content.setBackground(null);
+        updatePageBackground();
     }
 
     private void scheduleSiteColor() {
@@ -528,22 +583,37 @@ public final class BrowserActivity extends ComponentActivity {
         barHidden = false;
         barDismissed = false;
         toolbarScroll.reset(current() == null ? 0 : current().scrollY);
-        if (toolbar.getParent() instanceof android.view.ViewGroup parent) parent.removeView(toolbar);
         boolean page = next == Screen.PAGE;
+        boolean inSidebar = workspaceSidebarWidth() > 0;
+        if ((!inSidebar || toolbar.getParent() != sidebarAddress) && toolbar.getParent() instanceof ViewGroup parent) {
+            parent.removeView(toolbar);
+        }
         boolean top = prefs.choice("toolbar") == 1;
         boolean standalone = page && current() != null && current().standalone();
-        toolbar.setVisibility(!spaceLocks.requiresUnlock(currentSpace()) && fullscreenSession == null
-                && !standalone && (page || next == Screen.SPACE)
-                ? View.VISIBLE : View.GONE);
-        spaceButton.setVisibility(page ? View.VISIBLE : View.GONE);
+        boolean showToolbar = !spaceLocks.requiresUnlock(currentSpace()) && fullscreenSession == null
+                && !standalone && (page || next == Screen.SPACE);
+        toolbar.setVisibility(!showToolbar ? View.GONE : findBar == null ? View.VISIBLE
+                : inSidebar ? View.INVISIBLE : View.GONE);
         pageMenu.setVisibility(page ? View.VISIBLE : View.GONE);
-        toolbar.setElevation(page ? ui.dp(9) : 0);
-        toolbar.setClickable(page);
-        toolbar.setSwipeEnabled(page);
-        field.setBackground(ui.surface(page ? Color.TRANSPARENT : TILE, SEARCH_FIELD_HEIGHT / 2));
+        toolbar.setElevation(page && !inSidebar ? ui.dp(9) : 0);
+        toolbar.setClickable(page && !inSidebar);
+        toolbar.setSwipeEnabled(page && !inSidebar);
+        field.setBackground(ui.surface(page || inSidebar ? Color.TRANSPARENT : TILE, SEARCH_FIELD_HEIGHT / 2));
+        if (inSidebar) {
+            toolbar.setClipToOutline(false);
+            toolbar.setBackground(ui.surface(TILE, 16));
+            toolbar.setPadding(ui.dp(4), 0, ui.dp(2), 0);
+            toolbarEdge.setStroke(0, Color.TRANSPARENT);
+            toolbar.setForeground(page ? pageToolbarOutline : null);
+            if (toolbar.getParent() != sidebarAddress) {
+                sidebarAddress.addView(toolbar, new FrameLayout.LayoutParams(-1, ui.dp(48)));
+            }
+            positionUpdateBubble(0);
+            return;
+        }
         if (page) {
             toolbar.setPadding(ui.dp(10), 0, ui.dp(3), 0);
-            toolbar.setBackground(backdrop(false));
+            toolbar.setBackground(backdrop());
             toolbar.setOutlineProvider(new android.view.ViewOutlineProvider() {
                 @Override public void getOutline(View view, android.graphics.Outline outline) {
                     outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), view.getHeight() / 2f);
@@ -593,7 +663,8 @@ public final class BrowserActivity extends ComponentActivity {
 
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
-        updateWorkspaceSidebar();
+        clearSidebarSwipe();
+        if (workspaceSidebar.getVisibility() == View.VISIBLE || workspaceSidebarWidth() > 0) updateWorkspaceSidebar();
         sizePageBar();
         scheduleSiteColor();
     }
@@ -621,7 +692,8 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void setBarHidden(boolean hidden, boolean animate) {
-        if (screen != Screen.PAGE || fullscreenSession != null || findBar != null || current().standalone()
+        if (screen != Screen.PAGE || toolbar.getParent() == sidebarAddress
+                || fullscreenSession != null || findBar != null || current().standalone()
                 || hidden == barHidden) return;
         boolean top = prefs.choice("toolbar") == 1;
         float offscreen = ui.dp(top ? -88 : 88);
@@ -650,6 +722,7 @@ public final class BrowserActivity extends ComponentActivity {
     private void setFullscreen(GeckoSession session) {
         boolean fullscreen = session != null;
         if (fullscreenSession == session) return;
+        clearSidebarSwipe();
         fullscreenSession = session;
         updateSearchLoadOutline();
         firstPane.setFullscreen(fullscreen);
@@ -668,7 +741,6 @@ public final class BrowserActivity extends ComponentActivity {
         updateArea.setVisibility(fullscreen ? View.GONE : View.VISIBLE);
         root.requestApplyInsets();
         updateWorkspaceSidebar();
-        updatePageBackground();
         scheduleSiteColor();
     }
 
@@ -805,7 +877,7 @@ public final class BrowserActivity extends ComponentActivity {
         findBar.addView(ui.icon(R.drawable.ic_back, TEXT, "Previous match", () -> search.accept(true)), square(46));
         findBar.addView(ui.icon(R.drawable.ic_next, TEXT, "Next match", () -> search.accept(false)), square(46));
         findBar.addView(ui.icon(R.drawable.ic_close, TEXT, "Close find", this::closeFinder), square(46));
-        toolbar.setVisibility(View.GONE);
+        toolbar.setVisibility(toolbar.getParent() == sidebarAddress ? View.INVISIBLE : View.GONE);
         root.addView(findBar, new LinearLayout.LayoutParams(-1, ui.dp(54)));
         query.requestFocus();
         query.post(() -> getSystemService(InputMethodManager.class).showSoftInput(query, 0));
@@ -983,6 +1055,12 @@ public final class BrowserActivity extends ComponentActivity {
         session.setPromptDelegate(formPrompts);
         session.setPermissionDelegate(websitePermissions);
         Tab tab = new Tab(session, containerId, url);
+        session.setTranslationsSessionDelegate(new SessionTranslation.Delegate() {
+            @Override public void onTranslationStateChange(GeckoSession session,
+                                                            SessionTranslation.TranslationState state) {
+                tab.translation = state;
+            }
+        });
         registerRouting(space, tab);
         tab.desktop = prefs.enabled("desktop", false);
         prefs.applySession(session, tab.desktop);
@@ -1084,6 +1162,8 @@ public final class BrowserActivity extends ComponentActivity {
             }
 
             @Override public void onPageStart(GeckoSession session, String url) {
+                tab.documentGeneration++;
+                tab.translation = null;
                 tab.installableApp = null;
                 formPrompts.onPageStart(session);
                 tab.scrollY = 0;
@@ -1469,7 +1549,10 @@ public final class BrowserActivity extends ComponentActivity {
         updatePanes(screen == Screen.PAGE || screen == Screen.SPACE);
         if (previous != tab && screen == Screen.PAGE) {
             if (!address.hasFocus()) browser.requestFocus();
-            if (workspaceSidebar.isShown()) updateWorkspaceSidebar();
+            ScrollView rendered = sidebarScroll;
+            root.post(() -> {
+                if (screen == Screen.PAGE && current() == tab && sidebarScroll == rendered) updateWorkspaceSidebar();
+            });
         }
         updateSearchLoadOutline();
         if (screen == Screen.PAGE && wasStandalone != tab.standalone()) positionBar(Screen.PAGE);
@@ -1783,6 +1866,7 @@ public final class BrowserActivity extends ComponentActivity {
     private void lockSpacesNow() {
         root.removeCallbacks(idleSpaceLock);
         if (!spaceLocks.lockAll() || !spaceLocks.requiresUnlock(currentSpace())) return;
+        if (readerView != null) readerView.dismiss();
         hideKeyboard();
         dismissPageContextMenu();
         show(Screen.SPACE);
@@ -1813,6 +1897,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     @Override protected void onStop() {
         foreground = false;
+        if (readerView != null) readerView.dismiss();
         lockSpacesNow();
         liveFolders.setActive(false);
         if (pageMorph != null) pageMorph.cancel();
@@ -1832,7 +1917,7 @@ public final class BrowserActivity extends ComponentActivity {
             return;
         }
         if (next != store.active) haptic();
-        boolean fromSidebar = screen == Screen.PAGE && workspaceSidebar.isShown();
+        boolean fromSidebar = workspaceSidebar.isShown();
         hideKeyboard();
         store.active = next;
         restoreSpace();
@@ -1856,12 +1941,14 @@ public final class BrowserActivity extends ComponentActivity {
         updateSpaceCaptureProtection();
         if (next == Screen.PAGE && current() != null && !current().session.isOpen()) select(current());
         if ((tabDrag != null || splitEssentialDrag != null) && (next == Screen.SPACE || next == screen)) return;
+        clearSidebarSwipe();
         finishSplitEssentialDrag();
         if (tabDrag != null) finishTabDrag(null);
         if (pageMorph != null) pageMorph.cancel();
         if (searchBarMorph != null) searchBarMorph.cancel();
         boolean morphSearchBar = (screen == Screen.PAGE && next == Screen.SPACE
-                || screen == Screen.SPACE && next == Screen.PAGE) && ValueAnimator.areAnimatorsEnabled();
+                || screen == Screen.SPACE && next == Screen.PAGE) && workspaceSidebarWidth() == 0
+                && ValueAnimator.areAnimatorsEnabled();
         SearchBarFrame searchStart = morphSearchBar ? captureSearchBar() : null;
         if (screen == Screen.PASSWORDS && next != Screen.PASSWORDS) hideKeyboard();
         if (next != Screen.PAGE) leaveFullscreen();
@@ -1869,28 +1956,28 @@ public final class BrowserActivity extends ComponentActivity {
         dismissSheet();
         browser.resetPull();
         closeFinder();
+        if (next != Screen.PAGE) dismissFloatingSidebar();
         screen = next;
         if (next == Screen.PAGE && current() != null) {
             for (var entry : routingPorts.entrySet()) {
                 if (entry.getValue().tab() == current()) updateRoutingPort(entry.getKey(), entry.getValue());
             }
         }
-        liveFolderViews.clear();
         reconcileLiveFolderOwnership();
         liveFolders.setActive(foreground && privateSpace == null && !spaceLocks.requiresUnlock(store.active));
         int color = accent();
         if (next != Screen.PAGE) {
-            root.setBackground(backdrop(next == Screen.SPACE
-                    && prefs.enabled(landscapeLinesKey(), prefs.enabled("art", true))));
+            root.setBackground(backdrop());
         }
-        updatePageBackground();
         updateSearchLoadOutline();
         if (!address.hasFocus()) updateToolbar();
         updatePanes(next == Screen.PAGE || next == Screen.SPACE);
         panes.setVisibility(next == Screen.PAGE ? View.VISIBLE : View.INVISIBLE);
         chromePage.setVisibility(next == Screen.PAGE ? View.GONE : View.VISIBLE);
+        if (next != Screen.SPACE) chromePage.removeAllViews();
+        updateWorkspaceSidebar(pageReturn);
         positionBar(next);
-        updates.theme(color, backdrop(false));
+        updates.theme(color, backdrop());
         addressIcon.setImageResource(privateSpace == null ? R.drawable.ic_search : R.drawable.ic_private);
         addressIcon.setColorFilter(next == Screen.PAGE || privateSpace != null ? color : ui.resolve(MUTED));
         address.setImportantForAutofill(privateSpace == null ? View.IMPORTANT_FOR_AUTOFILL_AUTO : View.IMPORTANT_FOR_AUTOFILL_NO);
@@ -1898,13 +1985,10 @@ public final class BrowserActivity extends ComponentActivity {
         address.setImeOptions(EditorInfo.IME_ACTION_GO |
                 (privateSpace != null ? EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING : 0));
         spaceButton.setColorFilter(privateSpace == null ? ui.resolve(TEXT) : color);
-        chromePage.removeAllViews();
-        homeRefresh = null;
         scheduleSiteColor();
 
         switch (next) {
-            case PAGE -> { }
-            case SPACE -> renderSpace(pageReturn);
+            case PAGE, SPACE -> { }
             case SETTINGS -> renderSettings();
             case APPEARANCE -> renderAppearance();
             case BROWSING -> renderBrowsing();
@@ -1912,6 +1996,7 @@ public final class BrowserActivity extends ComponentActivity {
             case HARDWARE_SHORTCUTS -> renderHardwareShortcuts();
             case PRIVACY -> renderPrivacy();
             case SITES -> renderSites();
+            case INTEGRATIONS -> renderIntegrations();
             case SYNC -> renderSync();
             case SPACES -> renderSpaceSettings();
             case ROUTING -> renderSpaceRouting();
@@ -1987,38 +2072,304 @@ public final class BrowserActivity extends ComponentActivity {
         morph.start();
     }
 
-    private void renderSpace(PageReturn pageReturn) {
-        renderWorkspace(chromePage, pageReturn);
+    private void updateWorkspaceSidebar() {
+        if (sidebarSwipePreview) return;
+        updateWorkspaceSidebar(null);
+        if ((toolbar.getParent() == sidebarAddress) != (workspaceSidebarWidth() > 0)) {
+            boolean editing = address.hasFocus();
+            positionBar(screen);
+            if (editing) address.requestFocus();
+        }
     }
 
-    private void updateWorkspaceSidebar() {
-        if (workspaceSidebar == null || tabDrag != null || splitEssentialDrag != null) return;
+    private int workspaceSidebarWidth() {
+        if (screen != Screen.SPACE && screen != Screen.PAGE || fullscreenSession != null
+                || spaceLocks.requiresUnlock(currentSpace())
+                || screen == Screen.PAGE && (current() == null || current().standalone())) return 0;
         Configuration config = getResources().getConfiguration();
-        int width = WorkspaceSidebar.widthDp(config.screenWidthDp, config.smallestScreenWidthDp,
-                prefs.choice("workspaceSidebar"));
-        boolean visible = screen == Screen.PAGE && privateSpace == null && fullscreenSession == null
-                && current() != null && !current().standalone() && !spaceLocks.requiresUnlock(currentSpace())
-                && width > 0;
-        if (!visible) {
+        return WorkspaceSidebar.widthDp(config.screenWidthDp, config.smallestScreenWidthDp, prefs.mobileView());
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            multiTouchStream = false;
+            sidebarSwipeOwned = false;
+            if (!sidebarSwipePreview) sidebarSwipeStart = null;
+        } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            multiTouchStream = true;
+        }
+
+        if (sidebarSwipeOwned) {
+            if (sidebarSwipePreview && sidebarSwipeSettle == null) {
+                if (action == MotionEvent.ACTION_MOVE) moveSidebarSwipe(event);
+                else if (action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_UP) {
+                    if (moveSidebarSwipe(event)) {
+                        float commit = swipeProgress(ui.dp(SIDEBAR_SWIPE_COMMIT));
+                        settleSidebarSwipe(sidebarSwipeProgress >= commit);
+                    }
+                } else if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN) {
+                    settleSidebarSwipe(false);
+                }
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) sidebarSwipeOwned = false;
+            return true;
+        }
+
+        if (handleSidebarOutsideTap(event)) return true;
+        if (!sidebarSwipePreview && action == MotionEvent.ACTION_POINTER_DOWN) {
+            sidebarSwipeStart = event.getPointerCount() == 2 ? startSidebarSwipe(event) : null;
+        } else if (!sidebarSwipePreview && action == MotionEvent.ACTION_MOVE && sidebarSwipeStart != null
+                && moveSidebarSwipe(event)) {
+            sidebarSwipeOwned = true;
+            cancelChildTouch(event);
+            return true;
+        } else if (!sidebarSwipePreview && (action == MotionEvent.ACTION_POINTER_UP
+                || action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+            sidebarSwipeStart = null;
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
+    private void cancelChildTouch(MotionEvent event) {
+        MotionEvent cancel = MotionEvent.obtain(event);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        super.dispatchTouchEvent(cancel);
+        cancel.recycle();
+    }
+
+    private boolean handleSidebarOutsideTap(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            sidebarOutsideTap = null;
+            if (!sidebarSwipePreview && sidebarPresentation == WorkspaceSidebar.Presentation.FLOATING
+                    && canChangeSidebar() && !insideView(workspaceSidebar, event.getX(), event.getY(), workspaceSidebar.getWidth())) {
+                sidebarOutsideTap = new android.graphics.PointF(event.getX(), event.getY());
+            }
+        } else if (sidebarOutsideTap != null) {
+            int slop = ViewConfiguration.get(this).getScaledTouchSlop();
+            if (action == MotionEvent.ACTION_CANCEL || event.getPointerCount() != 1
+                    || Math.abs(event.getX() - sidebarOutsideTap.x) > slop
+                    || Math.abs(event.getY() - sidebarOutsideTap.y) > slop) {
+                sidebarOutsideTap = null;
+            } else if (action == MotionEvent.ACTION_UP) {
+                sidebarOutsideTap = null;
+                cancelChildTouch(event);
+                setSidebarPresentation(WorkspaceSidebar.Presentation.HIDDEN);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean insideView(View target, float x, float y, int width) {
+        int[] location = new int[2];
+        target.getLocationInWindow(location);
+        return x >= location[0] && x < location[0] + width
+                && y >= location[1] && y < location[1] + target.getHeight();
+    }
+
+    private SidebarSwipeStart startSidebarSwipe(MotionEvent event) {
+        if (!canChangeSidebar() || event.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER
+                || event.getToolType(1) != MotionEvent.TOOL_TYPE_FINGER) return null;
+        boolean hidden = sidebarPresentation == WorkspaceSidebar.Presentation.HIDDEN;
+        View target = hidden ? workspaceViewport : workspaceSidebar;
+        int width = hidden ? sidebarSlideDistance() : target.getWidth();
+        for (int i = 0; i < 2; i++) {
+            if (!insideView(target, event.getX(i), event.getY(i), width)) return null;
+        }
+        return new SidebarSwipeStart(sidebarPresentation, event.getPointerId(0), event.getPointerId(1),
+                event.getX(0), event.getY(0), event.getX(1), event.getY(1));
+    }
+
+    private boolean moveSidebarSwipe(MotionEvent event) {
+        var start = sidebarSwipeStart;
+        int first = event.findPointerIndex(start.firstId());
+        int second = event.findPointerIndex(start.secondId());
+        if (first < 0 || second < 0 || !canChangeSidebar() || start.presentation() != sidebarPresentation) {
+            if (sidebarSwipePreview) settleSidebarSwipe(false);
+            else sidebarSwipeStart = null;
+            return false;
+        }
+        float firstX = event.getX(first) - start.firstX();
+        float firstY = event.getY(first) - start.firstY();
+        float secondX = event.getX(second) - start.secondX();
+        float secondY = event.getY(second) - start.secondY();
+        if (!sidebarSwipePreview) {
+            sidebarSwipeDirection = start.presentation().swipe(firstX, firstY, secondX, secondY,
+                    ui.dp(SIDEBAR_SWIPE_START));
+            if (sidebarSwipeDirection == null) return false;
+            sidebarSwipePreview = true;
+            if (sidebarSwipeDirection == WorkspaceSidebar.Swipe.RIGHT) {
+                updateWorkspaceSidebar(null);
+                workspaceSidebar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            } else if (sidebarSwipeDirection == WorkspaceSidebar.Swipe.DOWN) {
+                workspaceSidebar.setBackground(ui.surface(PANEL, 18));
+                workspaceSidebar.setClipToOutline(true);
+                workspaceSidebar.setElevation(ui.dp(12));
+            }
+        }
+        drawSidebarSwipe(swipeProgress(sidebarSwipeDirection.travel(firstX, firstY, secondX, secondY)));
+        return true;
+    }
+
+    private float swipeProgress(float travel) {
+        int slop = ui.dp(SIDEBAR_SWIPE_START);
+        int distance = switch (sidebarSwipeDirection) {
+            case RIGHT, LEFT -> sidebarSlideDistance();
+            case DOWN, UP -> ui.dp(SIDEBAR_MORPH_TRAVEL);
+        };
+        return Math.max(0, Math.min(1, (travel - slop) / Math.max(1, distance)));
+    }
+
+    private int sidebarSlideDistance() {
+        return ui.dp(workspaceSidebarWidth() + FLOATING_SIDEBAR_INSET);
+    }
+
+    private void drawSidebarSwipe(float progress) {
+        sidebarSwipeProgress = progress;
+        float inset = ui.dp(FLOATING_SIDEBAR_INSET);
+        float top = ui.dp(FLOATING_SIDEBAR_TOP);
+        float towardEnd = workspaceViewport.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? -1 : 1;
+        switch (sidebarSwipeDirection) {
+            case RIGHT -> workspaceSidebar.setTranslationX(-sidebarSlideDistance() * (1 - progress));
+            case LEFT -> workspaceSidebar.setTranslationX(-sidebarSlideDistance() * progress);
+            case DOWN, UP -> {
+                boolean down = sidebarSwipeDirection == WorkspaceSidebar.Swipe.DOWN;
+                float height = workspaceViewport.getHeight();
+                float floatingHeight = Math.max(1, height - top - inset);
+                float fromHeight = down ? Math.max(1, height) : floatingHeight;
+                workspaceSidebar.setPivotY(0);
+                workspaceSidebar.setTranslationX((down ? 1 : -1) * towardEnd * inset * progress);
+                workspaceSidebar.setTranslationY((down ? 1 : -1) * top * progress);
+                workspaceSidebar.setScaleY(1 + ((down ? floatingHeight : height) / fromHeight - 1) * progress);
+            }
+        }
+    }
+
+    private void settleSidebarSwipe(boolean commit) {
+        var destination = sidebarSwipeDirection.destination;
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            finishSidebarSwipe(commit, destination);
+            return;
+        }
+        ValueAnimator settle = ValueAnimator.ofFloat(sidebarSwipeProgress, commit ? 1 : 0);
+        sidebarSwipeSettle = settle;
+        settle.setDuration(180);
+        settle.setInterpolator(new PathInterpolator(.2f, .72f, .24f, 1f));
+        settle.addUpdateListener(animation -> drawSidebarSwipe((float) animation.getAnimatedValue()));
+        settle.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                if (sidebarSwipeSettle == settle) finishSidebarSwipe(commit, destination);
+            }
+        });
+        settle.start();
+    }
+
+    private void finishSidebarSwipe(boolean commit, WorkspaceSidebar.Presentation destination) {
+        sidebarSwipeSettle = null;
+        clearSidebarSwipe();
+        if (commit && canChangeSidebar()) setSidebarPresentation(destination);
+        else updateWorkspaceSidebar();
+    }
+
+    private void clearSidebarSwipe() {
+        sidebarSwipeStart = null;
+        sidebarSwipeDirection = null;
+        sidebarOutsideTap = null;
+        ValueAnimator settle = sidebarSwipeSettle;
+        sidebarSwipeSettle = null;
+        if (settle != null) settle.cancel();
+        if (!sidebarSwipePreview) return;
+        sidebarSwipePreview = false;
+        workspaceSidebar.setTranslationX(0);
+        workspaceSidebar.setTranslationY(0);
+        workspaceSidebar.setScaleY(1);
+        workspaceSidebar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+    }
+
+    private boolean canChangeSidebar() {
+        return screen == Screen.PAGE && workspaceSidebarWidth() > 0 && tabDrag == null && splitEssentialDrag == null;
+    }
+
+    private void setSidebarPresentation(WorkspaceSidebar.Presentation presentation) {
+        if (!canChangeSidebar() || presentation == sidebarPresentation) return;
+        clearSidebarSwipe();
+        haptic();
+        hideKeyboard();
+        sidebarPresentation = presentation;
+        updateWorkspaceSidebar();
+    }
+
+    private void dismissFloatingSidebar() {
+        if (sidebarPresentation == WorkspaceSidebar.Presentation.FLOATING) {
+            sidebarPresentation = WorkspaceSidebar.Presentation.HIDDEN;
+        }
+    }
+
+    private void updateWorkspaceSidebar(PageReturn pageReturn) {
+        if (workspaceSidebar == null || tabDrag != null || splitEssentialDrag != null) return;
+        int width = workspaceSidebarWidth();
+        if (width == 0) dismissFloatingSidebar();
+        var presentation = screen == Screen.SPACE ? WorkspaceSidebar.Presentation.DOCKED : sidebarPresentation;
+        if (sidebarSwipePreview && presentation == WorkspaceSidebar.Presentation.HIDDEN) {
+            presentation = WorkspaceSidebar.Presentation.FLOATING;
+        }
+        boolean docked = presentation == WorkspaceSidebar.Presentation.DOCKED;
+        boolean floating = presentation == WorkspaceSidebar.Presentation.FLOATING;
+        spaceButton.setVisibility(screen == Screen.PAGE && width == 0 ? View.VISIBLE : View.GONE);
+        liveFolderViews.clear();
+        homeRefresh = null;
+        if (screen == Screen.SPACE) chromePage.removeAllViews();
+        if (width == 0 || presentation == WorkspaceSidebar.Presentation.HIDDEN) {
             workspaceSidebar.setVisibility(View.GONE);
-            workspaceSidebar.removeAllViews();
-            sidebarScroll = null;
-            sidebarSpaceId = null;
+            if (width == 0) {
+                clearWorkspaceSidebar();
+                sidebarScroll = null;
+                sidebarSpaceId = null;
+            }
+            updateWorkspaceFrame(false);
+            if (screen == Screen.SPACE) renderWorkspace(chromePage, pageReturn);
             return;
         }
         Space space = currentSpace();
         int offset = sidebarScroll != null && space.id.equals(sidebarSpaceId) ? sidebarScroll.getScrollY() : 0;
-        var params = (LinearLayout.LayoutParams) workspaceSidebar.getLayoutParams();
-        params.width = ui.dp(width);
-        workspaceSidebar.setLayoutParams(params);
-        workspaceSidebar.setBackground(backdrop(false));
+        layoutWorkspaceSidebar(ui.dp(width), floating);
         workspaceSidebar.setVisibility(View.VISIBLE);
-        workspaceSidebar.removeAllViews();
-        liveFolderViews.clear();
+        updateWorkspaceFrame(screen == Screen.PAGE && docked);
+        clearWorkspaceSidebar();
         sidebarScroll = renderWorkspace(workspaceSidebar, null);
         sidebarSpaceId = space.id;
         ScrollView scroll = sidebarScroll;
         if (offset > 0) scroll.post(() -> scroll.scrollTo(0, offset));
+    }
+
+    private void clearWorkspaceSidebar() {
+        for (int i = workspaceSidebar.getChildCount() - 1; i >= 0; i--) {
+            if (workspaceSidebar.getChildAt(i) != sidebarAddress) workspaceSidebar.removeViewAt(i);
+        }
+    }
+
+    private void layoutWorkspaceSidebar(int width, boolean floating) {
+        ViewGroup host = floating ? workspaceViewport : workspaceRow;
+        if (workspaceSidebar.getParent() != host) {
+            ((ViewGroup) workspaceSidebar.getParent()).removeView(workspaceSidebar);
+            if (floating) host.addView(workspaceSidebar, 1);
+            else host.addView(workspaceSidebar, 0);
+        }
+        if (floating) {
+            var params = new FrameLayout.LayoutParams(width, -1, Gravity.TOP | Gravity.START);
+            params.setMarginStart(ui.dp(FLOATING_SIDEBAR_INSET));
+            params.topMargin = ui.dp(FLOATING_SIDEBAR_TOP);
+            params.bottomMargin = ui.dp(FLOATING_SIDEBAR_INSET);
+            workspaceSidebar.setLayoutParams(params);
+            workspaceSidebar.setBackground(ui.surface(PANEL, 18));
+        } else {
+            workspaceSidebar.setLayoutParams(new LinearLayout.LayoutParams(width, -1));
+            workspaceSidebar.setBackground(null);
+        }
+        workspaceSidebar.setElevation(floating ? ui.dp(12) : 0);
+        workspaceSidebar.setClipToOutline(floating);
     }
 
     private ScrollView renderWorkspace(LinearLayout host, PageReturn pageReturn) {
@@ -2035,7 +2386,7 @@ public final class BrowserActivity extends ComponentActivity {
             header.addView(ui.icon(R.drawable.ic_search, TEXT, "Search tabs", this::openTabSearch), square(48));
         header.addView(ui.icon(R.drawable.ic_downloads, TEXT, "Downloads", this::openDownloads), square(48));
         header.addView(ui.icon(R.drawable.ic_settings, TEXT, "Settings", this::openSettings), square(48));
-        host.addView(header);
+        host.addView(header, 0);
 
         SpaceGestureFrame swipe = new SpaceGestureFrame();
         swipe.content = scrollBody(swipe, 17);
@@ -2166,12 +2517,15 @@ public final class BrowserActivity extends ComponentActivity {
     private static final int SPACE_SWITCHER_HEIGHT = 24;
     private static final int SPACE_BUTTON_WIDTH = 20;
     private static final int ACTIVE_SPACE_BUTTON_WIDTH = 30;
+    private static final int TABLET_SPACE_BUTTON_SIZE = 48;
     private static final String PRIVATE_SPACE_BUTTON = "private";
 
     private String previousSpaceButton;
     private View spaceSwitcher;
 
     private void addSpaceSwitcher(LinearLayout host, Space active, SpaceGestureFrame swipe) {
+        boolean sidebar = host == workspaceSidebar;
+        int buttonWidth = sidebar ? TABLET_SPACE_BUTTON_SIZE : SPACE_BUTTON_WIDTH;
         android.widget.HorizontalScrollView scroll = new android.widget.HorizontalScrollView(this);
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.setFillViewport(true);
@@ -2184,22 +2538,31 @@ public final class BrowserActivity extends ComponentActivity {
         for (Space space : store.spaces) {
             boolean current = space == active;
             View icon = spaceImage(space, MUTED);
-            SpaceButton button = new SpaceButton(icon, space.icon, space.name, current, accent(space), () -> {
+            SpaceButton button = new SpaceButton(icon, space.icon, space.name, current, accent(space), buttonWidth, () -> {
                 if (space != active) switchSpace(space);
             });
             swipe.switcherButtons.put(space.id, button);
-            row.addView(button, new LinearLayout.LayoutParams(ui.dp(SPACE_BUTTON_WIDTH), -1));
+            row.addView(button, new LinearLayout.LayoutParams(ui.dp(buttonWidth), -1));
             button.setSelection(current ? 1f : 0f);
         }
         boolean privateActive = active == privateSpace;
         View privateIcon = ui.icon(R.drawable.ic_private, MUTED, null, null);
-        SpaceButton privateButton = new SpaceButton(privateIcon, "", "Private", privateActive, accent(privateActive ? active : prefs.privateSpace("")), () -> {
+        SpaceButton privateButton = new SpaceButton(privateIcon, "", "Private", privateActive,
+                accent(privateActive ? active : prefs.privateSpace("")), buttonWidth, () -> {
             if (privateSpace == null) enterPrivate();
         });
         swipe.switcherButtons.put(PRIVATE_SPACE_BUTTON, privateButton);
-        row.addView(privateButton, new LinearLayout.LayoutParams(ui.dp(SPACE_BUTTON_WIDTH), -1));
+        row.addView(privateButton, new LinearLayout.LayoutParams(ui.dp(buttonWidth), -1));
         privateButton.setSelection(privateActive ? 1f : 0f);
-        host.addView(scroll, new LinearLayout.LayoutParams(-1, ui.dp(SPACE_SWITCHER_HEIGHT)));
+        if (sidebar) {
+            LinearLayout footer = ui.column();
+            footer.setPadding(ui.dp(13), 0, ui.dp(13), ui.dp(6));
+            addDivider(footer, 0);
+            footer.addView(scroll, new LinearLayout.LayoutParams(-1, ui.dp(TABLET_SPACE_BUTTON_SIZE)));
+            host.addView(footer);
+        } else {
+            host.addView(scroll, new LinearLayout.LayoutParams(-1, ui.dp(SPACE_SWITCHER_HEIGHT)));
+        }
         spaceSwitcher = scroll;
         SpaceButton selected = swipe.switcherButtons.get(activeId);
         SpaceButton previous = swipe.switcherButtons.get(oldId);
@@ -2238,14 +2601,17 @@ public final class BrowserActivity extends ComponentActivity {
     private final class SpaceButton extends FrameLayout {
         private final View icon;
         private final int activeColor;
+        private final int buttonWidth;
         private final int inactiveColor = ui.resolve(MUTED);
         private final boolean fullColor;
         private float selection = -1f;
 
-        SpaceButton(View icon, String iconValue, String name, boolean selected, int activeColor, Runnable action) {
+        SpaceButton(View icon, String iconValue, String name, boolean selected, int activeColor,
+                    int buttonWidth, Runnable action) {
             super(BrowserActivity.this);
             this.icon = icon;
             this.activeColor = activeColor;
+            this.buttonWidth = buttonWidth;
             fullColor = iconValue.startsWith("data:image/") || SpaceIcons.isEmoji(iconValue);
             if (icon instanceof ImageView image) image.setScaleType(ImageView.ScaleType.FIT_CENTER);
             addView(icon, new FrameLayout.LayoutParams(ui.dp(20), ui.dp(20), Gravity.CENTER));
@@ -2257,7 +2623,7 @@ public final class BrowserActivity extends ComponentActivity {
         void setSelection(float amount) {
             if (selection == amount) return;
             selection = amount;
-            int width = ui.dp(SPACE_BUTTON_WIDTH)
+            int width = ui.dp(buttonWidth)
                     + Math.round(ui.dp(ACTIVE_SPACE_BUTTON_WIDTH - SPACE_BUTTON_WIDTH) * amount);
             ViewGroup.LayoutParams params = getLayoutParams();
             if (params.width != width) {
@@ -2384,6 +2750,9 @@ public final class BrowserActivity extends ComponentActivity {
                     () -> openFromSpace(tile, 15, () -> openShortcut(item, true)));
             draggable(tile, new TabDrag(space, item, attached, true,
                     () -> editShortcut(tiles, item, attached)));
+            View preview = pinPreviewButton(space, item.url(), item.containerId(), () -> openShortcut(item, true));
+            if (preview != null) tile.addView(preview,
+                    new FrameLayout.LayoutParams(ui.dp(36), ui.dp(36), Gravity.TOP | Gravity.END));
             grid.addView(tile, essentialTileSize(i, columns));
             if (pageReturn != null && (item.equals(pageReturn.shortcut())
                     || (attached != null && attached == pageReturn.tab()))) {
@@ -2568,6 +2937,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private PageReturn capturePageReturn(Shortcut shortcut, Tab tab) {
+        if (workspaceSidebar.getVisibility() == View.VISIBLE) return null;
         int width = browser.getWidth();
         int height = browser.getHeight();
         if (width == 0 || height == 0 || splitFor(current()) != null || !ValueAnimator.areAnimatorsEnabled()) return null;
@@ -2694,9 +3064,16 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void openFromSpace(View origin, int radius, Runnable open) {
+        if (sidebarPresentation == WorkspaceSidebar.Presentation.FLOATING) {
+            dismissFloatingSidebar();
+            updateWorkspaceSidebar();
+            open.run();
+            return;
+        }
         if (pageMorph != null) pageMorph.cancel();
         if (searchBarMorph != null) searchBarMorph.cancel();
-        if (screen != Screen.SPACE || !ValueAnimator.areAnimatorsEnabled() || root.getWidth() == 0
+        if (screen != Screen.SPACE || workspaceSidebar.getVisibility() == View.VISIBLE
+                || !ValueAnimator.areAnimatorsEnabled() || root.getWidth() == 0
                 || root.getHeight() == 0) {
             open.run();
             return;
@@ -2850,18 +3227,23 @@ public final class BrowserActivity extends ComponentActivity {
         // Match the root's safe-area padding so tiles occupy the bottom search bar's slot.
         dragActionSlot = new FrameLayout(this);
         int extraHeight = ui.dp(10);
-        boolean fromSidebar = screen == Screen.PAGE && workspaceSidebar.isShown();
+        boolean fromSidebar = workspaceSidebar.isShown();
         int slotWidth = fromSidebar ? workspaceSidebar.getWidth() : -1;
         var slot = new FrameLayout.LayoutParams(slotWidth, toolbar.getHeight() + extraHeight, Gravity.BOTTOM | Gravity.START);
         slot.bottomMargin = root.getPaddingBottom();
         slot.leftMargin = root.getPaddingLeft();
         slot.rightMargin = root.getPaddingRight();
+        if (fromSidebar && sidebarPresentation == WorkspaceSidebar.Presentation.FLOATING) {
+            slot.bottomMargin += ui.dp(FLOATING_SIDEBAR_INSET);
+            if (root.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) slot.rightMargin += ui.dp(FLOATING_SIDEBAR_INSET);
+            else slot.leftMargin += ui.dp(FLOATING_SIDEBAR_INSET);
+        }
         dragActionSlot.addView(dragActions, new FrameLayout.LayoutParams(-1, -1));
         browserFrame.addView(dragActionSlot, slot);
         dragActions.setTranslationY(slot.height);
         dragActions.animate().translationY(0).setDuration(180).start();
         spaceSwitcher.animate().translationY(-extraHeight).setDuration(180).start();
-        toolbar.animate().alpha(0).setDuration(150).start();
+        if (!fromSidebar) toolbar.animate().alpha(0).setDuration(150).start();
         installOpenTabsDropTarget(drag, drag.space(), drag.item() != null, () -> finishTabDrag(() -> {
             if (makeOpenTab(drag) != null) {
                 snapshotTabs();
@@ -3107,6 +3489,16 @@ public final class BrowserActivity extends ComponentActivity {
         for (int i = children.size() - 1; i >= 0; i--) pending.push(new PinnedEntry(children.get(i), depth));
     }
 
+    private void toggleWorkspaceFolder(LinearLayout list, Space space, TabFolders.Folder folder) {
+        if (!space.folders.expanded.remove(folder.id())) space.folders.expanded.add(folder.id());
+        store.save();
+        int scrollY = ((View) list.getParent()).getScrollY();
+        show(screen);
+        if (chromePage.findViewWithTag(space.id) instanceof ScrollView scroll) {
+            scroll.post(() -> scroll.scrollTo(0, scrollY));
+        }
+    }
+
     private void addTabFolder(LinearLayout list, Space space, TabFolders.Folder folder, boolean expanded, int depth) {
         if (folder.live() != null) {
             addLiveFolder(list, space, folder, expanded, depth);
@@ -3115,15 +3507,8 @@ public final class BrowserActivity extends ComponentActivity {
         View icon = folder.icon().isEmpty() ? ui.icon(R.drawable.zen_picker_folder, accent(), null, null)
                 : spaceImage(folder.icon(), false, accent());
         View caret = ui.icon(expanded ? R.drawable.ic_down : R.drawable.ic_next, MUTED, null, null);
-        LinearLayout row = settingRow(icon, folder.name(), null, withHaptic(() -> {
-            if (!space.folders.expanded.remove(folder.id())) space.folders.expanded.add(folder.id());
-            store.save();
-            int scrollY = ((View) list.getParent()).getScrollY();
-            show(Screen.SPACE);
-            if (chromePage.findViewWithTag(space.id) instanceof ScrollView scroll) {
-                scroll.post(() -> scroll.scrollTo(0, scrollY));
-            }
-        }), caret);
+        LinearLayout row = settingRow(icon, folder.name(), null,
+                withHaptic(() -> toggleWorkspaceFolder(list, space, folder)), caret);
         ViewCompat.setStateDescription(row, expanded ? "Expanded" : "Collapsed");
         onLongPress(row, () -> editTabFolder(space, folder));
         dropTarget(row, drag -> placeDragged(drag, false, folder.id()), () -> {
@@ -3250,14 +3635,8 @@ public final class BrowserActivity extends ComponentActivity {
                 ? ui.icon(rss ? R.drawable.zen_picker_logo_rss : R.drawable.zen_picker_logo_github, accent(), null, null)
                 : spaceImage(folder.icon(), false, accent());
         View caret = ui.icon(expanded ? R.drawable.ic_down : R.drawable.ic_next, MUTED, null, null);
-        LinearLayout row = settingRow(mark, folder.name(), "Live Folder", withHaptic(() -> {
-            if (!space.folders.expanded.remove(folder.id())) space.folders.expanded.add(folder.id());
-            store.save();
-            int scrollY = ((View) list.getParent()).getScrollY();
-            show(Screen.SPACE);
-            if (chromePage.findViewWithTag(space.id) instanceof ScrollView scroll)
-                scroll.post(() -> scroll.scrollTo(0, scrollY));
-        }), caret);
+        LinearLayout row = settingRow(mark, folder.name(), "Live Folder",
+                withHaptic(() -> toggleWorkspaceFolder(list, space, folder)), caret);
         row.setMinimumHeight(ui.dp(67));
         ViewCompat.setStateDescription(row, expanded ? "Expanded Live Folder" : "Collapsed Live Folder");
         onLongPress(row, () -> editLiveFolder(space, folder));
@@ -3297,6 +3676,8 @@ public final class BrowserActivity extends ComponentActivity {
                                 liveFolders.dismiss(space, folder, item.id());
                             }
                         }).show());
+                addPinPreviewButton(entry, space, item.url(), space.containerId,
+                        () -> openLiveFolderItem(space, folder, item, false));
                 addPinnedRow(entries, entry, depth + 1);
             }
             if (state.visible().isEmpty() && !state.loading) {
@@ -3336,6 +3717,7 @@ public final class BrowserActivity extends ComponentActivity {
         select(tab);
         snapshotTabs();
         scheduleChanges();
+        dismissFloatingSidebar();
         show(Screen.PAGE);
     }
 
@@ -3345,6 +3727,7 @@ public final class BrowserActivity extends ComponentActivity {
             String address = "github".equals(folder.live().optString("type")) ? "https://github.com/"
                     : LiveFolders.state(folder.live()).optString("url");
             openTab(LiveFolders.webAddress(address).toString(), space.containerId);
+            dismissFloatingSidebar();
             show(Screen.PAGE);
         } catch (java.io.IOException invalid) {
             toast(invalid.getMessage());
@@ -3562,6 +3945,7 @@ public final class BrowserActivity extends ComponentActivity {
         icon.addView(siteIcon(item.url(), item.title(), 22, item.id(), item.customIcon()),
                 new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
         LinearLayout row = settingRow(icon, item.title(), subtitle, () -> openShortcut(item), null);
+        addPinPreviewButton(row, space, item.url(), item.containerId(), () -> openShortcut(item));
         addTabStripe(row, space, item.id(), item.containerId());
         row.setOnClickListener(clicked -> openFromSpace(row, 13, () -> openShortcut(item)));
         draggable(row, new TabDrag(space, item, null, false,
@@ -3928,6 +4312,10 @@ public final class BrowserActivity extends ComponentActivity {
 
         @Override public boolean onInterceptTouchEvent(MotionEvent event) {
             if (settling != null) return true;
+            if (multiTouchStream) {
+                cancelSpaceSwipe();
+                return false;
+            }
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN -> {
                     startX = event.getX();
@@ -3965,6 +4353,11 @@ public final class BrowserActivity extends ComponentActivity {
             velocity = null;
         }
 
+        private void cancelSpaceSwipe() {
+            if (preview != null) settle(false);
+            recycleVelocity();
+        }
+
         private boolean shouldCommit(MotionEvent event) {
             velocity.addMovement(event);
             velocity.computeCurrentVelocity(1000, touch.getScaledMaximumFlingVelocity());
@@ -3978,13 +4371,17 @@ public final class BrowserActivity extends ComponentActivity {
 
         @Override public boolean onTouchEvent(MotionEvent event) {
             if (settling != null) return true;
+            if (multiTouchStream) {
+                cancelSpaceSwipe();
+                return true;
+            }
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_MOVE -> {
                     float dx = Math.abs(event.getX() - startX);
                     float dy = Math.abs(event.getY() - startY);
                     if (preview != null || (!verticalDrag && dx > slop && dx > 1.6f * dy)) drag(event);
                 }
-                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (preview != null) settle(event.getActionMasked() == MotionEvent.ACTION_UP && shouldCommit(event));
                     recycleVelocity();
                 }
@@ -4166,6 +4563,8 @@ public final class BrowserActivity extends ComponentActivity {
         body.addView(settingRow(R.drawable.ic_sliders, "Browsing and search", null, () -> show(Screen.BROWSING)));
         body.addView(settingRow(R.drawable.ic_shield, "Privacy and security", null, () -> show(Screen.PRIVACY)));
         body.addView(settingRow(R.drawable.ic_globe, "Site settings", null, () -> show(Screen.SITES)));
+        body.addView(settingRow(R.drawable.zen_picker_logo_github, "Integrations", null, () -> show(Screen.INTEGRATIONS)));
+        body.addView(settingRow(R.drawable.ic_downloads, "Layout and settings backup", null, this::showBackupOptions));
         addDivider(body, 10);
         body.addView(section("Workspace"));
         body.addView(settingRow(R.drawable.ic_space, "Spaces", null, withHaptic(() -> show(Screen.SPACES))));
@@ -4261,10 +4660,187 @@ public final class BrowserActivity extends ComponentActivity {
         return control;
     }
 
+    private void showBackupOptions() {
+        popup(R.drawable.ic_downloads, "Layout and settings backup")
+                .setMessage("Save a JSON copy of your Spaces, pins, folders, Essentials, routing, shortcuts and selected settings. "
+                        + "It includes saved URLs, but not cookies, passwords, open tabs, history or bookmarks. Only share it with someone you trust.")
+                .cancelButton("Cancel")
+                .secondaryButton("Import", () -> importBackup.launch(new String[]{"application/json", "text/plain"}))
+                .confirm("Export", false, () -> exportBackup.launch("zen-layout.json")).show();
+    }
+
+    private void renderIntegrations() {
+        LinearLayout body = settingsPage("Integrations", Screen.SETTINGS);
+        for (var provider : PinIntegrations.Provider.values()) {
+            toggle(body, provider.icon, provider.label, provider.description + " using the pinned tab’s Container",
+                    provider.pref, false);
+        }
+    }
+
+    private void addPinPreviewButton(LinearLayout row, Space space, String url, String container, Runnable open) {
+        View preview = pinPreviewButton(space, url, container, open);
+        if (preview != null) row.addView(preview, square(44));
+    }
+
+    private View pinPreviewButton(Space space, String url, String container, Runnable open) {
+        if (space == privateSpace) return null;
+        var target = PinIntegrations.match(url);
+        if (target == null || !prefs.enabled(target.provider().pref, false)) return null;
+        String label = "Preview " + target.provider().label + (target.pull() == null ? "" : " " + target.title());
+        View button = ui.icon(R.drawable.ic_eye, TEXT, label, withHaptic(() -> showPinPreview(space, target, container, open)));
+        button.setTooltipText(label);
+        return button;
+    }
+
+    private void showPinPreview(Space space, PinIntegrations.Target target, String container, Runnable open) {
+        if (privateSpace != null || currentSpace() != space || spaceLocks.requiresUnlock(space)) return;
+        var provider = target.provider();
+        if (provider == PinIntegrations.Provider.CALENDAR && !prefs.enabled("javascript", true)) {
+            toast("Google Calendar previews need JavaScript. Enable it in Site settings or open the pinned tab.");
+            return;
+        }
+        ZenDialog dialog = popup(provider.icon, target.title());
+        TextView details = ui.text("Loading from " + provider.label + "…", 15, TEXT);
+        details.setPadding(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(4));
+        details.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        dialog.body.addView(details);
+        LinearLayout items = ui.column();
+        dialog.body.addView(items);
+        dialog.cancelButton("Close").confirm(target.openLabel(), false, open).show();
+        var request = LiveFolderRequest.preview(runtime, container, target, (responses, error) -> {
+            if (sheet != dialog || !dialog.isShowing()) return;
+            if (error != null) {
+                details.setText(error);
+                return;
+            }
+            new Thread(() -> {
+                final PinIntegrations.Panel panel;
+                try {
+                    panel = PinIntegrations.panel(target, responses.getString(0));
+                } catch (org.json.JSONException invalid) {
+                    android.util.Log.w("ZenAndroid", "Could not read " + provider.label + " preview");
+                    runOnUiThread(() -> {
+                        if (sheet == dialog && dialog.isShowing())
+                            details.setText(provider.label + " did not return a readable preview.");
+                    });
+                    return;
+                }
+                runOnUiThread(() -> {
+                    if (sheet != dialog || !dialog.isShowing()) return;
+                    details.setText(panel.summary());
+                    for (var item : panel.items()) addPreviewLink(items, space, provider.icon, item, container);
+                    if (panel.action() != null) addPreviewLink(items, space, R.drawable.ic_plus, panel.action(), container);
+                });
+            }, "ZenPinPreview").start();
+        });
+        dialog.onClose(request::close);
+    }
+
+    private void addPreviewLink(LinearLayout items, Space space, int icon, PinIntegrations.Link item, String container) {
+        items.addView(settingRow(icon, item.title(), item.detail().isBlank() ? null : item.detail(), () -> {
+            if (currentSpace() != space || spaceLocks.requiresUnlock(space)) return;
+            dismissSheet();
+            openTab(item.url(), container);
+            show(Screen.PAGE);
+        }));
+    }
+
+    private void withBackupAccess(Runnable action) {
+        if (privateSpace != null) {
+            toast("Leave Private browsing to manage backups");
+            return;
+        }
+        if (store.spaces.stream().anyMatch(spaceLocks::requiresUnlock))
+            authenticateSpace("Unlock Spaces to manage backups", action);
+        else action.run();
+    }
+
+    private void writeBackup(Uri uri) {
+        final byte[] data;
+        try {
+            data = LayoutBackup.export(store, prefs, hardwareShortcuts, !ui.light);
+        } catch (java.io.IOException | org.json.JSONException failure) {
+            backupError("Could not prepare the backup", failure);
+            return;
+        }
+        new Thread(() -> {
+            try (var output = getContentResolver().openOutputStream(uri, "wt")) {
+                if (output == null) throw new java.io.IOException("No document output");
+                output.write(data);
+            } catch (java.io.IOException | SecurityException failure) {
+                runOnUiThread(() -> backupError("Could not save the backup", failure));
+                return;
+            }
+            runOnUiThread(() -> {
+                if (!isDestroyed() && !isFinishing()) toast("Backup saved");
+            });
+        }, "ZenBackupExport").start();
+    }
+
+    private void readBackup(Uri uri) {
+        new Thread(() -> {
+            final LayoutBackup.Import backup;
+            try (var input = getContentResolver().openInputStream(uri)) {
+                if (input == null) throw new java.io.IOException("No document input");
+                backup = LayoutBackup.read(input);
+            } catch (java.io.IOException | org.json.JSONException | SecurityException failure) {
+                runOnUiThread(() -> backupError("Could not read this Zen backup", failure));
+                return;
+            }
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                popup(R.drawable.ic_downloads, "Replace this phone’s layout?")
+                        .setMessage("Restore " + backup.layout().spaces.size() + " saved Space(s). This replaces your "
+                                + "current layout and backed-up settings, and closes regular tabs. Cookies, passwords, "
+                                + "history and bookmarks stay on this phone. Layout changes may sync to desktop.")
+                        .cancelButton("Cancel")
+                        .confirm("Replace layout", true, () -> withBackupAccess(() -> restoreBackup(backup))).show();
+            });
+        }, "ZenBackupImport").start();
+    }
+
+    private void restoreBackup(LayoutBackup.Import backup) {
+        if (sync.getBusy()) {
+            toast("Wait for Mozilla Sync to finish, then import again");
+            return;
+        }
+        KeyguardManager keyguard = getSystemService(KeyguardManager.class);
+        if (backup.layout().spaces.stream().anyMatch(space -> space.locked)
+                && (keyguard == null || !keyguard.isDeviceSecure())) {
+            toast("Set an Android screen lock before restoring locked Spaces");
+            return;
+        }
+        try {
+            backup.applySettings(prefs);
+        } catch (org.json.JSONException invalid) {
+            backupError("Could not restore the browser settings", invalid);
+            return;
+        }
+        liveFolders.setActive(false);
+        for (var owner : sessions.values()) for (Tab tab : owner.tabs) releaseTab(tab);
+        sessions.clear();
+        spaceLocks.lockAll();
+        store.restoreBackupLayout(backup.layout());
+        hardwareShortcuts.reset();
+        prefs.loadHardwareShortcuts(hardwareShortcuts);
+        ui.light = prefs.light(this);
+        configureWindow();
+        prefs.applyRuntime(runtime);
+        root.removeView(toolbar);
+        setupToolbar();
+        restoreSpace();
+        scheduleChanges();
+        show(Screen.SPACE);
+        toast("Layout restored");
+    }
+
+    private void backupError(String message, Exception failure) {
+        android.util.Log.w("ZenAndroid", message + " (" + failure.getClass().getSimpleName() + ")");
+        if (!isDestroyed() && !isFinishing()) toast(message);
+    }
+
     private void renderAppearance() {
         LinearLayout body = settingsPage("Look and feel", Screen.SETTINGS);
-        choose(body, R.drawable.ic_layout, "Workspace sidebar", "workspaceSidebar",
-                "Automatic on tablets", "On wide windows", "Off");
         body.addView(section("Browser theme"));
         LinearLayout themes = ui.row();
         themes.setPadding(0, 0, 0, ui.dp(6));
@@ -4298,10 +4874,12 @@ public final class BrowserActivity extends ComponentActivity {
         Space space = currentSpace();
         body.addView(settingRow(R.drawable.ic_palette, "Edit Space theme", space.name,
                 () -> editSpaceTheme(space)));
-        toggle(body, R.drawable.ic_eye, "Landscape lines", "Show contour lines in " + currentSpace().name,
-                landscapeLinesKey(), prefs.enabled("art", true));
         addDivider(body, 8);
         body.addView(section("Layout"));
+        if (WorkspaceSidebar.isTablet(getResources().getConfiguration().smallestScreenWidthDp)) {
+            toggle(body, R.drawable.ic_layout, "Mobile view", "Use full-screen Home instead of the sidebar",
+                    BrowserPreferences.MOBILE_VIEW, prefs.mobileView());
+        }
         choose(body, R.drawable.ic_layout, "Essentials per row", "columns", "4", "3", "5");
         choose(body, R.drawable.ic_toolbar, "Address bar", "toolbar", "Bottom", "Top");
         body.addView(section("Touch feedback"));
@@ -4505,6 +5083,10 @@ public final class BrowserActivity extends ComponentActivity {
         Tab tab = current();
         switch (action) {
             case ADDRESS -> {
+                if (screen == Screen.PAGE && workspaceSidebarWidth() > 0
+                        && sidebarPresentation == WorkspaceSidebar.Presentation.HIDDEN) {
+                    setSidebarPresentation(WorkspaceSidebar.Presentation.FLOATING);
+                }
                 address.requestFocus();
                 address.selectAll();
                 getSystemService(InputMethodManager.class).showSoftInput(address, 0);
@@ -4876,7 +5458,7 @@ public final class BrowserActivity extends ComponentActivity {
                 toast("Could not load this password");
                 return;
             }
-            ZenDialog dialog = trackPanel(new ZenDialog(this, ui, accent(), backdrop(false),
+            ZenDialog dialog = trackPanel(new ZenDialog(this, ui, accent(), backdrop(),
                     true, R.drawable.ic_lock, entry.getOrigin()));
             excludePasswordContent(dialog);
             if (!entry.getUsername().isEmpty()) dialog.setMessage("Username\n" + entry.getUsername());
@@ -4908,7 +5490,7 @@ public final class BrowserActivity extends ComponentActivity {
     private void editSavedPassword(LinearLayout body, MozillaSync.SavedLogin entry, String previousPassword) {
         if (!foreground || isFinishing() || !body.isAttachedToWindow() || !sync.getPasswordsEnabled()) return;
         boolean adding = entry == null;
-        ZenDialog dialog = trackPanel(new ZenDialog(this, ui, accent(), backdrop(false),
+        ZenDialog dialog = trackPanel(new ZenDialog(this, ui, accent(), backdrop(),
                 true, R.drawable.ic_lock, adding ? "Add password" : "Edit password"));
         excludePasswordContent(dialog);
         EditText website = adding ? passwordEditorField(dialog, "Website", "", InputType.TYPE_TEXT_VARIATION_URI) : null;
@@ -5336,9 +5918,10 @@ public final class BrowserActivity extends ComponentActivity {
                         sync.merged(count);
                         if (screen == Screen.SPACE && !address.hasFocus()) show(screen);
                         if (screen == Screen.PAGE && privateSpace == null) {
-                            toolbar.setBackground(backdrop(false));
+                            updateWorkspaceSidebar();
+                            if (toolbar.getParent() == content) toolbar.setBackground(backdrop());
                             addressIcon.setColorFilter(accent());
-                            root.setBackground(backdrop(false));
+                            if (!workspaceSidebar.isShown()) root.setBackground(backdrop());
                         }
                         if (!automatic && error == null) toast("Synced " + count + (count == 1 ? " Space" : " Spaces"));
                     } catch (org.json.JSONException invalid) {
@@ -5712,7 +6295,7 @@ public final class BrowserActivity extends ComponentActivity {
         String paletteKey = "palette." + space.id, textureKey = "texture." + space.id;
         boolean hasOverrides = prefs.choice(paletteKey) != 0 || prefs.choice(textureKey) != 0;
         ZenSheet panel = trackPanel(new ZenSheet(this, ui, accent(),
-                new SpaceBackdrop(palette, colors, ui.light, false, texture.paint(getResources())),
+                new SpaceBackdrop(palette, colors, ui.light, texture.paint(getResources())),
                 false, privateSpace != null, ui.icon(R.drawable.ic_palette, accent(), null, null), space.name + " theme"));
         new SpaceThemeEditor(panel, palette, colors, texture, space, hasOverrides, this::haptic, edits -> {
             boolean editingPrivate = space == privateSpace;
@@ -5863,11 +6446,11 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     ZenDialog popup(int icon, String title) {
-        return trackPanel(new ZenDialog(this, ui, accent(), backdrop(false), privateSpace != null, icon, title));
+        return trackPanel(new ZenDialog(this, ui, accent(), backdrop(), privateSpace != null, icon, title));
     }
 
     private ZenSheet newSheet(View icon, String title, boolean secure) {
-        return trackPanel(new ZenSheet(this, ui, accent(), backdrop(false),
+        return trackPanel(new ZenSheet(this, ui, accent(), backdrop(),
                 prefs.choice("toolbar") == 1, secure, icon, title));
     }
 
@@ -5916,6 +6499,99 @@ public final class BrowserActivity extends ComponentActivity {
         haptic();
         hideKeyboard();
         showTabSheet(current(), true);
+    }
+
+    private boolean showingPage(Tab tab, String url) {
+        return foreground && screen == Screen.PAGE && current() == tab && tab.url.equals(url)
+                && tab.session.isOpen() && !spaceLocks.requiresUnlock(currentSpace());
+    }
+
+    private void openReader(Tab tab) {
+        String url = tab.url;
+        int generation = tab.documentGeneration;
+        if (!showingPage(tab, url)) return;
+        var extractor = tab.session.getSessionPageExtractor();
+        extractor.getPageMetadata().accept(metadata -> {
+            if (!showingDocument(tab, url, generation)) return;
+            if (metadata == null || !metadata.isReaderable || metadata.isGated) {
+                toast("Reader View is not available for this page");
+                return;
+            }
+            extractor.getPageContent(new org.mozilla.geckoview.PageExtractionController.ContentParams(true, true))
+                    .accept(text -> {
+                        if (!showingDocument(tab, url, generation)) return;
+                        if (text == null || text.isBlank()) {
+                            toast("Reader View could not find article text");
+                            return;
+                        }
+                        if (readerView != null) readerView.dismiss();
+                        readerView = new ReaderView(this, ui, prefs, tabTitle(tab), text.strip(),
+                                privateSpace != null || currentSpace().locked);
+                        readerView.setOnDismissListener(dialog -> {
+                            if (readerView == dialog) readerView = null;
+                        });
+                        readerView.show();
+                    }, failure -> readerFailure(tab, url, failure));
+        }, failure -> readerFailure(tab, url, failure));
+    }
+
+    private void readerFailure(Tab tab, String url, Throwable failure) {
+        android.util.Log.w("ZenAndroid", "Reader extraction failed", failure);
+        if (showingPage(tab, url)) toast("Could not open Reader View");
+    }
+
+    private boolean showingDocument(Tab tab, String url, int generation) {
+        return showingPage(tab, url) && tab.documentGeneration == generation;
+    }
+
+    private void translatePage(Tab tab) {
+        String url = tab.url;
+        int generation = tab.documentGeneration;
+        var state = tab.translation;
+        var detected = state == null ? null : state.detectedLanguages;
+        RuntimeTranslation.listSupportedLanguages().accept(support -> {
+            if (!showingDocument(tab, url, generation)) return;
+            if (support == null || support.fromLanguages == null || support.toLanguages == null) {
+                toast("Page translation is not available on this device");
+                return;
+            }
+            Language source = detected == null ? null : support.fromLanguages.stream()
+                    .filter(lang -> lang.code.equalsIgnoreCase(detected.docLangTag)).findFirst().orElse(null);
+            Consumer<Language> selectTarget = from -> {
+                if (!showingDocument(tab, url, generation)) return;
+                var targets = new ArrayList<>(support.toLanguages);
+                targets.removeIf(lang -> lang.code.equals(from.code));
+                String preferred = detected != null && detected.userLangTag != null ? detected.userLangTag
+                        : Locale.getDefault().getLanguage();
+                targets.sort(java.util.Comparator.comparing((Language lang) -> !lang.code.equalsIgnoreCase(preferred))
+                        .thenComparing(lang -> lang.localizedDisplayName));
+                chooseTranslationLanguage("Translate page to", targets, to -> {
+                    if (!showingDocument(tab, url, generation)) return;
+                    toast("Translating… Language models may need to download.");
+                    tab.session.getSessionTranslation().translate(from.code, to.code,
+                            new SessionTranslation.TranslationOptions.Builder().downloadModel(true).build())
+                            .accept(ignored -> {}, failure -> translationFailure(tab, url, generation, failure));
+                });
+            };
+            if (source != null) selectTarget.accept(source);
+            else chooseTranslationLanguage("Translate page from", support.fromLanguages.stream().sorted().toList(),
+                    selectTarget);
+        }, failure -> translationFailure(tab, url, generation, failure));
+    }
+
+    private void chooseTranslationLanguage(String title, List<Language> languages, Consumer<Language> select) {
+        if (languages.isEmpty()) {
+            toast("No supported translation languages");
+            return;
+        }
+        popup(R.drawable.ic_globe, title).setItems(languages.stream().map(lang -> lang.localizedDisplayName)
+                .toArray(String[]::new), (dialog, index) -> select.accept(languages.get(index)))
+                .cancelButton("Cancel").show();
+    }
+
+    private void translationFailure(Tab tab, String url, int generation, Throwable failure) {
+        android.util.Log.w("ZenAndroid", "Page translation failed", failure);
+        if (showingDocument(tab, url, generation)) toast("Could not translate or restore this page");
     }
 
     private void showTabSheet(Tab tab, boolean page) {
@@ -6028,6 +6704,18 @@ public final class BrowserActivity extends ComponentActivity {
                     () -> confirmUnload(store.active, tab));
         }
         if (page) {
+            if (web) {
+                menu.row(R.drawable.ic_type, "Reader View", true, () -> openReader(tab));
+                var state = tab.translation;
+                if (state != null && Boolean.TRUE.equals(state.hasVisibleChange)) {
+                    menu.row(R.drawable.ic_globe, "Restore original", true, () -> {
+                        String url = tab.url;
+                        int generation = tab.documentGeneration;
+                        tab.session.getSessionTranslation().restoreOriginalPage()
+                                .accept(ignored -> {}, failure -> translationFailure(tab, url, generation, failure));
+                    });
+                } else menu.row(R.drawable.ic_globe, "Translate page", true, () -> translatePage(tab));
+            }
             menu.row(R.drawable.ic_search, "Find in page", true, withHaptic(() -> openFinder(tab.session)));
             if (regular && !currentSpace().locked && web)
                 menu.row(R.drawable.ic_share, "Capture page", tab.hasPainted, withHaptic(() -> capturePage(tab)));
@@ -6291,13 +6979,9 @@ public final class BrowserActivity extends ComponentActivity {
         show(screen);
     }
 
-    private String landscapeLinesKey() {
-        return "art." + (privateSpace == null ? store.active.id : "private");
-    }
-
-    private SpaceBackdrop backdrop(boolean art) {
+    private SpaceBackdrop backdrop() {
         Space space = currentSpace();
-        return new SpaceBackdrop(prefs.palette(space), prefs.gradient(space), ui.light, art,
+        return new SpaceBackdrop(prefs.palette(space), prefs.gradient(space), ui.light,
                 prefs.texture(space).paint(getResources()));
     }
 
@@ -6371,10 +7055,15 @@ public final class BrowserActivity extends ComponentActivity {
             leaveFullscreen();
             return;
         }
+        if (sidebarPresentation == WorkspaceSidebar.Presentation.FLOATING) {
+            dismissFloatingSidebar();
+            updateWorkspaceSidebar();
+            return;
+        }
         if (findBar != null) { closeFinder(); return; }
         if (address.hasFocus()) { hideKeyboard(); return; }
         switch (screen) {
-            case SYNC, SPACES, CONTAINERS, APPEARANCE, BROWSING, PRIVACY, SITES -> show(Screen.SETTINGS);
+            case SYNC, SPACES, CONTAINERS, APPEARANCE, BROWSING, PRIVACY, SITES, INTEGRATIONS -> show(Screen.SETTINGS);
             case ROUTING -> show(Screen.SPACES);
             case SEARCH_SHORTCUTS, HARDWARE_SHORTCUTS -> show(Screen.BROWSING);
             case SETTINGS -> show(returnFromSettings);
@@ -6392,6 +7081,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     @Override protected void onDestroy() {
+        clearSidebarSwipe();
         root.removeCallbacks(idleSpaceLock);
         if (spaceAuthentication != null) spaceAuthentication.cancel();
         liveFolders.close();

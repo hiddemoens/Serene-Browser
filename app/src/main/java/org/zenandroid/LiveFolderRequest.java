@@ -24,24 +24,44 @@ final class LiveFolderRequest implements WebExtension.MessageDelegate, WebExtens
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final BiConsumer<JSONArray, String> complete;
     private final List<String> urls;
-    private final Runnable timeout = () -> finish(null, "Live Folder refresh timed out. Try again.");
+    private final Runnable timeout;
     private final String page;
     private final boolean github;
+    private final PinIntegrations.Target preview;
     private WebExtension.Port channel;
     private boolean closed;
 
     LiveFolderRequest(GeckoRuntime runtime, String container, String source, List<String> urls,
                       BiConsumer<JSONArray, String> complete) {
+        this(runtime, container, source, urls, null, complete);
+    }
+
+    static LiveFolderRequest preview(GeckoRuntime runtime, String container, PinIntegrations.Target target,
+                                     BiConsumer<JSONArray, String> complete) {
+        return new LiveFolderRequest(runtime, container, target.page(), List.of(target.resource()), target, complete);
+    }
+
+    private LiveFolderRequest(GeckoRuntime runtime, String container, String source, List<String> urls,
+                              PinIntegrations.Target preview, BiConsumer<JSONArray, String> complete) {
         this.urls = urls;
+        this.preview = preview;
         github = source == null;
         page = (github ? "https://github.com/" : source.split("#", 2)[0]) + MARKER;
         this.complete = complete;
-        session = new GeckoSession(new GeckoSessionSettings.Builder().contextId(container).build());
-        session.getSettings().setAllowJavascript(false);
+        String label = preview == null ? "Live Folder" : preview.provider().label;
+        timeout = () -> finish(null, label + " request timed out. Try again.");
+        boolean calendar = preview != null && preview.provider() == PinIntegrations.Provider.CALENDAR;
+        var settings = new GeckoSessionSettings.Builder().contextId(container);
+        if (calendar) settings.userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP)
+                .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_DESKTOP);
+        session = new GeckoSession(settings.build());
+        session.getSettings().setAllowJavascript(calendar);
         session.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
             @Override public GeckoResult<AllowOrDeny> onLoadRequest(GeckoSession session, LoadRequest request) {
                 boolean allowed = page.equals(request.uri);
-                if (!github && request.isRedirect) {
+                if (preview != null && request.isRedirect && !allowed) {
+                    handler.post(() -> finish(null, "Open the pinned tab and sign in to " + label + " in this Container."));
+                } else if (preview == null && !github && request.isRedirect) {
                     try {
                         LiveFolders.webAddress(request.uri);
                         allowed = !page.startsWith("https:") || request.uri.startsWith("https:");
@@ -54,7 +74,7 @@ final class LiveFolderRequest implements WebExtension.MessageDelegate, WebExtens
         });
         session.setProgressDelegate(new GeckoSession.ProgressDelegate() {
             @Override public void onPageStop(GeckoSession session, boolean success) {
-                if (!success) finish(null, "Could not load the Live Folder source. Try again.");
+                if (!success) finish(null, "Could not load " + label + ". Check your sign-in in this Container.");
             }
         });
         handler.postDelayed(timeout, 30000);
@@ -64,7 +84,7 @@ final class LiveFolderRequest implements WebExtension.MessageDelegate, WebExtens
             session.getWebExtensionController().setMessageDelegate(extension, this, "zenLiveFolders");
             session.open(runtime);
             session.loadUri(page);
-        }), failure -> handler.post(() -> finish(null, "Could not start Live Folder requests. Try again.")));
+        }), failure -> handler.post(() -> finish(null, "Could not start the " + label + " request. Try again.")));
     }
 
     @Override public void onConnect(WebExtension.Port port) {
@@ -76,8 +96,9 @@ final class LiveFolderRequest implements WebExtension.MessageDelegate, WebExtens
         channel = port;
         port.setDelegate(this);
         try {
-            port.postMessage(new JSONObject().put("github", github).put("urls",
-                    github ? new JSONArray(urls) : new JSONArray().put(port.sender.url.split("#", 2)[0])));
+            port.postMessage(new JSONObject().put("github", github)
+                    .put("preview", preview == null ? "" : preview.provider().name()).put("urls",
+                    github || preview != null ? new JSONArray(urls) : new JSONArray().put(port.sender.url.split("#", 2)[0])));
         } catch (JSONException invalid) {
             finish(null, "Could not prepare the Live Folder request");
         }
@@ -113,7 +134,7 @@ final class LiveFolderRequest implements WebExtension.MessageDelegate, WebExtens
     }
 
     private boolean allowedSender(String address) {
-        if (github) return page.equals(address);
+        if (github || preview != null) return page.equals(address);
         try {
             LiveFolders.webAddress(address);
             return address.endsWith(MARKER) && (!page.startsWith("https:") || address.startsWith("https:"));

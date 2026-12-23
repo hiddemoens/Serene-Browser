@@ -21,7 +21,7 @@ public class ZenDialogTest {
         ZenChrome ui = new ZenChrome(activity);
         ui.light = light;
         return new ZenDialog(activity, ui, light ? 0xff54365a : 0xffffc5ab,
-                new SpaceBackdrop(0, new int[0], light, false, null), false,
+                new SpaceBackdrop(0, new int[0], light, null), false,
                 R.drawable.ic_settings, "Settings");
     }
 

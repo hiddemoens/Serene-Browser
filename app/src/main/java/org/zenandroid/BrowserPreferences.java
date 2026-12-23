@@ -14,6 +14,7 @@ import org.mozilla.geckoview.GeckoSessionSettings;
 
 /** Device-local preferences. Desktop changes never overwrite phone display choices. */
 final class BrowserPreferences {
+    static final String MOBILE_VIEW = "mobileView";
     private final SharedPreferences prefs;
 
     BrowserPreferences(Context context) {
@@ -24,6 +25,10 @@ final class BrowserPreferences {
     boolean enabled(String key, boolean fallback) { return prefs.getBoolean(key, fallback); }
     void choose(String key, int index) { prefs.edit().putInt(key, index).apply(); }
     void enable(String key, boolean value) { prefs.edit().putBoolean(key, value).apply(); }
+
+    boolean mobileView() {
+        return enabled(MOBILE_VIEW, choice("workspaceSidebar") == 2);
+    }
 
     void loadHardwareShortcuts(HardwareShortcuts shortcuts) {
         shortcuts.read(prefs.getString("hardwareShortcuts", null));

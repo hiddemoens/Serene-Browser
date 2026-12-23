@@ -13,6 +13,12 @@ if (window === window.top && ["http:", "https:"].includes(location.protocol) &&
     started = true;
     const timeout = setTimeout(() => abort.abort(), 20000);
     try {
+      if (message.preview) {
+        if (!Array.isArray(message.urls) || message.urls.length !== 1) throw new Error("Invalid preview request");
+        const body = await zenPinPreview(message.preview, message.urls[0], abort.signal);
+        if (active) port.postMessage({responses: [body]});
+        return;
+      }
       if (!Array.isArray(message.urls) || message.urls.length < 1 || message.urls.length > 3) {
         throw new Error("Invalid request");
       }
@@ -70,8 +76,10 @@ if (window === window.top && ["http:", "https:"].includes(location.protocol) &&
       }
       if (active) port.postMessage({responses});
     } catch (error) {
-      if (active) port.postMessage({error: error.name === "AbortError"
-        ? "Live Folder refresh timed out. Try again." : error.message});
+      if (active) port.postMessage({error: message.preview
+        ? (abort.signal.aborted ? "Preview timed out. Try again."
+          : "Could not load the preview. Check your sign-in and access in this Container.")
+        : error.name === "AbortError" ? "Live Folder refresh timed out. Try again." : error.message});
     } finally {
       clearTimeout(timeout);
     }

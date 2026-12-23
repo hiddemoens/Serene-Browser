@@ -67,7 +67,7 @@ public class LoginPromptsTest {
             var sync = callConstructor(MozillaSync.class, from(Context.class, activity.getApplicationContext()));
             LoginPrompts prompts = new LoginPrompts(activity, title -> null, view -> {}, sync, active::get, url::get, title -> {
                 ZenSheet sheet = new ZenSheet(activity, ui, ZenChrome.TEXT,
-                        new SpaceBackdrop(0, new int[0], false, false, null), false, true,
+                        new SpaceBackdrop(0, new int[0], false, null), false, true,
                         new View(activity), title);
                 sheets.add(sheet);
                 return sheet;

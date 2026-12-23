@@ -37,4 +37,14 @@ public class BrowserPreferencesTest {
         prefs.choose("columns", 0);
         assertEquals(4, prefs.columns());
     }
+
+    @Test public void mobileViewDefaultsOffAndPreservesAnExplicitSidebarOptOut() {
+        var context = RuntimeEnvironment.getApplication();
+        var prefs = new BrowserPreferences(context);
+        assertFalse(prefs.mobileView());
+        prefs.choose("workspaceSidebar", 2);
+        assertTrue(prefs.mobileView());
+        prefs.enable(BrowserPreferences.MOBILE_VIEW, false);
+        assertFalse(new BrowserPreferences(context).mobileView());
+    }
 }

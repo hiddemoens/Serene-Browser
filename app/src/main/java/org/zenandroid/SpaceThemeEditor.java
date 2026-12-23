@@ -280,7 +280,7 @@ final class SpaceThemeEditor {
         }
         int[] gradient = gradient();
         int fallback = colorsChanged() ? spacePalette : palette;
-        preview.setBackground(new SpaceBackdrop(fallback, gradient, ui.light, false, texturePaint));
+        preview.setBackground(new SpaceBackdrop(fallback, gradient, ui.light, texturePaint));
         pad.showColors(gradient, COLORS[palette], selected, hsv);
         add.setEnabled(colors.size() < MAX_NEW_COLORS);
         remove.setEnabled(!colors.isEmpty());
