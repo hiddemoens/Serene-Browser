@@ -351,6 +351,11 @@ public final class BrowserActivity extends ComponentActivity {
         workspaceRow.setGravity(Gravity.TOP);
         workspaceViewport.addView(workspaceRow, new FrameLayout.LayoutParams(-1, -1));
         workspaceSidebar = ui.column();
+        workspaceSidebar.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View view, android.graphics.Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), ui.dp(18));
+            }
+        });
         workspaceSidebar.setVisibility(View.GONE);
         sidebarAddress = new FrameLayout(this);
         sidebarAddress.setPadding(ui.dp(17), 0, ui.dp(17), ui.dp(8));
@@ -2222,7 +2227,7 @@ public final class BrowserActivity extends ComponentActivity {
                 updateWorkspaceSidebar(null);
                 workspaceSidebar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             } else if (sidebarSwipeDirection == WorkspaceSidebar.Swipe.DOWN) {
-                workspaceSidebar.setBackground(ui.surface(PANEL, 18));
+                workspaceSidebar.setBackground(backdrop());
                 workspaceSidebar.setClipToOutline(true);
                 workspaceSidebar.setElevation(ui.dp(12));
             }
@@ -2381,7 +2386,7 @@ public final class BrowserActivity extends ComponentActivity {
             params.topMargin = ui.dp(FLOATING_SIDEBAR_TOP);
             params.bottomMargin = ui.dp(FLOATING_SIDEBAR_INSET);
             workspaceSidebar.setLayoutParams(params);
-            workspaceSidebar.setBackground(ui.surface(PANEL, 18));
+            workspaceSidebar.setBackground(backdrop());
         } else {
             workspaceSidebar.setLayoutParams(new LinearLayout.LayoutParams(width, -1));
             workspaceSidebar.setBackground(null);
