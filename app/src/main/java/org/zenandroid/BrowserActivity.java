@@ -2413,7 +2413,8 @@ public final class BrowserActivity extends ComponentActivity {
         header.addView(ui.icon(R.drawable.ic_settings, TEXT, "Settings", this::openSettings), square(48));
         host.addView(header, 0);
 
-        SpaceGestureFrame swipe = new SpaceGestureFrame();
+        boolean inSidebar = host == workspaceSidebar;
+        SpaceGestureFrame swipe = new SpaceGestureFrame(inSidebar);
         swipe.content = scrollBody(swipe, 17);
         ScrollView scroll = (ScrollView) swipe.content.getParent();
         scroll.setTag(space.id);
@@ -2439,13 +2440,13 @@ public final class BrowserActivity extends ComponentActivity {
             homeRefresh = refresh;
         }
         host.addView(swipe, new LinearLayout.LayoutParams(-1, 0, 1));
-        openTabsStart = populateSpace(swipe.content, space, tabs(), privateSpace != null, pageReturn);
+        openTabsStart = populateSpace(swipe.content, space, tabs(), privateSpace != null, pageReturn, inSidebar);
         addSpaceSwitcher(host, space, swipe);
         return (ScrollView) swipe.content.getParent();
     }
 
     private View populateSpace(LinearLayout list, Space space, SpaceTabs owner, boolean privateMode,
-                               PageReturn pageReturn) {
+                               PageReturn pageReturn, boolean inSidebar) {
         ArrayList<Shortcut> tiles = privateMode ? new ArrayList<>()
                 : store.essentials.getOrDefault(space.containerId, new ArrayList<>());
         LinearLayout heading = ui.row();
@@ -2486,12 +2487,15 @@ public final class BrowserActivity extends ComponentActivity {
         }
         if (hasPinnedTabs) addDivider(list, 8);
 
-        LinearLayout newTab = ui.row();
-        newTab.addView(ui.icon(R.drawable.ic_plus, TEXT, null, null), square(42));
-        newTab.addView(ui.title("New tab", 16), new LinearLayout.LayoutParams(0, -2, 1));
-        ui.action(newTab, TILE, 15, () -> startNewTab(space.containerId));
-        if (!privateMode) onLongPress(newTab, () -> chooseContainerId("New tab in Container", this::startNewTab));
-        list.addView(newTab, new LinearLayout.LayoutParams(-1, ui.dp(51)));
+        int openTabsIndex = list.getChildCount();
+        if (inSidebar) {
+            LinearLayout newTab = ui.row();
+            newTab.addView(ui.icon(R.drawable.ic_plus, TEXT, null, null), square(42));
+            newTab.addView(ui.title("New tab", 16), new LinearLayout.LayoutParams(0, -2, 1));
+            ui.action(newTab, TILE, 15, () -> startNewTab(space.containerId));
+            if (!privateMode) onLongPress(newTab, () -> chooseContainerId("New tab in Container", this::startNewTab));
+            list.addView(newTab, new LinearLayout.LayoutParams(-1, ui.dp(51)));
+        }
         if (owner != null && !owner.tabs.isEmpty()) {
             Map<String, Tab> visible = new LinkedHashMap<>();
             for (Tab tab : owner.tabs) {
@@ -2527,12 +2531,16 @@ public final class BrowserActivity extends ComponentActivity {
                 }
             }
         }
+        if (list.getChildCount() == openTabsIndex) {
+            // Keep a drop target for moving pinned tabs into an empty open-tab list.
+            list.addView(new View(this), new LinearLayout.LayoutParams(-1, ui.dp(2)));
+        }
         if (privateMode) {
             TextView privateHelp = ui.text("Swipe right to end this session and clear private site data.", 14, MUTED);
             privateHelp.setPadding(ui.dp(7), ui.dp(10), ui.dp(7), ui.dp(10));
             list.addView(privateHelp);
         }
-        return newTab;
+        return list.getChildAt(openTabsIndex);
     }
 
     private static final int SPACE_SWITCHER_HEIGHT = 24;
@@ -4166,6 +4174,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private final class SpaceGestureFrame extends FrameLayout {
+        private final boolean inSidebar;
         private final ViewConfiguration touch = ViewConfiguration.get(BrowserActivity.this);
         private final int slop = touch.getScaledTouchSlop();
         private LinearLayout content;
@@ -4188,8 +4197,9 @@ public final class BrowserActivity extends ComponentActivity {
         private int direction;
         private boolean verticalDrag;
 
-        SpaceGestureFrame() {
+        SpaceGestureFrame(boolean inSidebar) {
             super(BrowserActivity.this);
+            this.inSidebar = inSidebar;
             setClickable(true);
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
             setAccessibilityDelegate(new View.AccessibilityDelegate() {
@@ -4229,7 +4239,7 @@ public final class BrowserActivity extends ComponentActivity {
             overlay.setAlpha(0f);
             Space destination = target == null ? prefs.privateSpace("") : target;
             populateSpace(preview, destination, target == null ? null : sessions.get(target.id),
-                    target == null, null);
+                    target == null, null, inSidebar);
             if (root.getBackground() instanceof SpaceBackdrop source) {
                 backdropMorph = new SpaceBackdrop.Morph(source, backdrop(destination));
                 root.setBackground(backdropMorph);
