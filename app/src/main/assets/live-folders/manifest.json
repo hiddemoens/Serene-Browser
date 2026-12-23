@@ -1,0 +1,13 @@
+{
+  "manifest_version": 2,
+  "name": "Zen Android Live Folders",
+  "version": "1.0",
+  "browser_specific_settings": {"gecko": {"id": "live-folders@zenandroid.org"}},
+  "permissions": ["nativeMessaging", "nativeMessagingFromContent", "geckoViewAddons",
+    "http://*/*", "https://*/*"],
+  "content_scripts": [{
+    "matches": ["http://*/*", "https://*/*"],
+    "js": ["fetch.js"],
+    "run_at": "document_start"
+  }]
+}

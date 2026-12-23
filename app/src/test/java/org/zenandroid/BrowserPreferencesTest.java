@@ -31,4 +31,10 @@ public class BrowserPreferencesTest {
         restored.choose("palette." + space.id, 0);
         assertArrayEquals(space.gradient, restored.gradient(space));
     }
+
+    @Test public void essentialsDefaultToFourColumns() {
+        var prefs = new BrowserPreferences(RuntimeEnvironment.getApplication());
+        prefs.choose("columns", 0);
+        assertEquals(4, prefs.columns());
+    }
 }

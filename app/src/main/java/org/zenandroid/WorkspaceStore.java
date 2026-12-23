@@ -247,10 +247,26 @@ final class WorkspaceStore {
     boolean usesContainer(String id) {
         List<Shortcut> tiles = essentials.get(id);
         return spaces.stream().anyMatch(s -> s.containerId.equals(id) || s.pins.stream().anyMatch(t -> t.containerId().equals(id))
-                || s.pages.stream().anyMatch(t -> t.containerId().equals(id)))
+                || s.pages.stream().anyMatch(t -> t.containerId().equals(id))
+                || s.recentlyClosed.stream().anyMatch(t -> t.containerId().equals(id)))
                 || history.stream().anyMatch(t -> t.containerId().equals(id))
                 || bookmarks.stream().anyMatch(t -> t.containerId().equals(id))
                 || tiles != null && !tiles.isEmpty();
+    }
+
+    boolean removeSpace(Space space) {
+        int index = spaces.indexOf(space);
+        if (index < 0 || spaces.size() <= 1) return false;
+        spaces.remove(index);
+        if (active == space) active = spaces.get(Math.min(index, spaces.size() - 1));
+        return true;
+    }
+
+    boolean removeContainer(String id) {
+        if (DEFAULT_CONTAINER_ID.equals(id) || containers.size() <= 1 || usesContainer(id)) return false;
+        boolean removed = containers.removeIf(container -> container.id().equals(id));
+        if (removed) essentials.remove(id);
+        return removed;
     }
 
     String desktopBaseline(String uid) { return preferences.getString("desktopBaseline." + uid, "[]"); }

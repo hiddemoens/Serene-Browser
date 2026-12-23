@@ -2,12 +2,14 @@ package org.zenandroid;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Activity;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -32,6 +34,18 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public class BrowserBasicsTest {
+    @Test
+    @Config(sdk = {28, 35})
+    public void copiesSavedPasswordAsSensitiveClipboardContent() {
+        Context context = RuntimeEnvironment.getApplication();
+        BrowserActivity.copySavedPassword(context, "example password");
+
+        var clip = context.getSystemService(ClipboardManager.class).getPrimaryClip();
+        assertNotNull(clip);
+        assertEquals("example password", clip.getItemAt(0).getText().toString());
+        assertTrue(clip.getDescription().getExtras().getBoolean("android.content.extra.IS_SENSITIVE"));
+    }
+
     @Test public void acceptsSharedWebUrlsAndRejectsOtherText() {
         Intent share = new Intent(Intent.ACTION_SEND).setType("text/plain");
         assertEquals("https://example.test/a?b=c#d", BrowserActivity.sharedWebLink(
@@ -109,6 +123,34 @@ public class BrowserBasicsTest {
         assertEquals("saved navigation history", target.tabStates.get(live.id()));
         assertTrue(target.unloadedTabs.contains(live.id()));
         assertEquals(TabFolders.ROOT, target.folders.parent(pin.id()));
+    }
+
+    @Test public void deletingSpaceKeepsOneAndSelectsAnotherActiveSpace() {
+        var store = new WorkspaceStore(RuntimeEnvironment.getApplication()
+                .getSharedPreferences("deleteSpace", Context.MODE_PRIVATE));
+        var removed = store.active;
+        var remaining = new WorkspaceStore.Space("Other", removed.containerId, 1);
+        store.spaces.add(remaining);
+
+        assertTrue(store.removeSpace(removed));
+        assertEquals(List.of(remaining), store.spaces);
+        assertEquals(remaining, store.active);
+        assertFalse(store.removeSpace(remaining));
+        assertEquals(List.of(remaining), store.spaces);
+    }
+
+    @Test public void deletingContainerRequiresNoReferencesAndKeepsOne() {
+        var store = new WorkspaceStore(RuntimeEnvironment.getApplication()
+                .getSharedPreferences("deleteContainer", Context.MODE_PRIVATE));
+        var custom = new WorkspaceStore.Container("custom", "Custom");
+        store.containers.add(custom);
+        store.bookmarks.add(new WorkspaceStore.Shortcut("Bookmark", "https://example.test", custom.id()));
+
+        assertFalse(store.removeContainer(custom.id()));
+        store.bookmarks.clear();
+        assertTrue(store.removeContainer(custom.id()));
+        assertFalse(store.removeContainer(WorkspaceStore.DEFAULT_CONTAINER_ID));
+        assertEquals(1, store.containers.size());
     }
 
     @Test public void tabOrderPersistsWhenMovedAfterAndBeforeAnotherTab() {

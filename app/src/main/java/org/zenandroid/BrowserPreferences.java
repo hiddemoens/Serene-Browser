@@ -42,6 +42,11 @@ final class BrowserPreferences {
         prefs.edit().putString("privateSpaceTheme", space.theme == null ? null : space.theme.toString()).apply();
     }
 
+    void removeSpaceOverrides(WorkspaceStore.Space space) {
+        prefs.edit().remove("palette." + space.id).remove("texture." + space.id)
+                .remove("art." + space.id).apply();
+    }
+
     boolean light(Context context) {
         return switch (choice("theme")) {
             case 1 -> true;

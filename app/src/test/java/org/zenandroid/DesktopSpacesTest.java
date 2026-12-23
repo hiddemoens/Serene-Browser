@@ -259,6 +259,55 @@ public class DesktopSpacesTest {
         assertTrue(DesktopLayoutSync.plan(applied, baseline, index(echoed)).writes().isEmpty());
     }
 
+    @Test public void importsAndKeepsEssentialsPerContainerEvenWithoutPinnedFlag() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("essentialContainers", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        var server = index(DESKTOP);
+        var layout = server.get("layout").getJSONObject("data").getJSONObject("essentials");
+        var work = new JSONArray();
+        for (int i = 0; i < 7; i++) {
+            String id = "work-" + i;
+            var tab = new JSONObject(server.get("t").toString()).put("id", id);
+            tab.getJSONObject("data").put("tabId", id).put("title", id).put("containerGuid", "other")
+                    .remove("pinned");
+            server.put(id, tab);
+            work.put(id);
+        }
+        layout.put("other", work);
+        String raw = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(store, raw, "one");
+        store = new WorkspaceStore(prefs);
+        assertEquals(1, store.essentialsFor("desktop:one:builtin-2").size());
+        assertEquals(7, store.essentialsFor("desktop:one:other").size());
+        assertEquals("work-6", store.essentialsFor("desktop:one:other").get(6).title());
+        var captured = DesktopLayoutSync.capture(store, "one");
+        var baseline = DesktopLayoutSync.baseline(captured, raw);
+        assertTrue(DesktopLayoutSync.plan(captured, baseline, server).writes().isEmpty());
+    }
+
+    @Test public void importsNewDesktopEssentialWithFragmentWithoutLosingPhoneEdits() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("newEssential", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        DesktopSpaces.merge(store, DESKTOP, "one");
+        var baseline = DesktopLayoutSync.baseline(DesktopLayoutSync.capture(store, "one"), DESKTOP);
+        var server = index(DESKTOP);
+        var remote = new JSONObject(server.get("t").toString()).put("id", "remote");
+        remote.getJSONObject("data").put("tabId", "remote").put("url", "https://example.net/#soundboard");
+        server.put("remote", remote);
+        server.get("layout").getJSONObject("data").getJSONObject("essentials")
+                .getJSONArray("builtin-2").put("remote");
+        var phone = new WorkspaceStore.Shortcut("Phone", "https://phone.example.org", store.active.containerId);
+        store.essentialsFor(store.active.containerId).add(phone);
+        var sent = DesktopLayoutSync.capture(store, "one");
+        String echoed = apply(server, DesktopLayoutSync.plan(sent, baseline, server));
+        DesktopSpaces.merge(store, echoed, "one", DesktopLayoutSync.syncedIds(sent, echoed));
+        var urls = store.essentialsFor(store.active.containerId).stream()
+                .map(WorkspaceStore.Shortcut::url).collect(java.util.stream.Collectors.toList());
+        assertTrue(urls.contains("https://example.net/#soundboard"));
+        assertTrue(urls.contains(phone.url()));
+        assertEquals(3, urls.size());
+    }
+
     @Test public void twoWaySyncKeepsAndroidContainerIdsAndDesktopOnlyFields() throws Exception {
         var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("roundTrip", Context.MODE_PRIVATE);
         WorkspaceStore store = new WorkspaceStore(prefs);
@@ -311,7 +360,7 @@ public class DesktopSpacesTest {
         var space = store.active;
         var children = space.folders.children(space.pins);
         assertEquals(List.of(prefix + "root-pin", prefix + "outer"), children.get(TabFolders.ROOT));
-        assertEquals(List.of(prefix + "inner"), children.get(prefix + "outer"));
+        assertEquals(List.of(prefix + "inner", prefix + "live"), children.get(prefix + "outer"));
         assertEquals(List.of(prefix + "nested-pin"), children.get(prefix + "inner"));
 
         space.folders.expanded.add(prefix + "outer");
@@ -346,7 +395,7 @@ public class DesktopSpacesTest {
         assertEquals(folder, applied.get("nested-pin").getJSONObject("data").getString("folderId"));
         assertEquals("outer", applied.get(folder).getJSONObject("data").getString("parentFolderId"));
         assertEquals("[\"nested-pin\"]", applied.get(folder).getJSONObject("data").getJSONArray("children").toString());
-        assertEquals(new JSONArray().put(folder).put("live").toString(),
+        assertEquals(new JSONArray().put("live").put(folder).toString(),
                 applied.get("outer").getJSONObject("data").getJSONArray("children").toString());
 
         DesktopSpaces.merge(store, echoed, "one", DesktopLayoutSync.syncedIds(sent, echoed));
@@ -368,7 +417,7 @@ public class DesktopSpacesTest {
         assertFalse(applied.get("inner").optBoolean("deleted"));
         assertEquals("outer", applied.get("nested-pin").getJSONObject("data").getString("folderId"));
         assertEquals("inner", applied.get("remote-pin").getJSONObject("data").getString("folderId"));
-        assertEquals("[\"inner\",\"live\",\"nested-pin\"]",
+        assertEquals("[\"inner\",\"nested-pin\",\"live\"]",
                 applied.get("outer").getJSONObject("data").getJSONArray("children").toString());
     }
 
@@ -381,6 +430,96 @@ public class DesktopSpacesTest {
         server.put("root-pin", pinned("root-pin", JSONObject.NULL));
         server.put("nested-pin", pinned("nested-pin", "inner"));
         return server;
+    }
+
+    @Test public void liveFolderSourcesRoundTripWithoutPublishingGeneratedTabs() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("liveFolderSync", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        store.syncSpaceTabs(true);
+        var server = folderSnapshot();
+        var config = LiveFolders.rssConfig("https://news.test/rss");
+        config.getJSONObject("state").put("lastFetched", 123).put("lastErrorId", "device-only");
+        server.get("live").getJSONObject("data").put("live", config);
+        String downloaded = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(store, downloaded, "one");
+        store = new WorkspaceStore(prefs);
+        String localId = "desktop:one:live";
+        assertEquals(config.toString(), store.active.folders.folders.get(localId).live().toString());
+        var captured = DesktopLayoutSync.capture(store, "one");
+        var source = captured.records().get("live").getJSONObject("data").getJSONObject("live").getJSONObject("state");
+        assertFalse(source.has("lastFetched"));
+        assertFalse(source.has("lastErrorId"));
+        assertTrue(DesktopLayoutSync.plan(captured, DesktopLayoutSync.baseline(captured, downloaded), server).writes().isEmpty());
+        var baseline = DesktopLayoutSync.baseline(captured, downloaded);
+        store.active.folders.folders.get(localId).live().getJSONObject("state").put("maxItems", 25);
+        var plan = DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, server);
+        var written = plan.writes().stream().filter(record -> "live".equals(record.optString("id"))).findFirst().orElseThrow();
+        assertEquals(25, written.getJSONObject("data").getJSONObject("live").getJSONObject("state").getInt("maxItems"));
+
+        String generated = LiveFolders.itemId(localId, "article-one");
+        store.active.pages.add(new WorkspaceStore.Shortcut(generated, "Article", "https://news.test/article",
+                store.active.containerId));
+        captured = DesktopLayoutSync.capture(store, "one");
+        assertFalse(captured.records().containsKey(generated));
+        assertFalse(captured.json().toString().contains(generated));
+        store.active.pages.set(0, new WorkspaceStore.Shortcut("kept-article", "Article", "https://news.test/article",
+                store.active.containerId));
+        assertTrue(DesktopLayoutSync.capture(store, "one").records().containsKey("kept-article"));
+    }
+
+    @Test public void liveFolderEditsPreserveConcurrentDesktopSourceChangesAndUnknownProviders() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("liveFolderConflict", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        var server = folderSnapshot();
+        var config = LiveFolders.rssConfig("https://news.test/rss");
+        server.get("live").getJSONObject("data").put("live", config);
+        String downloaded = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(store, downloaded, "one");
+        var captured = DesktopLayoutSync.capture(store, "one");
+        var baseline = DesktopLayoutSync.baseline(captured, downloaded);
+        var folder = store.active.folders.folders.get("desktop:one:live");
+        var edited = new JSONObject(folder.live().toString());
+        edited.getJSONObject("state").put("maxItems", 25);
+        store.active.folders.folders.put(folder.id(), new TabFolders.Folder(folder.id(), "Reading", folder.icon(), edited));
+        var plan = DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, server);
+        var result = index(apply(server, plan)).get("live").getJSONObject("data");
+        assertEquals(25, result.getJSONObject("live").getJSONObject("state").getInt("maxItems"));
+        assertEquals("Reading", result.getString("name"));
+
+        server.get("live").getJSONObject("data").getJSONObject("live").getJSONObject("state").put("maxItems", 50);
+        plan = DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, server);
+        result = index(apply(server, plan)).get("live").getJSONObject("data");
+        assertEquals(50, result.getJSONObject("live").getJSONObject("state").getInt("maxItems"));
+        assertEquals("Reading", result.getString("name"));
+
+        var unknown = new JSONObject().put("type", "future-provider")
+                .put("state", new JSONObject().put("custom", "preserve me"));
+        server.get("live").getJSONObject("data").put("live", unknown);
+        downloaded = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(store, downloaded, "one");
+        store = new WorkspaceStore(prefs);
+        assertEquals(unknown.toString(), store.active.folders.folders.get(folder.id()).live().toString());
+        captured = DesktopLayoutSync.capture(store, "one");
+        assertTrue(DesktopLayoutSync.plan(captured, DesktopLayoutSync.baseline(captured, downloaded), server).writes().isEmpty());
+    }
+
+    @Test public void deletingLiveFolderDoesNotEraseConcurrentDesktopSourceEdits() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("liveFolderDeleteConflict", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        var server = folderSnapshot();
+        server.get("live").getJSONObject("data").put("live", LiveFolders.rssConfig("https://news.test/feed"));
+        String downloaded = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(store, downloaded, "one");
+        var baseline = DesktopLayoutSync.baseline(DesktopLayoutSync.capture(store, "one"), downloaded);
+        store.active.folders.remove("desktop:one:live");
+        server.get("live").getJSONObject("data").getJSONObject("live").getJSONObject("state")
+                .put("url", "https://news.test/new-feed");
+        var plan = DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, server);
+        var result = index(apply(server, plan)).get("live");
+        assertFalse(result.optBoolean("deleted"));
+        assertEquals("https://news.test/new-feed",
+                result.getJSONObject("data").getJSONObject("live").getJSONObject("state").getString("url"));
+        assertTrue(server.get("outer").getJSONObject("data").getJSONArray("children").toString().contains("live"));
     }
 
     private static JSONObject folder(String id, Object parent, JSONArray children, Object live) throws Exception {
@@ -556,6 +695,112 @@ public class DesktopSpacesTest {
         assertFalse(DesktopLayoutSync.capture(store, "another-account").records().containsKey(ordinary.id()));
     }
 
+    @Test public void deletingSyncedSpaceRemovesUnchangedPinsAndFoldersOnDesktop() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("deleteSyncedSpace", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        var server = index(DESKTOP);
+        server.get("p").getJSONObject("data").getJSONArray("children").put("folder");
+        server.put("folder", folder("folder", JSONObject.NULL, new JSONArray(), JSONObject.NULL));
+        server.put("pin", pinned("pin", JSONObject.NULL));
+        server.get("p").getJSONObject("data").getJSONArray("children").put("pin");
+        String downloaded = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(store, downloaded, "one");
+        var baseline = DesktopLayoutSync.baseline(DesktopLayoutSync.capture(store, "one"), downloaded);
+
+        WorkspaceStore.Space personal = store.spaces.stream()
+                .filter(space -> "desktop:one:p".equals(space.id)).findFirst().orElseThrow();
+        assertTrue(store.removeSpace(personal));
+
+        var plan = DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, server);
+        var deleted = new java.util.HashSet<String>();
+        for (JSONObject write : plan.writes()) if (write.optBoolean("deleted")) deleted.add(write.getString("id"));
+        assertTrue(deleted.contains("p"));
+        assertTrue(deleted.contains("pin"));
+        assertTrue(deleted.contains("folder"));
+        assertFalse(deleted.contains("t"));
+    }
+
+    @Test public void deletingSpaceKeepsConcurrentDesktopChangesAndItsLayoutPosition() throws Exception {
+        for (String change : List.of("rename", "navigate", "new-tab", "folder-source", "split")) {
+            var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("spaceDeleteConflict." + change,
+                    Context.MODE_PRIVATE);
+            var store = new WorkspaceStore(prefs);
+            var server = index(DESKTOP);
+            server.get("p").getJSONObject("data").getJSONArray("children").put("pin").put("live");
+            server.put("pin", pinned("pin", JSONObject.NULL));
+            server.put("live", folder("live", JSONObject.NULL, new JSONArray(),
+                    LiveFolders.rssConfig("https://news.test/feed")));
+            String downloaded = new JSONArray(server.values()).toString();
+            DesktopSpaces.merge(store, downloaded, "one");
+            var baseline = DesktopLayoutSync.baseline(DesktopLayoutSync.capture(store, "one"), downloaded);
+            assertTrue(store.removeSpace(store.active));
+            switch (change) {
+                case "rename" -> server.get("p").getJSONObject("data").put("name", "Renamed on desktop");
+                case "navigate" -> server.get("pin").getJSONObject("data").put("url", "https://pin.example.org/new");
+                case "new-tab" -> {
+                    server.put("added", pinned("added", JSONObject.NULL));
+                    server.get("p").getJSONObject("data").getJSONArray("children").put("added");
+                }
+                case "folder-source" -> server.get("live").getJSONObject("data").getJSONObject("live")
+                        .getJSONObject("state").put("url", "https://news.test/new-feed");
+                case "split" -> {
+                    server.put("split", new JSONObject().put("id", "split").put("kind", "split")
+                            .put("data", new JSONObject().put("workspaceUuid", "p")
+                                    .put("tabs", new JSONArray().put("pin"))));
+                    server.get("p").getJSONObject("data").getJSONArray("children").put("split");
+                }
+            }
+            var result = index(apply(server,
+                    DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, server)));
+            assertFalse(change, result.get("p").optBoolean("deleted"));
+            assertFalse(change, result.get("pin").optBoolean("deleted"));
+            assertFalse(change, result.get("live").optBoolean("deleted"));
+            assertTrue(change, result.get("layout").getJSONObject("data").getJSONArray("spaces").toString().contains("\"p\""));
+        }
+    }
+
+    @Test public void deletingSpaceDoesNotEraseUnsyncedDesktopOrdinaryTabs() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("spaceDeleteUnsyncedTabs", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        var server = ordinarySnapshot();
+        String downloaded = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(store, downloaded, "one");
+        var baseline = DesktopLayoutSync.baseline(DesktopLayoutSync.capture(store, "one"), downloaded);
+        assertTrue(store.removeSpace(store.active));
+        var result = index(apply(server,
+                DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, server)));
+        assertFalse(result.get("p").optBoolean("deleted"));
+        assertFalse(result.get("first").optBoolean("deleted"));
+        assertTrue(result.get("layout").getJSONObject("data").getJSONArray("spaces").toString().contains("\"p\""));
+    }
+
+    @Test public void deletingUnusedSyncedContainerPublishesTombstoneUnlessDesktopStillUsesIt() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("deleteSyncedContainer", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        var container = new WorkspaceStore.Container("desktop:one:custom", "Custom", "", "");
+        store.containers.add(container);
+        var remoteContainer = new JSONObject().put("id", "custom").put("kind", "container")
+                .put("data", new JSONObject().put("name", "Custom").put("icon", "").put("color", ""));
+        var remote = new LinkedHashMap<String, JSONObject>();
+        remote.put("custom", remoteContainer);
+        var remoteLayout = new JSONObject().put("id", "layout").put("kind", "layout")
+                .put("data", new JSONObject().put("spaces", new JSONArray()).put("essentials", new JSONObject()));
+        remote.put("layout", remoteLayout);
+        var baseline = DesktopLayoutSync.baseline(DesktopLayoutSync.capture(store, "one"),
+                new JSONArray().put(remoteContainer).put(remoteLayout).toString());
+
+        assertTrue(store.removeContainer(container.id()));
+        var plan = DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, remote);
+        assertTrue(plan.writes().stream().anyMatch(item -> "custom".equals(item.optString("id"))
+                && item.optBoolean("deleted")));
+
+        remote.put("new-space", new JSONObject().put("id", "new-space").put("kind", "space")
+                .put("data", new JSONObject().put("containerGuid", "custom")));
+        plan = DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, remote);
+        assertFalse(plan.writes().stream().anyMatch(item -> "custom".equals(item.optString("id"))
+                && item.optBoolean("deleted")));
+    }
+
     @Test public void normalTabMovesAndClosesSyncWithoutOverwritingConcurrentDesktopMoves() throws Exception {
         var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("ordinaryMove", Context.MODE_PRIVATE);
         var store = new WorkspaceStore(prefs);
@@ -612,6 +857,24 @@ public class DesktopSpacesTest {
         assertEquals(List.of(local), source.pages);
         assertEquals(1, store.spaces.get(1).pages.size());
         assertEquals(1, new WorkspaceStore(prefs).spaces.get(1).pages.size());
+    }
+
+    @Test public void closingOrdinaryTabDoesNotDeleteConcurrentDesktopNavigation() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("ordinaryCloseConflict", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        store.syncSpaceTabs(true);
+        var server = ordinarySnapshot();
+        String downloaded = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(store, downloaded, "one");
+        var baseline = DesktopLayoutSync.baseline(DesktopLayoutSync.capture(store, "one"), downloaded);
+        store.active.pages.removeIf(page -> page.id().equals("desktop:one:first"));
+        server.get("first").getJSONObject("data").put("url", "https://first.example.org/new")
+                .put("title", "Navigated on desktop");
+        var plan = DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, server);
+        var result = index(apply(server, plan));
+        assertFalse(result.get("first").optBoolean("deleted"));
+        assertEquals("https://first.example.org/new", result.get("first").getJSONObject("data").getString("url"));
+        assertTrue(result.get("p").getJSONObject("data").getJSONArray("children").toString().contains("first"));
     }
 
     @Test public void pausingOrdinarySyncDoesNotDeleteRemoteTabsOrTheirSidebarPositions() throws Exception {

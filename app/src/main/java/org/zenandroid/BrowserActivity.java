@@ -210,6 +210,8 @@ public final class BrowserActivity extends ComponentActivity {
     private ImageView spaceButton;
     private View pageMenu;
     private SiteIcons siteIcons;
+    private LiveFolderLoader liveFolders;
+    private final Map<String, Runnable> liveFolderViews = new HashMap<>();
     private MozillaSync sync;
     private AppUpdates updates;
     private AccountLogin login;
@@ -252,6 +254,12 @@ public final class BrowserActivity extends ComponentActivity {
         runtime = ((ZenApplication) getApplication()).getRuntime();
         prefs.applyRuntime(runtime);
         siteIcons = new SiteIcons(this, runtime);
+        liveFolders = new LiveFolderLoader(store, getSharedPreferences("liveFolders", MODE_PRIVATE), runtime,
+                (space, folder) -> {
+                    reconcileLiveFolderTabs(space, folder);
+                    Runnable update = liveFolderViews.get(space.id + "/" + folder.id());
+                    if (update != null) update.run();
+                });
         sync = MozillaSync.get(this);
         websiteDownloads = new WebsiteDownloads(this, this::toast, this::updateDownloads);
         websitePermissions = new WebsitePermissions(this, this::activeWebsiteSession,
@@ -1165,6 +1173,7 @@ public final class BrowserActivity extends ComponentActivity {
         else ((ZenApplication) getApplication()).refreshWebsitePush();
         if (privateSpace == null) updates.start(prefs.enabled("updateChecks", true));
         foreground = true;
+        liveFolders.setActive(privateSpace == null);
         if (firstStart || changesPending || System.currentTimeMillis() - sync.getLastSync() >= 300000L)
             scheduleSync(1500L);
         firstStart = false;
@@ -1201,6 +1210,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     @Override protected void onStop() {
         foreground = false;
+        liveFolders.setActive(false);
         if (pageMorph != null) pageMorph.cancel();
         if (searchBarMorph != null) searchBarMorph.cancel();
         dismissLinkPreview();
@@ -1248,6 +1258,9 @@ public final class BrowserActivity extends ComponentActivity {
         browser.resetPull();
         closeFinder();
         screen = next;
+        liveFolderViews.clear();
+        reconcileLiveFolderOwnership();
+        liveFolders.setActive(foreground && privateSpace == null);
         int color = accent();
         if (next != Screen.PAGE) {
             root.setBackground(backdrop(next == Screen.SPACE
@@ -1393,9 +1406,9 @@ public final class BrowserActivity extends ComponentActivity {
         }
         if (!tiles.isEmpty()) addEssentials(list, space, tiles, owner, pageReturn);
         addDivider(list, 12);
-        if (!privateMode) addPinnedTabs(list, space);
-        if (!space.pins.isEmpty() || !space.folders.folders.isEmpty()) {
-            if (!privateMode) {
+        boolean hasPinnedTabs = !space.pins.isEmpty() || !space.folders.folders.isEmpty();
+        if (!privateMode) {
+            if (hasPinnedTabs) {
                 ImageView pin = ui.icon(R.drawable.ic_pin, MUTED, null, null);
                 pin.setScaleType(ImageView.ScaleType.FIT_CENTER);
                 LinearLayout.LayoutParams marker = new LinearLayout.LayoutParams(ui.dp(12), ui.dp(12));
@@ -1403,8 +1416,9 @@ public final class BrowserActivity extends ComponentActivity {
                 marker.setMarginEnd(ui.dp(8));
                 list.addView(pin, marker);
             }
-            addDivider(list, privateMode ? 8 : 2);
+            addPinnedTabs(list, space);
         }
+        if (hasPinnedTabs) addDivider(list, 8);
 
         LinearLayout newTab = ui.row();
         newTab.addView(ui.icon(R.drawable.ic_plus, TEXT, null, null), square(42));
@@ -1414,11 +1428,13 @@ public final class BrowserActivity extends ComponentActivity {
         list.addView(newTab, new LinearLayout.LayoutParams(-1, ui.dp(51)));
         if (owner != null && !owner.tabs.isEmpty()) {
             for (Tab tab : owner.tabs) {
-                if (isWebUrl(tab.url) && !tab.hasTile(tiles)) addTab(list, tab, space, owner, privateMode, pageReturn);
+                if (isWebUrl(tab.url) && !tab.hasTile(tiles) && !LiveFolders.generated(tab.id))
+                    addTab(list, tab, space, owner, privateMode, pageReturn);
             }
         } else {
             for (Shortcut page : space.pages) {
-                if (isWebUrl(page.url()) && tiles.stream().noneMatch(tile -> tile.id().equals(page.id()))) {
+                if (isWebUrl(page.url()) && !LiveFolders.generated(page.id())
+                        && tiles.stream().noneMatch(tile -> tile.id().equals(page.id()))) {
                     list.addView(settingRow(siteIcon(page.url(), page.title(), 22, null), page.title(), null,
                             () -> {}, ui.icon(R.drawable.ic_close, MUTED, null, null)));
                 }
@@ -2173,6 +2189,10 @@ public final class BrowserActivity extends ComponentActivity {
         Space space = drag.space();
         if (essential && !space.containerId.equals(item.containerId())) return;
         if (!essential && !folder.isEmpty() && !space.folders.folders.containsKey(folder)) return;
+        if (!essential && !folder.isEmpty() && space.folders.folders.get(folder).live() != null) {
+            toast("Live Folder contents are managed by their source");
+            return;
+        }
         if (drag.essential() && essential) return;
         Tab tab = existingDragTab(drag);
         ArrayList<Shortcut> target = essential ? store.essentialsFor(item.containerId()) : space.pins;
@@ -2249,6 +2269,10 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void addTabFolder(LinearLayout list, Space space, TabFolders.Folder folder, boolean expanded, int depth) {
+        if (folder.live() != null) {
+            addLiveFolder(list, space, folder, expanded, depth);
+            return;
+        }
         View icon = folder.icon().isEmpty() ? ui.icon(R.drawable.zen_picker_folder, accent(), null, null)
                 : spaceImage(folder.icon(), false, accent());
         View caret = ui.icon(expanded ? R.drawable.ic_down : R.drawable.ic_next, MUTED, null, null);
@@ -2278,15 +2302,47 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void createTabFolder(Space space, String parent) {
-        askName("New tab folder", "", name -> {
+        popup(R.drawable.zen_picker_folder, "New folder")
+                .icons(R.drawable.zen_picker_folder, R.drawable.zen_picker_logo_rss,
+                        R.drawable.zen_picker_logo_github, R.drawable.zen_picker_logo_github)
+                .setItems(new String[]{"Tab folder", "RSS Live Folder", "GitHub issues", "GitHub pull requests"},
+                        (dialog, index) -> {
+                            if (index == 1) promptLiveFeed(space, parent);
+                            else nameTabFolder(space, parent, index == 0 ? null : LiveFolders.githubConfig(index == 3),
+                                    index == 0 ? "" : index == 2 ? "GitHub issues" : "GitHub pull requests");
+                        }).show();
+    }
+
+    private void nameTabFolder(Space space, String parent, org.json.JSONObject config, String initial) {
+        askName(config == null ? "New tab folder" : "New Live Folder", initial, name -> {
             if (!store.spaces.contains(space) || (!parent.isEmpty() && !space.folders.folders.containsKey(parent))) return;
-            space.folders.add(name, parent, space.pins);
+            if (!parent.isEmpty() && space.folders.folders.get(parent).live() != null) {
+                toast("Live Folders cannot contain manually added folders");
+                return;
+            }
+            space.folders.add(name, parent, space.pins, config);
             if (!parent.isEmpty()) space.folders.expanded.add(parent);
             saveAndRefresh();
         });
     }
 
+    private void promptLiveFeed(Space space, String parent) {
+        popup(R.drawable.zen_picker_logo_rss, "RSS feed address")
+                .input("", true, "Next", address -> {
+                    try {
+                        var config = LiveFolders.rssConfig(address);
+                        nameTabFolder(space, parent, config, LiveFolders.webAddress(address).getHost());
+                    } catch (java.io.IOException invalid) {
+                        toast(invalid.getMessage());
+                    }
+                }).show();
+    }
+
     private void editTabFolder(Space space, TabFolders.Folder folder) {
+        if (folder.live() != null) {
+            editLiveFolder(space, folder);
+            return;
+        }
         popup(R.drawable.zen_picker_folder, folder.name())
                 .icons(R.drawable.ic_type, R.drawable.ic_plus, R.drawable.zen_picker_folder,
                         R.drawable.ic_pin, R.drawable.ic_trash)
@@ -2297,7 +2353,8 @@ public final class BrowserActivity extends ComponentActivity {
                                 case 0 -> askName("Rename folder", folder.name(), name -> {
                                     var current = space.folders.folders.get(folder.id());
                                     if (current == null) return;
-                                    space.folders.folders.put(folder.id(), new TabFolders.Folder(folder.id(), name, current.icon()));
+                                    space.folders.folders.put(folder.id(),
+                                            new TabFolders.Folder(folder.id(), name, current.icon(), current.live()));
                                     saveAndRefresh();
                                 });
                                 case 1 -> createTabFolder(space, folder.id());
@@ -2322,7 +2379,7 @@ public final class BrowserActivity extends ComponentActivity {
         destinations.add(TabFolders.ROOT);
         labels.add("Top level in " + space.name);
         for (TabFolders.Folder folder : space.folders.folders.values()) {
-            if (!space.folders.contains(id, folder.id())) {
+            if (folder.live() == null && !space.folders.contains(id, folder.id())) {
                 destinations.add(folder.id());
                 var path = new ArrayDeque<String>();
                 for (String parent = folder.id(); !parent.isEmpty(); parent = space.folders.parent(parent)) {
@@ -2337,11 +2394,327 @@ public final class BrowserActivity extends ComponentActivity {
                             String parent = destinations.get(index);
                             if (parent.equals(space.folders.parent(id)) || space.folders.contains(id, parent)
                                     || (!parent.isEmpty() && !space.folders.folders.containsKey(parent))) return;
+                            if (!parent.isEmpty() && space.folders.folders.get(parent).live() != null) {
+                                toast("Live Folder contents are managed by their source");
+                                return;
+                            }
                             if (!space.folders.folders.containsKey(id)
                                     && space.pins.stream().noneMatch(pin -> pin.id().equals(id))) return;
                             space.folders.move(id, parent);
                             saveAndRefresh();
                         }).show();
+    }
+
+    private void addLiveFolder(LinearLayout list, Space space, TabFolders.Folder folder, boolean expanded, int depth) {
+        boolean rss = "rss".equals(folder.live().optString("type"));
+        View mark = folder.icon().isEmpty()
+                ? ui.icon(rss ? R.drawable.zen_picker_logo_rss : R.drawable.zen_picker_logo_github, accent(), null, null)
+                : spaceImage(folder.icon(), false, accent());
+        View caret = ui.icon(expanded ? R.drawable.ic_down : R.drawable.ic_next, MUTED, null, null);
+        LinearLayout row = settingRow(mark, folder.name(), "Live Folder", withHaptic(() -> {
+            if (!space.folders.expanded.remove(folder.id())) space.folders.expanded.add(folder.id());
+            store.save();
+            int scrollY = ((View) list.getParent()).getScrollY();
+            show(Screen.SPACE);
+            if (chromePage.findViewWithTag(space.id) instanceof ScrollView scroll)
+                scroll.post(() -> scroll.scrollTo(0, scrollY));
+        }), caret);
+        row.setMinimumHeight(ui.dp(67));
+        ViewCompat.setStateDescription(row, expanded ? "Expanded Live Folder" : "Collapsed Live Folder");
+        onLongPress(row, () -> editLiveFolder(space, folder));
+        LinearLayout.LayoutParams rowSize = new LinearLayout.LayoutParams(-1, -2);
+        rowSize.setMarginStart(ui.dp(14 * Math.min(depth, 5)));
+        list.addView(row, rowSize);
+        LinearLayout entries = ui.column();
+        list.addView(entries);
+        TextView status = (TextView) ((LinearLayout) row.getChildAt(1)).getChildAt(1);
+        status.setMaxLines(3);
+        status.setEllipsize(TextUtils.TruncateAt.END);
+        Runnable update = () -> {
+            LiveFolderLoader.State state = liveFolders.state(space, folder);
+            String description;
+            if (state.loading) description = "Refreshing...";
+            else if (state.error != null) description = state.error;
+            else if (state.successful != 0) description = state.visible().size() + " items · Updated "
+                    + android.text.format.DateUtils.getRelativeTimeSpanString(state.successful,
+                    System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS);
+            else description = "Live Folder · Not refreshed yet";
+            status.setText(description);
+            row.setContentDescription(folder.name() + ", " + description);
+            entries.removeAllViews();
+            if (!expanded) return;
+            for (var item : state.visible()) {
+                LinearLayout entry = settingRow(siteIcon(item.url(), item.title(), 22, null), item.title(),
+                        item.subtitle().isEmpty() ? null : item.subtitle(),
+                        () -> openLiveFolderItem(space, folder, item, false), null);
+                onLongPress(entry, () -> popup(R.drawable.zen_picker_folder, item.title())
+                        .setItems(new String[]{"Open", "Keep as regular tab", "Dismiss"}, (dialog, index) -> {
+                            if (index < 2) openLiveFolderItem(space, folder, item, index == 1);
+                            else {
+                                Tab tab = tabsFor(space).tabs.stream()
+                                        .filter(open -> open.id.equals(LiveFolders.itemId(folder.id(), item.id())))
+                                        .findFirst().orElse(null);
+                                if (tab != null) closeTab(tab);
+                                liveFolders.dismiss(space, folder, item.id());
+                            }
+                        }).show());
+                addPinnedRow(entries, entry, depth + 1);
+            }
+            if (state.visible().isEmpty() && !state.loading) {
+                TextView empty = ui.text(state.error == null ? "No items to show" : "Previous entries are kept on refresh errors",
+                        13, MUTED);
+                empty.setPadding(ui.dp(20 + 14 * Math.min(depth, 5)), ui.dp(8), ui.dp(8), ui.dp(8));
+                entries.addView(empty);
+            }
+            entries.addView(settingRow(R.drawable.ic_refresh, "Refresh now", null,
+                    () -> liveFolders.refresh(space, folder), null));
+            if (state.error != null) entries.addView(settingRow(R.drawable.ic_next,
+                    rss ? "Open feed source" : "Open GitHub / sign in", store.containerName(space.containerId),
+                    () -> openLiveFolderSource(space, folder)));
+        };
+        liveFolderViews.put(space.id + "/" + folder.id(), update);
+        update.run();
+    }
+
+    private void openLiveFolderItem(Space space, TabFolders.Folder folder, LiveFolders.Item item, boolean keep) {
+        if (currentSpace() != space || !space.folders.folders.containsKey(folder.id())) {
+            toast("The Live Folder is no longer available");
+            return;
+        }
+        String id = LiveFolders.itemId(folder.id(), item.id());
+        SpaceTabs owner = tabsFor(space);
+        Tab tab = owner.tabs.stream().filter(open -> open.id.equals(id)).findFirst().orElse(null);
+        if (tab == null) {
+            tab = createTab(space, item.url(), space.containerId);
+            tab.id = id;
+            tab.title = item.title();
+            owner.tabs.add(tab);
+        }
+        if (keep) {
+            tab.id = UUID.randomUUID().toString();
+            liveFolders.dismiss(space, folder, item.id());
+        }
+        select(tab);
+        snapshotTabs();
+        scheduleChanges();
+        show(Screen.PAGE);
+    }
+
+    private void openLiveFolderSource(Space space, TabFolders.Folder folder) {
+        try {
+            if (currentSpace() != space) { toast("Switch to this Space to open its source"); return; }
+            String address = "github".equals(folder.live().optString("type")) ? "https://github.com/"
+                    : LiveFolders.state(folder.live()).optString("url");
+            openTab(LiveFolders.webAddress(address).toString(), space.containerId);
+            show(Screen.PAGE);
+        } catch (java.io.IOException invalid) {
+            toast(invalid.getMessage());
+        }
+    }
+
+    private void editLiveFolder(Space space, TabFolders.Folder folder) {
+        popup(R.drawable.zen_picker_folder, folder.name())
+                .setItems(new String[]{"Refresh now", "Source options", "Refresh interval", "Open source / sign in",
+                        "Rename", "Move to folder", "Move to front", "Restore dismissed items", "Remove Live Folder"},
+                        (dialog, index) -> {
+                            if (!space.folders.folders.containsKey(folder.id())) {
+                                toast("This Live Folder no longer exists");
+                                return;
+                            }
+                            switch (index) {
+                                case 0 -> liveFolders.refresh(space, folder);
+                                case 1 -> editLiveFolderSource(space, folder);
+                                case 2 -> popup(R.drawable.ic_refresh, "Refresh interval")
+                                        .setItems(new String[]{"15 minutes", "30 minutes", "1 hour", "2 hours", "4 hours", "8 hours"},
+                                                (choice, selected) -> updateLiveFolder(space, folder, config ->
+                                                        LiveFolders.state(config).put("interval",
+                                                                new long[]{15, 30, 60, 120, 240, 480}[selected] * 60000L))).show();
+                                case 3 -> openLiveFolderSource(space, folder);
+                                case 4 -> askName("Rename Live Folder", folder.name(), name -> {
+                                    var current = space.folders.folders.get(folder.id());
+                                    if (current == null) { toast("This Live Folder no longer exists"); return; }
+                                    space.folders.folders.put(folder.id(),
+                                            new TabFolders.Folder(folder.id(), name, current.icon(), current.live()));
+                                    saveAndRefresh();
+                                });
+                                case 5 -> chooseTabFolder(space, folder.id());
+                                case 6 -> { space.folders.moveToFront(folder.id()); saveAndRefresh(); }
+                                case 7 -> liveFolders.restoreDismissed(space, folder);
+                                case 8 -> popup(R.drawable.ic_trash, "Remove Live Folder?")
+                                        .setMessage("Remove this source and its local cached entries. Opened pages will remain as regular tabs.")
+                                        .cancelButton("Cancel").confirm("Remove", true, () -> {
+                                            detachLiveFolderTabs(space, folder);
+                                            space.folders.remove(folder.id());
+                                            snapshotTabs();
+                                            saveAndRefresh();
+                                        }).show();
+                            }
+                        }).show();
+    }
+
+    private interface LiveFolderEdit { void apply(org.json.JSONObject config) throws org.json.JSONException, java.io.IOException; }
+
+    private void updateLiveFolder(Space space, TabFolders.Folder folder, LiveFolderEdit edit) {
+        var current = space.folders.folders.get(folder.id());
+        if (current == null || current.live() == null || !current.live().toString().equals(folder.live().toString())) {
+            toast("Live Folder settings changed. Open its options again.");
+            return;
+        }
+        try {
+            var config = new org.json.JSONObject(current.live().toString());
+            edit.apply(config);
+            space.folders.folders.put(folder.id(), new TabFolders.Folder(folder.id(), current.name(), current.icon(), config));
+            saveAndRefresh();
+            liveFolders.refresh(space, space.folders.folders.get(folder.id()));
+        } catch (org.json.JSONException | java.io.IOException invalid) {
+            toast(invalid.getMessage());
+        }
+    }
+
+    private void editLiveFolderSource(Space space, TabFolders.Folder folder) {
+        try {
+            LiveFolders.state(folder.live());
+        } catch (java.io.IOException invalid) {
+            toast(invalid.getMessage());
+            return;
+        }
+        if ("rss".equals(folder.live().optString("type"))) {
+            popup(R.drawable.zen_picker_logo_rss, "RSS options")
+                    .setItems(new String[]{"Feed address", "Item limit", "Time range"}, (dialog, index) -> {
+                        if (index == 0) popup(R.drawable.zen_picker_logo_rss, "Feed address")
+                                .input(folder.live().optJSONObject("state").optString("url"), true, address ->
+                                        updateLiveFolder(space, folder, config ->
+                                                LiveFolders.state(config).put("url", LiveFolders.webAddress(address).toString()))).show();
+                        else if (index == 1) popup(R.drawable.zen_picker_logo_rss, "Item limit")
+                                .setItems(new String[]{"5", "10", "25", "50"}, (choice, selected) ->
+                                        updateLiveFolder(space, folder, config -> LiveFolders.state(config)
+                                                .put("maxItems", new int[]{5, 10, 25, 50}[selected]))).show();
+                        else popup(R.drawable.zen_picker_logo_rss, "Time range")
+                                .setItems(new String[]{"All time", "1 hour", "6 hours", "12 hours", "24 hours", "3 days"},
+                                        (choice, selected) -> updateLiveFolder(space, folder, config -> LiveFolders.state(config)
+                                                .put("timeRange", new long[]{0, 1, 6, 12, 24, 72}[selected] * 3600000L))).show();
+                    }).show();
+        } else if ("github".equals(folder.live().optString("type"))) {
+            popup(R.drawable.zen_picker_logo_github, "GitHub options")
+                    .setItems(new String[]{"Filters", "Exclude repository", "Clear repository exclusions"},
+                            (dialog, index) -> {
+                                if (index == 0) editGithubFolderFilters(space, folder);
+                                else if (index == 1) popup(R.drawable.zen_picker_logo_github, "Exclude owner/repository")
+                                        .input("", true, repo -> updateLiveFolder(space, folder, config -> {
+                                            if (!repo.matches("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"))
+                                                throw new java.io.IOException("Enter a repository as owner/repository");
+                                            var options = githubFolderOptions(config);
+                                            var excluded = options.optJSONArray("repoExcludes");
+                                            if (excluded == null) excluded = new org.json.JSONArray();
+                                            boolean found = false;
+                                            for (int i = 0; i < excluded.length(); i++) found |= repo.equals(excluded.optString(i));
+                                            if (!found) excluded.put(repo);
+                                            options.put("repoExcludes", excluded);
+                                        })).show();
+                                else updateLiveFolder(space, folder, config ->
+                                        githubFolderOptions(config).put("repoExcludes", new org.json.JSONArray()));
+                            }).show();
+        } else toast("This Live Folder provider is not supported on Android yet");
+    }
+
+    private org.json.JSONObject githubFolderOptions(org.json.JSONObject config)
+            throws org.json.JSONException, java.io.IOException {
+        var state = LiveFolders.state(config);
+        var options = state.optJSONObject("options");
+        if (options == null) { options = new org.json.JSONObject(); state.put("options", options); }
+        return options;
+    }
+
+    private void editGithubFolderFilters(Space space, TabFolders.Folder folder) {
+        try {
+            var options = githubFolderOptions(new org.json.JSONObject(folder.live().toString()));
+            boolean pulls = "pull-requests".equals(LiveFolders.state(folder.live()).optString("type"));
+            boolean[] selected = pulls ? new boolean[]{options.optBoolean("authorMe"), options.optBoolean("assignedMe", true),
+                    options.optBoolean("reviewRequested"), options.optBoolean("includeDrafts", true)}
+                    : new boolean[]{options.optBoolean("authorMe"), options.optBoolean("assignedMe", true)};
+            popup(R.drawable.zen_picker_logo_github, "GitHub filters")
+                    .setMultiChoiceItems(pulls ? new String[]{"Created by me", "Assigned to me", "Review requested from me", "Include drafts"}
+                            : new String[]{"Created by me", "Assigned to me"}, selected)
+                    .cancelButton("Cancel").confirm("Save", false, () -> updateLiveFolder(space, folder, config -> {
+                        if (!selected[0] && !selected[1] && (!pulls || !selected[2]))
+                            throw new java.io.IOException("Enable at least one GitHub filter");
+                        var updated = githubFolderOptions(config);
+                        updated.put("authorMe", selected[0]).put("assignedMe", selected[1]);
+                        if (pulls) updated.put("reviewRequested", selected[2]).put("includeDrafts", selected[3]);
+                    })).show();
+        } catch (org.json.JSONException | java.io.IOException invalid) {
+            toast(invalid.getMessage());
+        }
+    }
+
+    private void detachLiveFolderTabs(Space space, TabFolders.Folder folder) {
+        String prefix = LiveFolders.itemPrefix(folder.id());
+        SpaceTabs owner = sessions.get(space.id);
+        Map<String, String> kept = new HashMap<>();
+        for (Shortcut page : space.pages) if (page.id().startsWith(prefix)) kept.put(page.id(), UUID.randomUUID().toString());
+        if (owner != null) for (Tab tab : owner.tabs) if (tab.id.startsWith(prefix)) {
+            String id = tab.id;
+            tab.id = kept.computeIfAbsent(id, key -> UUID.randomUUID().toString());
+        }
+        for (int i = 0; i < space.pages.size(); i++) {
+            Shortcut page = space.pages.get(i);
+            String id = kept.get(page.id());
+            if (id != null) {
+                space.pages.set(i, new Shortcut(id, page.title(), page.url(), page.containerId()));
+                String state = space.tabStates.remove(page.id());
+                if (state != null) space.tabStates.put(id, state);
+                if (space.unloadedTabs.remove(page.id())) space.unloadedTabs.add(id);
+            }
+        }
+    }
+
+    private void reconcileLiveFolderTabs(Space space, TabFolders.Folder folder) {
+        LiveFolderLoader.State state = liveFolders.state(space, folder);
+        if (state.loading || state.error != null || state.successful == 0) return;
+        var ids = new java.util.HashSet<String>();
+        for (var item : state.visible()) ids.add(LiveFolders.itemId(folder.id(), item.id()));
+        String prefix = LiveFolders.itemPrefix(folder.id());
+        SpaceTabs owner = sessions.get(space.id);
+        if (owner != null) for (Tab tab : new ArrayList<>(owner.tabs)) {
+            if (!tab.id.startsWith(prefix) || ids.contains(tab.id)) continue;
+            owner.tabs.remove(tab);
+            releaseTab(tab);
+            if (owner.selected == tab) owner.selected = null;
+        }
+        space.pages.removeIf(page -> page.id().startsWith(prefix) && !ids.contains(page.id()));
+        if (owner != null && owner.selected == null && currentSpace() == space) restoreSpace();
+        snapshotTabs();
+    }
+
+    private void reconcileLiveFolderOwnership() {
+        for (Space space : store.spaces) {
+            var prefixes = new ArrayList<String>();
+            for (var folder : space.folders.folders.values())
+                if (folder.live() != null) prefixes.add(LiveFolders.itemPrefix(folder.id()));
+            Map<String, String> kept = new HashMap<>();
+            for (Shortcut page : space.pages) {
+                if (LiveFolders.generated(page.id()) && (!space.containerId.equals(page.containerId())
+                        || prefixes.stream().noneMatch(page.id()::startsWith)))
+                    kept.put(page.id(), UUID.randomUUID().toString());
+            }
+            SpaceTabs owner = sessions.get(space.id);
+            if (owner != null) for (Tab tab : owner.tabs) {
+                if (LiveFolders.generated(tab.id) && (!space.containerId.equals(tab.containerId)
+                        || prefixes.stream().noneMatch(tab.id::startsWith))) {
+                    tab.id = kept.computeIfAbsent(tab.id, id -> UUID.randomUUID().toString());
+                }
+            }
+            for (int i = 0; i < space.pages.size(); i++) {
+                Shortcut page = space.pages.get(i);
+                String id = kept.get(page.id());
+                if (id == null) continue;
+                space.pages.set(i, new Shortcut(id, page.title(), page.url(), page.containerId()));
+                String state = space.tabStates.remove(page.id());
+                if (state != null) space.tabStates.put(id, state);
+                if (space.unloadedTabs.remove(page.id())) space.unloadedTabs.add(id);
+            }
+            if (!kept.isEmpty()) store.save();
+        }
     }
 
     private void addPin(LinearLayout list, Space space, Shortcut item, int depth) {
@@ -3341,8 +3714,20 @@ public final class BrowserActivity extends ComponentActivity {
             dialog.body.addView(secret);
             dialog.onClose(() -> secret.setText(null));
             dialog.cancelButton("Done")
+                    .secondaryButton("Copy", () -> {
+                        copySavedPassword(this, password);
+                        if (Build.VERSION.SDK_INT < 33) toast("Password copied");
+                    })
                     .confirm("Edit", false, () -> editSavedPassword(body, entry, password)).show();
         });
+    }
+
+    static void copySavedPassword(Context context, String password) {
+        ClipData clip = ClipData.newPlainText("Password", password);
+        android.os.PersistableBundle extras = new android.os.PersistableBundle();
+        extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+        clip.getDescription().setExtras(extras);
+        context.getSystemService(ClipboardManager.class).setPrimaryClip(clip);
     }
 
     private void editSavedPassword(LinearLayout body, MozillaSync.SavedLogin entry, String previousPassword) {
@@ -3761,6 +4146,8 @@ public final class BrowserActivity extends ComponentActivity {
                         }
                         Space previous = store.active;
                         int count = DesktopSpaces.merge(store, records, account, aliases);
+                        reconcileLiveFolderOwnership();
+                        liveFolders.reconcile();
                         var imported = DesktopLayoutSync.capture(store, account);
                         store.acknowledgeDesktop(account, DesktopLayoutSync.baseline(imported, records), aliases.values());
                         if (!sameAccount) scheduleChanges();
@@ -3934,8 +4321,9 @@ public final class BrowserActivity extends ComponentActivity {
         haptic();
         popup(spaceIcon(space), space.name)
                 .icons(R.drawable.ic_type, R.drawable.ic_space, R.drawable.ic_palette, R.drawable.ic_container,
-                        R.drawable.ic_close)
-                .setItems(new String[]{"Rename Space", "Change icon", "Edit Space theme", "Default Container", "Unload Space"},
+                        R.drawable.ic_close, R.drawable.ic_trash)
+                .setItems(new String[]{"Rename Space", "Change icon", "Edit Space theme", "Default Container", "Unload Space",
+                                "Delete Space"},
                         (dialog, index) -> {
                             switch (index) {
                                 case 0 -> askName("Rename Space", space.name, name -> {
@@ -3950,8 +4338,42 @@ public final class BrowserActivity extends ComponentActivity {
                                 case 2 -> editSpaceTheme(space);
                                 case 3 -> chooseDefault(space);
                                 case 4 -> confirmUnload(space, null);
+                                case 5 -> confirmDeleteSpace(space);
                             }
                         }).show();
+    }
+
+    private void confirmDeleteSpace(Space space) {
+        if (!store.spaces.contains(space) || store.spaces.size() <= 1) {
+            toast("Keep at least one Space");
+            return;
+        }
+        popup(R.drawable.ic_trash, "Delete Space?")
+                .setMessage("Permanently remove this Space and its tabs, pins, folders, and theme. "
+                        + "If synced, this deletion will sync to desktop.")
+                .cancelButton("Cancel").confirm("Delete", true, () -> {
+                    if (!store.spaces.contains(space) || store.spaces.size() <= 1) {
+                        toast("The Space is no longer available");
+                        return;
+                    }
+                    snapshotTabs();
+                    boolean deletingActive = store.active == space;
+                    SpaceTabs owner = sessions.remove(space.id);
+                    if (owner != null) {
+                        for (Tab tab : owner.tabs) releaseTab(tab);
+                        owner.tabs.clear();
+                    }
+                    if (!store.removeSpace(space)) {
+                        toast("Keep at least one Space");
+                        return;
+                    }
+                    prefs.removeSpaceOverrides(space);
+                    liveFolders.reconcile();
+                    if (privateSpace == null && deletingActive) restoreSpace();
+                    snapshotTabs();
+                    scheduleChanges();
+                    show(screen);
+                }).show();
     }
 
     private void chooseSpaceIcon(String current, Consumer<String> choose, Runnable cancel) {
@@ -4030,12 +4452,53 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void editContainer(Container container) {
         haptic();
-        popup(container.drawable(), container.name()).icons(R.drawable.ic_type, R.drawable.ic_container)
-                .setItems(new String[]{"Rename Container", "Change icon"}, (dialog, index) -> {
+        boolean deletable = !WorkspaceStore.DEFAULT_CONTAINER_ID.equals(container.id()) && store.containers.size() > 1;
+        int[] icons = deletable
+                ? new int[]{R.drawable.ic_type, R.drawable.ic_container, R.drawable.ic_trash}
+                : new int[]{R.drawable.ic_type, R.drawable.ic_container};
+        String[] actions = deletable
+                ? new String[]{"Rename Container", "Change icon", "Delete Container"}
+                : new String[]{"Rename Container", "Change icon"};
+        popup(container.drawable(), container.name()).icons(icons)
+                .setItems(actions, (dialog, index) -> {
                     if (index == 0) askName("Rename Container", container.name(),
                             name -> updateContainer(container.id(), name, null));
-                    else chooseContainerIcon(container.icon(), icon -> updateContainer(container.id(), null, icon));
+                    else if (index == 1) chooseContainerIcon(container.icon(),
+                            icon -> updateContainer(container.id(), null, icon));
+                    else confirmDeleteContainer(container);
                 }).show();
+    }
+
+    private void confirmDeleteContainer(Container container) {
+        String id = container.id();
+        if (!store.containers.stream().anyMatch(item -> item.id().equals(id))
+                || WorkspaceStore.DEFAULT_CONTAINER_ID.equals(id) || store.containers.size() <= 1) {
+            toast("This Container cannot be deleted");
+            return;
+        }
+        snapshotTabs();
+        if (store.usesContainer(id) || hasOpenContainerTabs(id)) {
+            toast("Move its Spaces and tabs, or remove its saved items first");
+            return;
+        }
+        popup(R.drawable.ic_trash, "Delete Container?")
+                .setMessage("Permanently remove " + container.name()
+                        + " and its cookies and site data. If synced, this deletion will sync to desktop.")
+                .cancelButton("Cancel").confirm("Delete", true, () -> {
+                    snapshotTabs();
+                    if (store.usesContainer(id) || hasOpenContainerTabs(id) || !store.removeContainer(id)) {
+                        toast("Move its Spaces and tabs, or remove its saved items first");
+                        return;
+                    }
+                    runtime.getStorageController().clearDataForSessionContext(id);
+                    saveAndRefresh();
+                }).show();
+    }
+
+    private boolean hasOpenContainerTabs(String id) {
+        for (SpaceTabs owner : sessions.values())
+            for (Tab tab : owner.tabs) if (tab.containerId.equals(id)) return true;
+        return false;
     }
 
     private void updateContainer(String id, String name, String icon) {
@@ -4415,14 +4878,25 @@ public final class BrowserActivity extends ComponentActivity {
         if (fullscreenSession == tab.session) leaveFullscreen();
         if (browser.getSession() == tab.session) browser.releaseSession();
         SpaceTabs owner = tabs();
-        if (privateSpace == null && isWebUrl(tab.url)) {
+        owner.tabs.remove(tab);
+        if (privateSpace == null && LiveFolders.generated(tab.id)) {
+            for (var folder : currentSpace().folders.folders.values()) {
+                if (folder.live() == null) continue;
+                for (var item : liveFolders.state(currentSpace(), folder).items) {
+                    if (tab.id.equals(LiveFolders.itemId(folder.id(), item.id()))) {
+                        liveFolders.dismiss(currentSpace(), folder, item.id());
+                        break;
+                    }
+                }
+            }
+        }
+        if (privateSpace == null && isWebUrl(tab.url) && !LiveFolders.generated(tab.id)) {
             Space space = currentSpace();
             space.recentlyClosed.removeIf(page -> page.id().equals(tab.id));
             space.recentlyClosed.add(0, new Shortcut(tab.id, tabTitle(tab), tab.url, tab.containerId));
             if (tab.sessionState != null) space.tabStates.put(tab.id, tab.sessionState.toString());
             if (space.recentlyClosed.size() > 20) space.recentlyClosed.remove(20);
         }
-        owner.tabs.remove(tab);
         if (tab.session.isOpen()) tab.session.close();
         if (owner.tabs.isEmpty() && privateSpace != null) { leavePrivate(); return; }
         if (owner.tabs.isEmpty()) openTab(BLANK, store.active.containerId);
@@ -4536,6 +5010,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     @Override protected void onDestroy() {
+        liveFolders.close();
         root.removeCallbacks(saveTabState);
         browser.removeCallbacks(sampleSiteColor);
         updates.close();

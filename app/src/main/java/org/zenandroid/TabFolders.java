@@ -19,7 +19,9 @@ import static org.zenandroid.WorkspaceStore.Shortcut;
 /** Ordered folder and pin placements within one Space. Pins still own their existing shortcut IDs. */
 final class TabFolders {
     static final String ROOT = "";
-    record Folder(String id, String name, String icon) {}
+    record Folder(String id, String name, String icon, JSONObject live) {
+        Folder(String id, String name, String icon) { this(id, name, icon, null); }
+    }
 
     final Map<String, Folder> folders = new LinkedHashMap<>();
     final Set<String> expanded = new HashSet<>();
@@ -38,12 +40,17 @@ final class TabFolders {
         return result;
     }
 
-    void add(String name, String parent, List<Shortcut> pins) {
+    String add(String name, String parent, List<Shortcut> pins) {
+        return add(name, parent, pins, null);
+    }
+
+    String add(String name, String parent, List<Shortcut> pins, JSONObject live) {
         for (Shortcut pin : pins) parents.putIfAbsent(pin.id(), ROOT);
         String id = "zen-folder-" + UUID.randomUUID();
-        folders.put(id, new Folder(id, name, ""));
+        folders.put(id, new Folder(id, name, "", live));
         parents.put(id, parent);
         expanded.add(id);
+        return id;
     }
 
     void move(String id, String parent) {
@@ -127,7 +134,7 @@ final class TabFolders {
                 Folder folder = folders.get(id);
                 JSONObject node = new JSONObject().put("id", id).put("parent", entry.getKey());
                 if (folder != null) node.put("name", folder.name()).put("icon", folder.icon())
-                        .put("expanded", expanded.contains(id));
+                        .put("expanded", expanded.contains(id)).put("live", folder.live());
                 result.put(node);
             }
         }
@@ -139,7 +146,8 @@ final class TabFolders {
             JSONObject node = nodes.getJSONObject(i);
             String id = node.getString("id");
             parents.put(id, node.getString("parent"));
-            if (node.has("name")) folders.put(id, new Folder(id, node.getString("name"), node.optString("icon")));
+            if (node.has("name")) folders.put(id, new Folder(id, node.getString("name"), node.optString("icon"),
+                    node.optJSONObject("live")));
             if (node.optBoolean("expanded")) expanded.add(id);
         }
     }

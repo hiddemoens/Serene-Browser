@@ -118,8 +118,9 @@ final class DesktopLayoutSync {
                 records.put(folderId, record(folderId, "folder", new JSONObject().put("folderId", folderId)
                         .put("name", folder.name()).put("icon", folder.icon().isEmpty() ? JSONObject.NULL : folder.icon())
                         .put("workspaceUuid", id).put("parentFolderId", folderParent(store, uid, space, folder.id()))
-                        .put("live", JSONObject.NULL)
-                        .put("children", childIds(store, uid, order.getOrDefault(folder.id(), List.of())))));
+                        .put("live", folder.live() == null ? JSONObject.NULL : liveConfig(folder.live()))
+                        .put("children", folder.live() == null
+                                ? childIds(store, uid, order.getOrDefault(folder.id(), List.of())) : new JSONArray())));
             }
             JSONArray children = childIds(store, uid, order.getOrDefault(TabFolders.ROOT, List.of()));
             records.put(id, record(id, "space", new JSONObject().put("uuid", id).put("name", space.name)
@@ -160,6 +161,16 @@ final class DesktopLayoutSync {
         return order;
     }
 
+    private static JSONObject liveConfig(JSONObject config) throws JSONException {
+        JSONObject source = new JSONObject(config.toString());
+        JSONObject state = source.optJSONObject("state");
+        if (state != null) {
+            state.remove("lastFetched");
+            state.remove("lastErrorId");
+        }
+        return source;
+    }
+
     private static Object folderParent(WorkspaceStore store, String uid, WorkspaceStore.Space space, String id) {
         if (space == null) return JSONObject.NULL;
         String parent = space.folders.parent(id);
@@ -176,6 +187,7 @@ final class DesktopLayoutSync {
     }
 
     private static boolean eligible(WorkspaceStore store, String localId, String uid) {
+        if (LiveFolders.generated(localId)) return false;
         if (localId.startsWith("desktop:")) return localId.startsWith(DesktopSpaces.prefix(uid));
         String owner = store.desktopOwner(localId);
         return owner == null || owner.equals(uid);
@@ -237,6 +249,7 @@ final class DesktopLayoutSync {
                 case "folder" -> {
                     if (!sameFolder(old, incoming)) continue;
                     change(old, desired, merged, "name", "icon");
+                    if (sameLive(old, incoming)) change(old, desired, merged, "live");
                     moveChild(id, "parentFolderId", old, desired, merged, current, result);
                 }
                 case "tab" -> {
@@ -260,6 +273,45 @@ final class DesktopLayoutSync {
             if (!same(incoming, merged))
                 write(id, record(id, kind, merged), item, result, acknowledged, writes);
         }
+        Set<String> deletedSpaces = new LinkedHashSet<>();
+        Set<String> preservedSpaces = new LinkedHashSet<>();
+        for (var entry : previous.entrySet()) {
+            String id = entry.getKey();
+            if (current.records().containsKey(id) || !"space".equals(entry.getValue().optString("kind"))) continue;
+            JSONObject old = data(entry.getValue());
+            JSONObject incoming = data(remote.get(id));
+            if (old == null || incoming == null || !"space".equals(remote.get(id).optString("kind"))) continue;
+            if (!unchangedSpace(id, old, incoming, previous, remote, result, current.syncSpaceTabs())) {
+                preservedSpaces.add(id);
+                continue;
+            }
+            write(id, new JSONObject().put("id", id).put("deleted", true), null, result, acknowledged, writes);
+            deletedSpaces.add(id);
+        }
+        for (var entry : previous.entrySet()) {
+            String id = entry.getKey();
+            if (current.records().containsKey(id)) continue;
+            JSONObject old = data(entry.getValue());
+            JSONObject incoming = data(remote.get(id));
+            if (old == null || incoming == null
+                    || !entry.getValue().optString("kind").equals(remote.get(id).optString("kind"))) continue;
+            String kind = entry.getValue().optString("kind");
+            if ("container".equals(kind)) {
+                boolean referenced = remote.values().stream().map(DesktopLayoutSync::data)
+                        .filter(record -> record != null)
+                        .anyMatch(record -> id.equals(record.optString("containerGuid")));
+                if (!referenced && sameFields(old, incoming, "name", "icon", "color"))
+                    write(id, new JSONObject().put("id", id).put("deleted", true), null, result, acknowledged, writes);
+            } else if ("folder".equals(kind) && deletedSpaces.contains(old.optString("workspaceUuid"))
+                    && old.optString("workspaceUuid").equals(incoming.optString("workspaceUuid"))) {
+                write(id, new JSONObject().put("id", id).put("deleted", true), null, result, acknowledged, writes);
+            } else if ("tab".equals(kind) && deletedSpaces.contains(old.optString("workspaceUuid"))
+                    && old.optString("workspaceUuid").equals(incoming.optString("workspaceUuid"))
+                    && (old.optBoolean("pinned") || current.syncSpaceTabs())) {
+                write(id, new JSONObject().put("id", id).put("deleted", true), null, result, acknowledged, writes);
+            }
+        }
+        Set<String> preservedChildren = new LinkedHashSet<>(splitTabs);
         for (var entry : previous.entrySet()) {
             String id = entry.getKey();
             JSONObject incoming = data(remote.get(id));
@@ -268,14 +320,18 @@ final class DesktopLayoutSync {
             JSONObject old = entry.getValue().getJSONObject("data");
             if (!old.optBoolean("pinned") && !current.syncSpaceTabs()) continue;
             if (!samePin(old, incoming) || !same(old.opt("folderId"), incoming.opt("folderId"))
-                    || splitTabs.contains(id)) continue;
+                    || !same(old.opt("url"), incoming.opt("url"))
+                    || (!old.optBoolean("pinned") && !same(old.opt("title"), incoming.opt("title")))
+                    || splitTabs.contains(id)) {
+                preservedChildren.add(id);
+                continue;
+            }
             if (old.optBoolean("essential")) {
                 String context = old.isNull("containerGuid") ? "default" : old.getString("containerGuid");
                 if (!current.localIds().containsKey(context)) continue;
             } else if (!current.records().containsKey(old.optString("workspaceUuid"))) continue;
             write(id, new JSONObject().put("id", id).put("deleted", true), null, result, acknowledged, writes);
         }
-        Set<String> preservedChildren = new LinkedHashSet<>(splitTabs);
         if (!current.syncSpaceTabs()) {
             for (var entry : remote.entrySet()) {
                 JSONObject tab = data(entry.getValue());
@@ -290,7 +346,8 @@ final class DesktopLayoutSync {
             if (current.records().containsKey(id) || incoming == null || old == null) continue;
             if (!"folder".equals(entry.getValue().optString("kind"))
                     || !"folder".equals(result.get(id).optString("kind"))) continue;
-            if (!sameFolder(old, incoming) || !same(old.opt("parentFolderId"), incoming.opt("parentFolderId"))
+            if (!sameFolder(old, incoming) || !sameLive(old, incoming)
+                    || !same(old.opt("parentFolderId"), incoming.opt("parentFolderId"))
                     || !current.records().containsKey(old.optString("workspaceUuid"))
                     || hasFolderChildren(id, incoming, result)) {
                 preservedChildren.add(id);
@@ -325,7 +382,8 @@ final class DesktopLayoutSync {
         JSONObject wanted = current.records().get("layout").getJSONObject("data");
         JSONObject prior = data(previous.get("layout"));
         JSONObject merged = new JSONObject(latest.toString());
-        merged.put("spaces", mergeOrder(latest.getJSONArray("spaces"), prior == null ? null : prior.getJSONArray("spaces"),
+        merged.put("spaces", mergeOrder(latest.getJSONArray("spaces"),
+                prior == null ? null : without(prior.getJSONArray("spaces"), preservedSpaces),
                 existing(wanted.getJSONArray("spaces"), result)));
         JSONObject latestTiles = latest.optJSONObject("essentials");
         JSONObject wantedTiles = wanted.getJSONObject("essentials");
@@ -399,8 +457,55 @@ final class DesktopLayoutSync {
                 && same(old.opt("containerGuid"), incoming.opt("containerGuid"));
     }
 
+    private static boolean unchangedSpace(String id, JSONObject old, JSONObject incoming,
+                                          Map<String, JSONObject> previous, Map<String, JSONObject> remote,
+                                          Map<String, JSONObject> result, boolean syncSpaceTabs) throws JSONException {
+        if (!sameFields(old, incoming, "name", "icon", "theme", "containerGuid", "children")) return false;
+        for (var entry : remote.entrySet()) {
+            JSONObject item = data(entry.getValue());
+            if (item == null || !id.equals(item.optString("workspaceUuid"))) continue;
+            JSONObject projected = data(result.get(entry.getKey()));
+            if (projected == null || !id.equals(projected.optString("workspaceUuid"))) continue;
+            JSONObject before = data(previous.get(entry.getKey()));
+            if (before == null || !entry.getValue().optString("kind").equals(previous.get(entry.getKey()).optString("kind")))
+                return false;
+            switch (entry.getValue().optString("kind")) {
+                case "folder" -> {
+                    if (!sameFields(before, item, "name", "icon", "workspaceUuid", "parentFolderId", "children")
+                            || !sameLive(before, item)) return false;
+                }
+                case "tab" -> {
+                    String title = item.isNull("staticLabel") ? item.optString("title") : item.optString("staticLabel");
+                    if ((!item.optBoolean("pinned") && !syncSpaceTabs) || !samePin(before, item)
+                            || !sameFields(before, item, "url", "folderId") || !before.optString("title").equals(title))
+                        return false;
+                }
+                default -> { return false; }
+            }
+        }
+        return true;
+    }
+
+    private static boolean sameFields(JSONObject left, JSONObject right, String... fields) {
+        for (String field : fields) if (!same(left.opt(field), right.opt(field))) return false;
+        return true;
+    }
+
+    private static JSONArray without(JSONArray ids, Set<String> excluded) {
+        JSONArray result = new JSONArray();
+        for (String id : strings(ids)) if (!excluded.contains(id)) result.put(id);
+        return result;
+    }
+
     private static boolean sameFolder(JSONObject old, JSONObject incoming) {
-        return incoming.isNull("live") && same(old.opt("workspaceUuid"), incoming.opt("workspaceUuid"));
+        return old.isNull("live") == incoming.isNull("live")
+                && same(old.opt("workspaceUuid"), incoming.opt("workspaceUuid"));
+    }
+
+    private static boolean sameLive(JSONObject old, JSONObject incoming) throws JSONException {
+        JSONObject before = old.optJSONObject("live");
+        JSONObject after = incoming.optJSONObject("live");
+        return same(before == null ? null : liveConfig(before), after == null ? null : liveConfig(after));
     }
 
     private static void moveChild(String id, String field, JSONObject old, JSONObject desired, JSONObject merged,
@@ -446,7 +551,7 @@ final class DesktopLayoutSync {
             boolean belongs = switch (item.optString("kind")) {
                 case "tab" -> !data.optBoolean("essential")
                         && parentMatches(data, "folderId", folder);
-                case "folder" -> data.isNull("live") && parentMatches(data, "parentFolderId", folder);
+                case "folder" -> parentMatches(data, "parentFolderId", folder);
                 default -> false;
             };
             if (belongs) result.put(id);

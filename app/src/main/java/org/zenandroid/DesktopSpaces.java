@@ -50,12 +50,10 @@ final class DesktopSpaces {
                 }
                 case "space" -> spaces.put(id, data);
                 case "tab" -> {
-                    if ((data.optBoolean("pinned") || store.syncSpaceTabs())
+                    if ((data.optBoolean("pinned") || data.optBoolean("essential") || store.syncSpaceTabs())
                             && webUrl(data.optString("url"))) tabs.put(id, data);
                 }
-                case "folder" -> {
-                    if (data.isNull("live")) folders.put(id, data);
-                }
+                case "folder" -> folders.put(id, data);
                 case "layout" -> layout = data;
             }
         }
@@ -174,7 +172,7 @@ final class DesktopSpaces {
             if (!spaceId.equals(data.optString("workspaceUuid"))) continue;
             String id = localId(localIds, prefix, entry.getKey());
             space.folders.folders.put(id, new TabFolders.Folder(id, data.optString("name"),
-                    data.isNull("icon") ? "" : data.optString("icon")));
+                    data.isNull("icon") ? "" : data.optString("icon"), data.optJSONObject("live")));
             spaceFolders.put(entry.getKey(), data);
             children.put(entry.getKey(), new LinkedHashSet<>());
         }

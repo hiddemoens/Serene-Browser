@@ -145,6 +145,18 @@ public class PageChromeTest {
         assertEquals(tiles[2].getTop(), tiles[4].getTop());
     }
 
+    @Test public void essentialsStayCompactWithFewTilesOnAWideScreen() {
+        var grid = new BrowserActivity.EssentialGrid(RuntimeEnvironment.getApplication(), 4);
+        for (int i = 0; i < 2; i++)
+            grid.addView(new View(grid.getContext()), BrowserActivity.essentialTileSize(i, 4, 62, 7));
+        grid.measure(View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        grid.layout(0, 0, 600, grid.getMeasuredHeight());
+        assertEquals(62, grid.getChildAt(0).getHeight());
+        assertEquals(grid.getChildAt(0).getTop(), grid.getChildAt(1).getTop());
+        assertTrue(grid.getChildAt(1).getLeft() >= grid.getChildAt(0).getRight());
+    }
+
     @Test public void pageActionsRespectDisabledStateAndCloseOnSelection() {
         try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
             Activity activity = controller.get();
