@@ -109,6 +109,87 @@ final class ZenDialog extends ZenPanel {
         return this;
     }
 
+    ZenDialog commandSearch(String initial, java.util.List<CommandPalette.Action> commands) {
+        LinearLayout search = ui.row();
+        search.setBackground(ui.surface(TILE, 14));
+        search.addView(ui.icon(R.drawable.ic_search, MUTED, null, null), ui.dp(40), ui.dp(48));
+        EditText query = new EditText(getContext());
+        query.setHint("Search commands, tabs, or Spaces");
+        query.setSingleLine();
+        query.setSaveEnabled(false);
+        query.setTextColor(ui.resolve(TEXT));
+        query.setHintTextColor(ui.resolve(MUTED));
+        query.setTextSize(15);
+        query.setBackground(null);
+        query.setPaddingRelative(0, 0, ui.dp(12), 0);
+        query.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        query.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        query.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        search.addView(query, new LinearLayout.LayoutParams(0, ui.dp(48), 1));
+        body.addView(search);
+
+        LinearLayout results = ui.column();
+        results.setPadding(0, ui.dp(6), 0, 0);
+        body.addView(results);
+        Runnable runFirst = () -> {
+            var matches = CommandPalette.matches(commands, query.getText().toString());
+            if (!matches.isEmpty()) {
+                dismiss();
+                matches.get(0).run().run();
+            }
+        };
+        Runnable render = () -> {
+            results.removeAllViews();
+            var matches = CommandPalette.matches(commands, query.getText().toString());
+            if (matches.isEmpty()) {
+                TextView empty = ui.text("No matching commands", 14, MUTED);
+                empty.setPadding(ui.dp(10), ui.dp(12), ui.dp(10), ui.dp(12));
+                results.addView(empty);
+                return;
+            }
+            for (var command : matches) {
+                LinearLayout row = ui.row();
+                row.setMinimumHeight(ui.dp(48));
+                row.addView(ui.icon(command.icon(), accent, null, null), ui.dp(40), ui.dp(43));
+                LinearLayout label = ui.column();
+                TextView name = ui.title(command.title(), 15);
+                name.setSingleLine(true);
+                name.setEllipsize(TextUtils.TruncateAt.END);
+                label.addView(name);
+                if (!command.detail().isEmpty()) label.addView(ui.text(command.detail(), 12, MUTED));
+                row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+                ui.action(row, Color.TRANSPARENT, 12, () -> {
+                    dismiss();
+                    command.run().run();
+                });
+                results.addView(row);
+            }
+        };
+        query.setText(initial);
+        query.setSelection(query.length());
+        render.run();
+        query.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence value, int start, int before, int count) { render.run(); }
+            @Override public void afterTextChanged(android.text.Editable value) {}
+        });
+        query.setOnKeyListener((view, keyCode, event) -> {
+            if (keyCode != android.view.KeyEvent.KEYCODE_ENTER && keyCode != android.view.KeyEvent.KEYCODE_NUMPAD_ENTER)
+                return false;
+            if (event.getAction() == android.view.KeyEvent.ACTION_UP) runFirst.run();
+            return true;
+        });
+        query.setOnEditorActionListener((view, action, key) -> {
+            if (action != EditorInfo.IME_ACTION_GO) return false;
+            runFirst.run();
+            return true;
+        });
+        query.requestFocus();
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        return this;
+    }
+
     ZenDialog setItems(String[] labels, DialogInterface.OnClickListener listener) {
         return setSingleChoiceItems(labels, -1, listener);
     }
