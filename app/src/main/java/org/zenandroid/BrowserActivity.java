@@ -35,6 +35,7 @@ import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.DragEvent;
 import static android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
 import static android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
 import android.view.MotionEvent;
@@ -78,10 +79,12 @@ import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.GeckoSessionSettings;
 import org.mozilla.geckoview.GeckoView;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -172,6 +175,7 @@ public final class BrowserActivity extends ComponentActivity {
     private ValueAnimator pageMorph;
     private ValueAnimator searchBarMorph;
     private Screen returnFromSettings = Screen.SPACE;
+    private FrameLayout browserFrame;
     private LinearLayout root;
     private PageToolbar toolbar;
     private LinearLayout chromePage;
@@ -292,7 +296,9 @@ public final class BrowserActivity extends ComponentActivity {
         updateArea = new FrameLayout(this);
         content.addView(updateArea, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         updates = new AppUpdates(this, ui, updateArea);
-        setContentView(root);
+        browserFrame = new FrameLayout(this);
+        browserFrame.addView(root, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(browserFrame);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
                 navigateBack();
@@ -429,6 +435,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void positionBar(Screen next) {
         toolbar.animate().cancel();
+        toolbar.setAlpha(1f);
         toolbar.setTranslationY(0);
         barHidden = false;
         barDismissed = false;
@@ -1162,6 +1169,8 @@ public final class BrowserActivity extends ComponentActivity {
     private record SearchBarFrame(Bitmap image, Rect bounds) {}
 
     private void show(Screen next, PageReturn pageReturn) {
+        if (tabDrag != null && next == Screen.SPACE) return;
+        if (tabDrag != null) finishTabDrag(null);
         if (pageMorph != null) pageMorph.cancel();
         if (searchBarMorph != null) searchBarMorph.cancel();
         boolean morphSearchBar = (screen == Screen.PAGE && next == Screen.SPACE
@@ -1294,12 +1303,14 @@ public final class BrowserActivity extends ComponentActivity {
 
         SpaceGestureFrame swipe = new SpaceGestureFrame();
         swipe.content = scrollBody(swipe, 17);
+        ((View) swipe.content.getParent()).setTag(space.id);
+        ((ScrollView) swipe.content.getParent()).setFillViewport(true);
         chromePage.addView(swipe, new LinearLayout.LayoutParams(-1, 0, 1));
-        populateSpace(swipe.content, space, tabs(), privateSpace != null, pageReturn);
+        openTabsStart = populateSpace(swipe.content, space, tabs(), privateSpace != null, pageReturn);
         addSpaceSwitcher(space, swipe);
     }
 
-    private void populateSpace(LinearLayout list, Space space, SpaceTabs owner, boolean privateMode,
+    private View populateSpace(LinearLayout list, Space space, SpaceTabs owner, boolean privateMode,
                                PageReturn pageReturn) {
         ArrayList<Shortcut> tiles = privateMode ? new ArrayList<>()
                 : store.essentials.getOrDefault(space.containerId, new ArrayList<>());
@@ -1310,10 +1321,15 @@ public final class BrowserActivity extends ComponentActivity {
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         list.addView(heading);
-        if (!tiles.isEmpty()) addEssentials(list, tiles, owner, pageReturn);
+        if (!privateMode) {
+            onLongPress(heading, () -> createTabFolder(space, TabFolders.ROOT));
+            onLongPress(list, () -> createTabFolder(space, TabFolders.ROOT));
+            dropTarget(heading, drag -> placeDragged(drag, true, null));
+        }
+        if (!tiles.isEmpty()) addEssentials(list, space, tiles, owner, pageReturn);
         addDivider(list, 12);
-        for (Shortcut pin : space.pins) addPin(list, space, pin);
-        if (!space.pins.isEmpty()) addDivider(list, 8);
+        if (!privateMode) addPinnedTabs(list, space);
+        if (!space.pins.isEmpty() || !space.folders.folders.isEmpty()) addDivider(list, 8);
 
         LinearLayout newTab = ui.row();
         newTab.addView(ui.icon(R.drawable.ic_plus, TEXT, null, null), square(42));
@@ -1342,6 +1358,7 @@ public final class BrowserActivity extends ComponentActivity {
             list.addView(settingRow(R.drawable.ic_history, "Recently closed tabs", null,
                     withHaptic(() -> showRecentlyClosed(space))));
         }
+        return newTab;
     }
 
     private static final int SPACE_SWITCHER_HEIGHT = 24;
@@ -1350,6 +1367,7 @@ public final class BrowserActivity extends ComponentActivity {
     private static final String PRIVATE_SPACE_BUTTON = "private";
 
     private String previousSpaceButton;
+    private View spaceSwitcher;
 
     private void addSpaceSwitcher(Space active, SpaceGestureFrame swipe) {
         android.widget.HorizontalScrollView scroll = new android.widget.HorizontalScrollView(this);
@@ -1380,6 +1398,7 @@ public final class BrowserActivity extends ComponentActivity {
         row.addView(privateButton, new LinearLayout.LayoutParams(ui.dp(SPACE_BUTTON_WIDTH), -1));
         privateButton.setSelection(privateActive ? 1f : 0f);
         chromePage.addView(scroll, new LinearLayout.LayoutParams(-1, ui.dp(SPACE_SWITCHER_HEIGHT)));
+        spaceSwitcher = scroll;
         SpaceButton selected = swipe.switcherButtons.get(activeId);
         SpaceButton previous = swipe.switcherButtons.get(oldId);
         swipe.activeButton = selected;
@@ -1529,7 +1548,7 @@ public final class BrowserActivity extends ComponentActivity {
         }
     }
 
-    private void addEssentials(LinearLayout list, ArrayList<Shortcut> tiles, SpaceTabs owner,
+    private void addEssentials(LinearLayout list, Space space, ArrayList<Shortcut> tiles, SpaceTabs owner,
                                PageReturn pageReturn) {
         int columns = prefs.columns();
         for (int start = 0; start < tiles.size(); start += columns) {
@@ -1546,7 +1565,8 @@ public final class BrowserActivity extends ComponentActivity {
                 tile.setTooltipText(item.title());
                 ui.action(tile, selected ? SELECTED : TILE, 15,
                         () -> openFromSpace(tile, 15, () -> openShortcut(item, true)));
-                onLongPress(tile, () -> editShortcut(tiles, item, attached));
+                draggable(tile, new TabDrag(space, item, attached, true,
+                        () -> editShortcut(tiles, item, attached)));
                 LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, ui.dp(62), 1);
                 if (i > start) size.setMarginStart(ui.dp(7));
                 row.addView(tile, size);
@@ -1556,8 +1576,58 @@ public final class BrowserActivity extends ComponentActivity {
                 }
             }
             row.setPadding(0, 0, 0, ui.dp(7));
+            essentialInsertionTarget(row, start, end - start);
             list.addView(row);
         }
+    }
+
+    private View essentialGap;
+
+    private void essentialInsertionTarget(LinearLayout row, int start, int count) {
+        row.setOnDragListener((view, event) -> {
+            if (!(event.getLocalState() instanceof TabDrag drag) || drag != tabDrag
+                    || drag.space() != currentSpace() || drag.essential()
+                    || !dragShortcut(drag).containerId().equals(drag.space().containerId)) return false;
+            switch (event.getAction()) {
+                case DragEvent.ACTION_DRAG_ENTERED -> highlightOpenTabs(false);
+                case DragEvent.ACTION_DRAG_LOCATION -> showEssentialGap(row, essentialInsertionIndex(row, count, event.getX()));
+                case DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> {
+                    if (essentialGap != null && essentialGap.getParent() == row) clearEssentialGap();
+                }
+                case DragEvent.ACTION_DROP -> {
+                    int index = start + essentialInsertionIndex(row, count, event.getX());
+                    finishTabDrag(() -> placeDragged(drag, true, null, index));
+                }
+            }
+            return true;
+        });
+    }
+
+    private int essentialInsertionIndex(LinearLayout row, int count, float x) {
+        float offset = row.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? row.getWidth() - x : x;
+        return Math.max(0, Math.min(count, (int) (offset * (count + 1) / Math.max(1, row.getWidth()))));
+    }
+
+    private void showEssentialGap(LinearLayout row, int index) {
+        if (essentialGap != null && essentialGap.getParent() == row && row.indexOfChild(essentialGap) == index) return;
+        clearEssentialGap();
+        View gap = new View(this);
+        var outline = ui.surface(SELECTED, 15);
+        outline.setStroke(ui.dp(1), accent());
+        gap.setBackground(outline);
+        gap.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        var size = new LinearLayout.LayoutParams(0, ui.dp(62), 1);
+        size.setMarginStart(index == 0 ? 0 : ui.dp(7));
+        if (index == 0) size.setMarginEnd(ui.dp(7));
+        android.transition.TransitionManager.beginDelayedTransition(row, new android.transition.ChangeBounds().setDuration(125));
+        row.addView(gap, index, size);
+        essentialGap = gap;
+    }
+
+    private void clearEssentialGap() {
+        if (essentialGap == null) return;
+        if (essentialGap.getParent() instanceof LinearLayout row) row.removeView(essentialGap);
+        essentialGap = null;
     }
 
     private PageReturn capturePageReturn(Shortcut shortcut, Tab tab) {
@@ -1638,10 +1708,17 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void editShortcut(ArrayList<Shortcut> list, Shortcut item, Tab attached) {
+        editShortcut(list, item, attached, null);
+    }
+
+    private void editShortcut(ArrayList<Shortcut> list, Shortcut item, Tab attached, Space space) {
+        boolean canMove = space != null && !space.folders.folders.isEmpty();
+        String extra = attached != null ? "Close tab" : "Move to folder";
         popup(R.drawable.ic_bookmark, item.title())
-                .icons(R.drawable.ic_type, R.drawable.ic_pin, R.drawable.ic_trash, R.drawable.ic_close)
-                .setItems(attached == null ? new String[]{"Rename", "Move to front", "Remove"}
-                        : new String[]{"Rename", "Move to front", "Remove", "Close tab"}, (dialog, index) -> {
+                .icons(R.drawable.ic_type, R.drawable.ic_pin, R.drawable.ic_trash,
+                        attached != null ? R.drawable.ic_close : R.drawable.zen_picker_folder)
+                .setItems(attached == null && !canMove ? new String[]{"Rename", "Move to front", "Remove"}
+                        : new String[]{"Rename", "Move to front", "Remove", extra}, (dialog, index) -> {
                     if (index == 0) askName("Rename", item.title(), name -> {
                         if (!list.contains(item)) return;
                         list.set(list.indexOf(item), new Shortcut(item.id(), name, item.url(), item.containerId(),
@@ -1652,6 +1729,7 @@ public final class BrowserActivity extends ComponentActivity {
                     else if (index == 1) {
                         if (!list.remove(item)) return;
                         list.add(0, item);
+                        if (space != null) space.folders.moveToFront(item.id());
                         haptic();
                         if (list == store.bookmarks) sync.editMobile(item, null, true, this::libraryChanged);
                         saveAndRefresh();
@@ -1661,7 +1739,8 @@ public final class BrowserActivity extends ComponentActivity {
                         removeShortcut(list, item, list == store.bookmarks && sync.getBookmarksEnabled()
                                 ? "Remove bookmark from synced devices?"
                                 : shared ? "Remove shortcut from synced devices?" : "Remove shortcut");
-                    } else closeTabFromUi(attached);
+                    } else if (attached != null) closeTabFromUi(attached);
+                    else if (space != null && list.contains(item)) chooseTabFolder(space, item.id());
                 }).show();
     }
 
@@ -1764,15 +1843,352 @@ public final class BrowserActivity extends ComponentActivity {
         morph.start();
     }
 
-    private void addPin(LinearLayout list, Space space, Shortcut item) {
+    private record TabDrag(Space space, Shortcut item, Tab tab, boolean essential, Runnable more) {}
+    private TabDrag tabDrag;
+    private LinearLayout dragActions;
+    private FrameLayout dragActionSlot;
+    private View dragSource;
+    private View openTabsStart;
+    private boolean overOpenTabs;
+
+    private void draggable(View view, TabDrag drag) {
+        draggable(view, view, drag);
+    }
+
+    private void draggable(View view, View card, TabDrag drag) {
+        onLongPress(view, () -> startTabDrag(card, drag));
+        ViewCompat.addAccessibilityAction(view, "Tab actions", (pressed, arguments) -> {
+            drag.more().run();
+            return true;
+        });
+    }
+
+    private void startTabDrag(View source, TabDrag drag) {
+        if (tabDrag != null || drag.space() != currentSpace()) return;
+        tabDrag = drag;
+        dragSource = source;
+        dragActions = ui.row();
+        dragActions.setPadding(ui.dp(15), ui.dp(4), ui.dp(15), ui.dp(6));
+        if (drag.item() == null || drag.essential())
+            dragAction(R.drawable.ic_pin, "Pin", item -> placeDragged(item, false, TabFolders.ROOT));
+        dragAction(R.drawable.ic_bookmark, "Bookmark", item -> {
+            Shortcut page = dragShortcut(item);
+            if (store.bookmarks.stream().noneMatch(saved -> saved.matches(page.url(), page.containerId()))) {
+                store.bookmarks.add(0, new Shortcut(page.title(), page.url(), page.containerId()));
+                saveAndRefresh();
+            }
+            toast("Bookmark saved");
+        });
+        dragAction(R.drawable.ic_menu, "More", item -> item.more().run());
+
+        // Match the root's safe-area padding so tiles occupy the bottom search bar's slot.
+        dragActionSlot = new FrameLayout(this);
+        int extraHeight = ui.dp(10);
+        var slot = new FrameLayout.LayoutParams(-1, toolbar.getHeight() + extraHeight, Gravity.BOTTOM);
+        slot.bottomMargin = root.getPaddingBottom();
+        slot.leftMargin = root.getPaddingLeft();
+        slot.rightMargin = root.getPaddingRight();
+        dragActionSlot.addView(dragActions, new FrameLayout.LayoutParams(-1, -1));
+        browserFrame.addView(dragActionSlot, slot);
+        dragActions.setTranslationY(slot.height);
+        dragActions.animate().translationY(0).setDuration(180).start();
+        spaceSwitcher.animate().translationY(-extraHeight).setDuration(180).start();
+        toolbar.animate().alpha(0).setDuration(150).start();
+        browserFrame.setOnDragListener((view, event) -> {
+            if (event.getLocalState() != drag) return false;
+            switch (event.getAction()) {
+                case DragEvent.ACTION_DRAG_LOCATION -> highlightOpenTabs(isOverOpenTabs(drag, event.getY()));
+                case DragEvent.ACTION_DRAG_EXITED -> highlightOpenTabs(false);
+                case DragEvent.ACTION_DROP -> {
+                    if (isOverOpenTabs(drag, event.getY())) finishTabDrag(() -> makeOpenTab(drag));
+                }
+                case DragEvent.ACTION_DRAG_ENDED -> finishTabDrag(null);
+            }
+            return true;
+        });
+        if (source.startDragAndDrop(ClipData.newPlainText("Tab", ""), new View.DragShadowBuilder(source), drag, 0)) {
+            source.setAlpha(0f);
+        } else finishTabDrag(drag.more());
+    }
+
+    private boolean isOverOpenTabs(TabDrag drag, float y) {
+        if (drag.item() == null || openTabsStart == null || drag.space() != currentSpace()) return false;
+        int[] location = new int[2];
+        openTabsStart.getLocationInWindow(location);
+        int start = location[1] - ui.dp(8);
+        browserFrame.getLocationInWindow(location);
+        return y + location[1] >= start;
+    }
+
+    private void highlightOpenTabs(boolean active) {
+        if (overOpenTabs == active) return;
+        overOpenTabs = active;
+        openTabsStart.setForeground(active ? ui.surface(0x447f6fbb, 15) : null);
+    }
+
+    private void dragAction(int icon, String label, Consumer<TabDrag> action) {
+        LinearLayout tile = ZenSheet.actionTile(dragActions, ui, accent(), icon, label, label);
+        tile.setMinimumHeight(0);
+        tile.setPadding(ui.dp(2), 0, ui.dp(2), 0);
+        dropTarget(tile, action);
+    }
+
+    private void dropTarget(View target, Consumer<TabDrag> action) {
+        dropTarget(target, action, null);
+    }
+
+    private void dropTarget(View target, Consumer<TabDrag> action, Runnable expand) {
+        Runnable hover = expand == null ? null : () -> {
+            if (tabDrag != null) expand.run();
+        };
+        target.setOnDragListener((view, event) -> {
+            if (!(event.getLocalState() instanceof TabDrag drag) || drag != tabDrag
+                    || drag.space() != currentSpace()) return false;
+            switch (event.getAction()) {
+                case DragEvent.ACTION_DRAG_ENTERED -> {
+                    highlightOpenTabs(false);
+                    view.setForeground(ui.surface(0x447f6fbb, 12));
+                    if (hover != null) view.postDelayed(hover, 650);
+                }
+                case DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> {
+                    view.setForeground(null);
+                    if (hover != null) view.removeCallbacks(hover);
+                }
+                case DragEvent.ACTION_DROP -> {
+                    view.setForeground(null);
+                    if (hover != null) view.removeCallbacks(hover);
+                    finishTabDrag(() -> action.accept(drag));
+                }
+            }
+            return true;
+        });
+    }
+
+    private void finishTabDrag(Runnable action) {
+        if (tabDrag == null) return;
+        tabDrag = null;
+        clearEssentialGap();
+        highlightOpenTabs(false);
+        dragSource.setAlpha(1f);
+        dragSource = null;
+        LinearLayout actions = dragActions;
+        FrameLayout slot = dragActionSlot;
+        dragActions = null;
+        dragActionSlot = null;
+        browserFrame.setOnDragListener(null);
+        actions.animate().translationY(slot.getHeight()).setDuration(140)
+                .withEndAction(() -> browserFrame.removeView(slot)).start();
+        spaceSwitcher.animate().translationY(0).setDuration(140).start();
+        toolbar.animate().alpha(1).setDuration(150).start();
+        if (action != null) content.post(action);
+    }
+
+    private Shortcut dragShortcut(TabDrag drag) {
+        if (drag.item() != null) return drag.item();
+        Tab tab = drag.tab();
+        return new Shortcut(tab.id, tabTitle(tab), tab.url, tab.containerId);
+    }
+
+    private Tab existingDragTab(TabDrag drag) {
+        if (drag.tab() != null) return drag.tab();
+        if (drag.essential()) return tabs().essentialTab(drag.item());
+        return tabs().matchingPage(drag.item(), store.essentialsFor(drag.item().containerId()));
+    }
+
+    private void placeDragged(TabDrag drag, boolean essential, String folder) {
+        placeDragged(drag, essential, folder, Integer.MAX_VALUE);
+    }
+
+    private void placeDragged(TabDrag drag, boolean essential, String folder, int index) {
+        if (drag.space() != currentSpace()) return;
+        Shortcut item = dragShortcut(drag);
+        Space space = drag.space();
+        if (essential && !space.containerId.equals(item.containerId())) return;
+        if (!essential && !folder.isEmpty() && !space.folders.folders.containsKey(folder)) return;
+        if (drag.essential() && essential) return;
+        Tab tab = existingDragTab(drag);
+        ArrayList<Shortcut> target = essential ? store.essentialsFor(item.containerId()) : space.pins;
+        Shortcut existing = target.stream().filter(saved -> saved.matches(item.url(), item.containerId()))
+                .findFirst().orElse(null);
+        removeDraggedShortcut(drag);
+        // An Essential and a Space pin have different roles in desktop sync.
+        boolean newShortcut = drag.item() == null || drag.essential() != essential;
+        Shortcut placed = existing != null ? existing : newShortcut
+                ? new Shortcut(UUID.randomUUID().toString(), item.title(), item.url(), item.containerId(), item.customIcon())
+                : item;
+        if (!target.contains(placed)) target.add(Math.min(index, target.size()), placed);
+        if (!essential) space.folders.move(placed.id(), folder);
+        if (essential && tab != null && tabs().essentialTab(placed) == null) tab.id = placed.id();
+        snapshotTabs();
+        saveAndRefresh();
+    }
+
+    private void makeOpenTab(TabDrag drag) {
+        if (drag.space() != currentSpace() || drag.item() == null) return;
+        Tab tab = existingDragTab(drag);
+        if (tab == null) {
+            Shortcut item = drag.item();
+            tab = createTab(drag.space(), item.url(), item.containerId());
+            tabs().tabs.add(tab);
+        }
+        removeDraggedShortcut(drag);
+        snapshotTabs();
+        saveAndRefresh();
+    }
+
+    private void removeDraggedShortcut(TabDrag drag) {
+        Shortcut item = drag.item();
+        if (item == null) return;
+        if (drag.essential()) store.essentialsFor(item.containerId()).remove(item);
+        else {
+            drag.space().pins.remove(item);
+            drag.space().folders.remove(item.id());
+        }
+    }
+
+    private record PinnedEntry(String id, int depth) {}
+
+    private void addPinnedTabs(LinearLayout list, Space space) {
+        Map<String, Shortcut> pins = new HashMap<>();
+        for (Shortcut pin : space.pins) pins.put(pin.id(), pin);
+        var children = space.folders.children(space.pins);
+        addPinnedChildren(list, space, pins, children, TabFolders.ROOT, 0);
+    }
+
+    private void addPinnedChildren(LinearLayout list, Space space, Map<String, Shortcut> pins,
+                                   Map<String, List<String>> children, String parent, int depth) {
+        var pending = new ArrayDeque<PinnedEntry>();
+        pushPinnedEntries(pending, children.getOrDefault(parent, List.of()), depth);
+        while (!pending.isEmpty()) {
+            PinnedEntry entry = pending.pop();
+            TabFolders.Folder folder = space.folders.folders.get(entry.id());
+            if (folder == null) addPin(list, space, pins.get(entry.id()), entry.depth());
+            else {
+                boolean expanded = space.folders.expanded.contains(folder.id());
+                addTabFolder(list, space, folder, expanded, entry.depth());
+                if (expanded) pushPinnedEntries(pending, children.getOrDefault(folder.id(), List.of()),
+                        entry.depth() + 1);
+            }
+        }
+    }
+
+    private void pushPinnedEntries(ArrayDeque<PinnedEntry> pending, List<String> children, int depth) {
+        for (int i = children.size() - 1; i >= 0; i--) pending.push(new PinnedEntry(children.get(i), depth));
+    }
+
+    private void addTabFolder(LinearLayout list, Space space, TabFolders.Folder folder, boolean expanded, int depth) {
+        View icon = folder.icon().isEmpty() ? ui.icon(R.drawable.zen_picker_folder, accent(), null, null)
+                : spaceImage(folder.icon(), false, accent());
+        View caret = ui.icon(expanded ? R.drawable.ic_down : R.drawable.ic_next, MUTED, null, null);
+        LinearLayout row = settingRow(icon, folder.name(), null, withHaptic(() -> {
+            if (!space.folders.expanded.remove(folder.id())) space.folders.expanded.add(folder.id());
+            store.save();
+            int scrollY = ((View) list.getParent()).getScrollY();
+            show(Screen.SPACE);
+            if (chromePage.findViewWithTag(space.id) instanceof ScrollView scroll) {
+                scroll.post(() -> scroll.scrollTo(0, scrollY));
+            }
+        }), caret);
+        ViewCompat.setStateDescription(row, expanded ? "Expanded" : "Collapsed");
+        onLongPress(row, () -> editTabFolder(space, folder));
+        dropTarget(row, drag -> placeDragged(drag, false, folder.id()), () -> {
+            if (!space.folders.expanded.add(folder.id())) return;
+            Map<String, Shortcut> pins = new HashMap<>();
+            for (Shortcut pin : space.pins) pins.put(pin.id(), pin);
+            LinearLayout children = ui.column();
+            addPinnedChildren(children, space, pins, space.folders.children(space.pins), folder.id(), depth + 1);
+            list.addView(children, list.indexOfChild(row) + 1);
+            if (caret instanceof ImageView image) image.setImageResource(R.drawable.ic_down);
+            ViewCompat.setStateDescription(row, "Expanded");
+            store.save();
+        });
+        addPinnedRow(list, row, depth);
+    }
+
+    private void createTabFolder(Space space, String parent) {
+        askName("New tab folder", "", name -> {
+            if (!store.spaces.contains(space) || (!parent.isEmpty() && !space.folders.folders.containsKey(parent))) return;
+            space.folders.add(name, parent, space.pins);
+            if (!parent.isEmpty()) space.folders.expanded.add(parent);
+            saveAndRefresh();
+        });
+    }
+
+    private void editTabFolder(Space space, TabFolders.Folder folder) {
+        popup(R.drawable.zen_picker_folder, folder.name())
+                .icons(R.drawable.ic_type, R.drawable.ic_plus, R.drawable.zen_picker_folder,
+                        R.drawable.ic_pin, R.drawable.ic_trash)
+                .setItems(new String[]{"Rename", "New subfolder", "Move to folder", "Move to front", "Remove folder"},
+                        (dialog, index) -> {
+                            if (!space.folders.folders.containsKey(folder.id())) return;
+                            switch (index) {
+                                case 0 -> askName("Rename folder", folder.name(), name -> {
+                                    var current = space.folders.folders.get(folder.id());
+                                    if (current == null) return;
+                                    space.folders.folders.put(folder.id(), new TabFolders.Folder(folder.id(), name, current.icon()));
+                                    saveAndRefresh();
+                                });
+                                case 1 -> createTabFolder(space, folder.id());
+                                case 2 -> chooseTabFolder(space, folder.id());
+                                case 3 -> {
+                                    space.folders.moveToFront(folder.id());
+                                    saveAndRefresh();
+                                }
+                                case 4 -> popup(R.drawable.ic_trash, "Remove folder?")
+                                        .setMessage("Its pinned tabs and subfolders will move up one level.")
+                                        .cancelButton("Cancel").confirm("Remove folder", true, () -> {
+                                            space.folders.remove(folder.id());
+                                            saveAndRefresh();
+                                        }).show();
+                            }
+                        }).show();
+    }
+
+    private void chooseTabFolder(Space space, String id) {
+        ArrayList<String> destinations = new ArrayList<>();
+        ArrayList<String> labels = new ArrayList<>();
+        destinations.add(TabFolders.ROOT);
+        labels.add("Top level in " + space.name);
+        for (TabFolders.Folder folder : space.folders.folders.values()) {
+            if (!space.folders.contains(id, folder.id())) {
+                destinations.add(folder.id());
+                var path = new ArrayDeque<String>();
+                for (String parent = folder.id(); !parent.isEmpty(); parent = space.folders.parent(parent)) {
+                    path.addFirst(space.folders.folders.get(parent).name());
+                }
+                labels.add(String.join(" / ", path));
+            }
+        }
+        popup(R.drawable.zen_picker_folder, "Move to folder")
+                .setSingleChoiceItems(labels.toArray(new String[0]), destinations.indexOf(space.folders.parent(id)),
+                        (dialog, index) -> {
+                            String parent = destinations.get(index);
+                            if (parent.equals(space.folders.parent(id)) || space.folders.contains(id, parent)
+                                    || (!parent.isEmpty() && !space.folders.folders.containsKey(parent))) return;
+                            if (!space.folders.folders.containsKey(id)
+                                    && space.pins.stream().noneMatch(pin -> pin.id().equals(id))) return;
+                            space.folders.move(id, parent);
+                            saveAndRefresh();
+                        }).show();
+    }
+
+    private void addPin(LinearLayout list, Space space, Shortcut item, int depth) {
         String subtitle = item.containerId().equals(space.containerId) ? null : store.containerName(item.containerId());
         View icon = item.customIcon().isEmpty() ? ui.icon(R.drawable.ic_pin, accent(), null, null)
                 : siteIcon(item.url(), item.title(), 24, item.id(), item.customIcon());
         LinearLayout row = settingRow(icon, item.title(), subtitle, () -> openShortcut(item),
                 ui.icon(R.drawable.ic_next, MUTED, null, null));
         row.setOnClickListener(clicked -> openFromSpace(row, 13, () -> openShortcut(item)));
-        onLongPress(row, () -> editShortcut(space.pins, item));
-        list.addView(row, new LinearLayout.LayoutParams(-1, ui.dp(53)));
+        draggable(row, new TabDrag(space, item, null, false,
+                () -> editShortcut(space.pins, item, null, space)));
+        dropTarget(row, drag -> placeDragged(drag, false, space.folders.parent(item.id())));
+        addPinnedRow(list, row, depth);
+    }
+
+    private void addPinnedRow(LinearLayout list, View row, int depth) {
+        var size = new LinearLayout.LayoutParams(-1, ui.dp(53));
+        size.setMarginStart(ui.dp(14 * Math.min(depth, 5)));
+        list.addView(row, size);
     }
 
     private void addTab(LinearLayout list, Tab tab, Space space, SpaceTabs owner, boolean privateMode,
@@ -1792,7 +2208,9 @@ public final class BrowserActivity extends ComponentActivity {
             select(tab);
             show(Screen.PAGE);
         }));
-        if (!privateMode) onLongPress(open, () -> showTabSheet(tab, false));
+        if (!privateMode) {
+            draggable(open, row, new TabDrag(space, null, tab, false, () -> showTabSheet(tab, false)));
+        }
         row.addView(open, new LinearLayout.LayoutParams(0, -1, 1));
         row.addView(ui.icon(R.drawable.ic_close, MUTED, "Close " + tabTitle(tab), () -> closeTabFromUi(tab)),
                 new LinearLayout.LayoutParams(ui.dp(48), -1));
@@ -3600,6 +4018,9 @@ public final class BrowserActivity extends ComponentActivity {
                 .cancelButton("Cancel")
                 .confirm("Remove", true, () -> {
                     if (!list.remove(item)) return;
+                    for (Space space : store.spaces) {
+                        if (list == space.pins) space.folders.remove(item.id());
+                    }
                     haptic();
                     if (list == store.bookmarks) sync.editMobile(item, null, false, this::libraryChanged);
                     if (list == store.history) sync.forget(item.url(), this::libraryChanged);

@@ -12,6 +12,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.Assert.*;
@@ -298,6 +299,101 @@ public class DesktopSpacesTest {
         assertEquals("Renamed Container", applied.get(container.id()).getJSONObject("data").getString("name"));
         assertEquals("[\"folder\",\"split\"]", applied.get("w").getJSONObject("data").getJSONArray("children").toString());
         assertTrue(applied.get("w").getJSONObject("data").has("theme"));
+    }
+
+    @Test public void nestedFoldersKeepSidebarOrderAndExpansionAcrossRestart() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("nestedFolders", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        var server = folderSnapshot();
+        String snapshot = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(store, snapshot, "one");
+        String prefix = DesktopSpaces.prefix("one");
+        var space = store.active;
+        var children = space.folders.children(space.pins);
+        assertEquals(List.of(prefix + "root-pin", prefix + "outer"), children.get(TabFolders.ROOT));
+        assertEquals(List.of(prefix + "inner"), children.get(prefix + "outer"));
+        assertEquals(List.of(prefix + "nested-pin"), children.get(prefix + "inner"));
+
+        space.folders.expanded.add(prefix + "outer");
+        store.save();
+        store = new WorkspaceStore(prefs);
+        assertTrue(store.active.folders.expanded.contains(prefix + "outer"));
+        assertEquals(children, store.active.folders.children(store.active.pins));
+        var captured = DesktopLayoutSync.capture(store, "one");
+        assertTrue(DesktopLayoutSync.plan(captured, DesktopLayoutSync.baseline(captured, snapshot), server)
+                .writes().isEmpty());
+    }
+
+    @Test public void moveAndUngroupFoldersPreservePinsAndDesktopOnlyChildren() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("moveFolders", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        var server = folderSnapshot();
+        String snapshot = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(store, snapshot, "one");
+        String prefix = DesktopSpaces.prefix("one");
+        var baseline = DesktopLayoutSync.baseline(DesktopLayoutSync.capture(store, "one"), snapshot);
+        var space = store.active;
+        space.folders.add("Reading", prefix + "outer", space.pins);
+        String folder = space.folders.folders.values().stream().filter(item -> item.name().equals("Reading"))
+                .findFirst().orElseThrow().id();
+        space.folders.remove(prefix + "inner");
+        space.folders.move(prefix + "nested-pin", folder);
+        var sent = DesktopLayoutSync.capture(store, "one");
+        var plan = DesktopLayoutSync.plan(sent, baseline, server);
+        String echoed = apply(server, plan);
+        var applied = index(echoed);
+        assertTrue(applied.get("inner").getBoolean("deleted"));
+        assertEquals(folder, applied.get("nested-pin").getJSONObject("data").getString("folderId"));
+        assertEquals("outer", applied.get(folder).getJSONObject("data").getString("parentFolderId"));
+        assertEquals("[\"nested-pin\"]", applied.get(folder).getJSONObject("data").getJSONArray("children").toString());
+        assertEquals(new JSONArray().put(folder).put("live").toString(),
+                applied.get("outer").getJSONObject("data").getJSONArray("children").toString());
+
+        DesktopSpaces.merge(store, echoed, "one", DesktopLayoutSync.syncedIds(sent, echoed));
+        assertEquals(List.of(prefix + "nested-pin"), store.active.folders.children(store.active.pins).get(folder));
+    }
+
+    @Test public void keepsFolderIfDesktopConcurrentlyAddsChild() throws Exception {
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("folderConflict", Context.MODE_PRIVATE);
+        var store = new WorkspaceStore(prefs);
+        var server = folderSnapshot();
+        String snapshot = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(store, snapshot, "one");
+        var baseline = DesktopLayoutSync.baseline(DesktopLayoutSync.capture(store, "one"), snapshot);
+        store.active.folders.remove(DesktopSpaces.prefix("one") + "inner");
+        server.put("remote-pin", pinned("remote-pin", "inner"));
+        server.get("inner").getJSONObject("data").getJSONArray("children").put("remote-pin");
+        var plan = DesktopLayoutSync.plan(DesktopLayoutSync.capture(store, "one"), baseline, server);
+        var applied = index(apply(server, plan));
+        assertFalse(applied.get("inner").optBoolean("deleted"));
+        assertEquals("outer", applied.get("nested-pin").getJSONObject("data").getString("folderId"));
+        assertEquals("inner", applied.get("remote-pin").getJSONObject("data").getString("folderId"));
+        assertEquals("[\"inner\",\"live\",\"nested-pin\"]",
+                applied.get("outer").getJSONObject("data").getJSONArray("children").toString());
+    }
+
+    private static Map<String, JSONObject> folderSnapshot() throws Exception {
+        var server = index(DESKTOP);
+        server.get("p").getJSONObject("data").put("children", new JSONArray().put("root-pin").put("outer"));
+        server.put("outer", folder("outer", JSONObject.NULL, new JSONArray().put("inner").put("live"), JSONObject.NULL));
+        server.put("inner", folder("inner", "outer", new JSONArray().put("nested-pin"), JSONObject.NULL));
+        server.put("live", folder("live", "outer", new JSONArray(), new JSONObject().put("type", "rss")));
+        server.put("root-pin", pinned("root-pin", JSONObject.NULL));
+        server.put("nested-pin", pinned("nested-pin", "inner"));
+        return server;
+    }
+
+    private static JSONObject folder(String id, Object parent, JSONArray children, Object live) throws Exception {
+        return new JSONObject().put("id", id).put("kind", "folder").put("data", new JSONObject()
+                .put("folderId", id).put("name", id).put("workspaceUuid", "p").put("parentFolderId", parent)
+                .put("live", live).put("children", children).put("icon", JSONObject.NULL));
+    }
+
+    private static JSONObject pinned(String id, Object folder) throws Exception {
+        return new JSONObject().put("id", id).put("kind", "tab").put("data", new JSONObject()
+                .put("tabId", id).put("title", id).put("url", "https://" + id + ".example.org")
+                .put("pinned", true).put("essential", false).put("containerGuid", "builtin-2")
+                .put("workspaceUuid", "p").put("folderId", folder));
     }
 
     @Test public void phoneThemeEditsPreserveConcurrentDesktopSettings() throws Exception {

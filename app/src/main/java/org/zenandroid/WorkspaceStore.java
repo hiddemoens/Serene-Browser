@@ -89,6 +89,7 @@ final class WorkspaceStore {
         String containerId;
         int color;
         final ArrayList<Shortcut> pins = new ArrayList<>();
+        final TabFolders folders = new TabFolders();
         final ArrayList<Shortcut> pages = new ArrayList<>();
         final ArrayList<Shortcut> recentlyClosed = new ArrayList<>();
         final LinkedHashMap<String, String> tabStates = new LinkedHashMap<>();
@@ -204,7 +205,7 @@ final class WorkspaceStore {
     }
 
     boolean demoSpace(Space space) {
-        if (!space.starter || !space.pins.isEmpty() || desktopOwner(space.id) != null || !space.icon.isEmpty()) {
+        if (!space.starter || !space.pins.isEmpty() || !space.folders.folders.isEmpty() || desktopOwner(space.id) != null || !space.icon.isEmpty()) {
             return false;
         }
         Container container = container(space.containerId);

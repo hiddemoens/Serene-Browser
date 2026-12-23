@@ -51,7 +51,8 @@ final class ZenRecords {
                     .put("children", tabs(result, space.pins, space.id));
             result.put(record(space.id, "space", data).put("localColor", space.color)
                     .put("textureType", space.texture.type()).put("texture", space.texture.strength())
-                    .put("gradient", new JSONArray(space.gradient)));
+                    .put("gradient", new JSONArray(space.gradient))
+                    .put("sidebar", space.folders.write(space.pins)));
         }
         result.put(record("layout", "layout", new JSONObject().put("spaces", order)
                 .put("essentials", essentials)));
@@ -105,6 +106,7 @@ final class ZenRecords {
                 for (int j = 0; j < gradient.length(); j++) space.gradient[j] = gradient.getInt(j);
             }
             readTabs(records, data.getJSONArray("children"), space.pins);
+            space.folders.read(records.get(id).optJSONArray("sidebar"));
             store.spaces.add(space);
         }
         JSONObject tiles = layout.getJSONObject("essentials");

@@ -10,9 +10,11 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /** Merge a complete Zen snapshot while isolating different Mozilla accounts' cookie jars. */
 final class DesktopSpaces {
@@ -31,6 +33,7 @@ final class DesktopSpaces {
         JSONArray snapshot = new JSONArray(raw);
         Map<String, JSONObject> spaces = new LinkedHashMap<>();
         Map<String, JSONObject> tabs = new LinkedHashMap<>();
+        Map<String, JSONObject> folders = new LinkedHashMap<>();
         Map<String, String> containers = new LinkedHashMap<>();
         Map<String, JSONObject> styles = new LinkedHashMap<>();
         JSONObject layout = null;
@@ -49,6 +52,9 @@ final class DesktopSpaces {
                 case "tab" -> {
                     if (data.optBoolean("pinned") && webUrl(data.optString("url"))) tabs.put(id, data);
                 }
+                case "folder" -> {
+                    if (data.isNull("live")) folders.put(id, data);
+                }
                 case "layout" -> layout = data;
             }
         }
@@ -66,11 +72,7 @@ final class DesktopSpaces {
             space.gradient = gradient(space.theme);
             space.texture = SpaceTexture.read(space.theme);
             incoming.put(id, space);
-            for (String tabId : ordered(data.optJSONArray("children"), tabs.keySet())) {
-                JSONObject tab = tabs.get(tabId);
-                if (tab.optBoolean("essential") || !id.equals(tab.optString("workspaceUuid"))) continue;
-                space.pins.add(shortcut(localIds, prefix, tabId, tab, containers));
-            }
+            importPins(space, id, data, folders, tabs, containers, localIds, prefix);
         }
         JSONObject layoutTiles = layout.optJSONObject("essentials");
         for (JSONObject tab : tabs.values()) {
@@ -115,6 +117,7 @@ final class DesktopSpaces {
                 existing.gradient = space.gradient;
                 existing.texture = space.texture;
                 mergeShortcuts(store, existing.pins, space.pins, uid);
+                existing.folders.replaceSynced(space.folders, item -> linked(store, item, uid));
                 ordered.add(existing);
             }
         }
@@ -146,6 +149,55 @@ final class DesktopSpaces {
         store.reconcileStarters();
         store.save();
         return incoming.size();
+    }
+
+    private static void importPins(Space space, String spaceId, JSONObject spaceData,
+                                   Map<String, JSONObject> folders, Map<String, JSONObject> tabs,
+                                   Map<String, String> containers, Map<String, String> localIds,
+                                   String prefix) throws JSONException {
+        Map<String, JSONObject> spaceFolders = new LinkedHashMap<>();
+        Map<String, Set<String>> children = new LinkedHashMap<>();
+        children.put(TabFolders.ROOT, new LinkedHashSet<>());
+        for (var entry : folders.entrySet()) {
+            JSONObject data = entry.getValue();
+            if (!spaceId.equals(data.optString("workspaceUuid"))) continue;
+            String id = localId(localIds, prefix, entry.getKey());
+            space.folders.folders.put(id, new TabFolders.Folder(id, data.optString("name"),
+                    data.isNull("icon") ? "" : data.optString("icon")));
+            spaceFolders.put(entry.getKey(), data);
+            children.put(entry.getKey(), new LinkedHashSet<>());
+        }
+        for (var entry : spaceFolders.entrySet()) {
+            String id = entry.getKey();
+            String parent = entry.getValue().optString("parentFolderId", TabFolders.ROOT);
+            if (!validParent(id, parent, spaceFolders)) parent = TabFolders.ROOT;
+            children.get(parent).add(id);
+        }
+        for (String id : ordered(spaceData.optJSONArray("children"), tabs.keySet())) {
+            JSONObject tab = tabs.get(id);
+            if (tab.optBoolean("essential") || !spaceId.equals(tab.optString("workspaceUuid"))) continue;
+            space.pins.add(shortcut(localIds, prefix, id, tab, containers));
+            String parent = tab.optString("folderId", TabFolders.ROOT);
+            children.getOrDefault(parent, children.get(TabFolders.ROOT)).add(id);
+        }
+        for (var entry : children.entrySet()) {
+            String parent = entry.getKey();
+            JSONObject data = parent.isEmpty() ? spaceData : spaceFolders.get(parent);
+            List<String> order = ordered(data.optJSONArray("children"), entry.getValue()).stream()
+                    .map(id -> localId(localIds, prefix, id)).collect(Collectors.toList());
+            space.folders.loadOrder(parent.isEmpty() ? parent : localId(localIds, prefix, parent), order);
+        }
+    }
+
+    private static boolean validParent(String id, String parent, Map<String, JSONObject> folders) {
+        Set<String> visited = new HashSet<>();
+        visited.add(id);
+        for (String next = parent; !next.isEmpty(); ) {
+            JSONObject folder = folders.get(next);
+            if (folder == null || !visited.add(next)) return false;
+            next = folder.isNull("parentFolderId") ? TabFolders.ROOT : folder.optString("parentFolderId");
+        }
+        return true;
     }
 
     static int[] gradient(JSONObject theme) {

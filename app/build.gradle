@@ -44,6 +44,12 @@ android {
         pushValues.each { name, value -> buildConfigField 'String', name, groovy.json.JsonOutput.toJson(value) }
     }
 
+    buildTypes {
+        debug {
+            applicationIdSuffix '.dev'
+        }
+    }
+
     // Keep local development builds universal. Publish one standalone APK per GeckoView ABI.
     splits {
         abi {

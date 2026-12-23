@@ -46,22 +46,29 @@ final class ZenSheet extends ZenPanel {
             tiles.setPadding(0, ui.dp(5), 0, ui.dp(7));
             body.addView(tiles);
         }
+        LinearLayout tile = actionTile(tiles, ui, accent, icon, title, description);
+        ui.action(tile, TILE, 16, choose(action));
+        tile.setEnabled(enabled);
+        if (!enabled) tile.setAlpha(.42f);
+    }
+
+    static LinearLayout actionTile(LinearLayout row, ZenChrome ui, int accent, int icon,
+                                   String title, String description) {
         LinearLayout tile = ui.column();
         tile.setGravity(Gravity.CENTER);
         tile.setMinimumHeight(ui.dp(76));
         tile.setPadding(ui.dp(2), ui.dp(10), ui.dp(2), ui.dp(10));
+        tile.setBackground(ui.surface(TILE, 16));
         tile.addView(ui.icon(icon, accent, null, null), ui.dp(28), ui.dp(28));
         TextView label = ui.title(title, 13);
         label.setGravity(Gravity.CENTER);
         label.setPadding(0, ui.dp(5), 0, 0);
         tile.addView(label);
         tile.setContentDescription(description);
-        ui.action(tile, TILE, 16, choose(action));
-        tile.setEnabled(enabled);
-        if (!enabled) tile.setAlpha(.42f);
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -1, 1);
-        if (tiles.getChildCount() != 0) size.setMarginStart(ui.dp(8));
-        tiles.addView(tile, size);
+        if (row.getChildCount() != 0) size.setMarginStart(ui.dp(8));
+        row.addView(tile, size);
+        return tile;
     }
 
     LinearLayout row(int icon, String title, boolean enabled, Runnable action) {
