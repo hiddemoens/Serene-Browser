@@ -70,7 +70,6 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
-import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 import com.google.mlkit.vision.barcode.common.Barcode;
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions;
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning;
@@ -102,6 +101,7 @@ import java.util.function.Consumer;
 
 public final class BrowserActivity extends ComponentActivity {
     private static final String BLANK = "about:blank";
+    private static final int TABLET_REFRESH_TRAVEL_DP = 44;
     private static final int SEARCH_FIELD_HEIGHT = 46;
     private static GeckoRuntime runtime;
     private ReaderView readerView;
@@ -229,7 +229,7 @@ public final class BrowserActivity extends ComponentActivity {
     private LinearLayout root;
     private PageToolbar toolbar;
     private LinearLayout chromePage;
-    private SwipeRefreshLayout homeRefresh;
+    private boolean homeSyncRefreshing;
     private FrameLayout updateArea;
     private int updateToolbarClearance;
     private FrameLayout content;
@@ -304,6 +304,9 @@ public final class BrowserActivity extends ComponentActivity {
                 if (complete != null) root.post(() -> complete.accept(result.getResultCode() == RESULT_OK));
             });
     private SearchLoadOutline searchLoadOutline;
+    private SearchLoadOutline homeSyncOutline;
+    private SearchLoadOutline hiddenSidebarRefreshOutline;
+    private View hiddenSidebarRefresh;
     private Tab outlinedTab;
     private GradientDrawable toolbarEdge;
     private LayerDrawable pageToolbarOutline;
@@ -370,10 +373,13 @@ public final class BrowserActivity extends ComponentActivity {
         });
         workspaceSidebar.setVisibility(View.GONE);
         sidebarAddress = new FrameLayout(this);
+        sidebarAddress.setClipChildren(false);
+        sidebarAddress.setClipToPadding(false);
         sidebarAddress.setPadding(ui.dp(17), 0, ui.dp(17), ui.dp(8));
         workspaceSidebar.addView(sidebarAddress, new LinearLayout.LayoutParams(-1, -2));
         workspaceRow.addView(workspaceSidebar, new LinearLayout.LayoutParams(0, -1));
         content = new FrameLayout(this);
+        content.setClipChildren(false);
         workspaceRow.addView(content, new LinearLayout.LayoutParams(0, -1, 1));
         root.addView(workspaceViewport, new LinearLayout.LayoutParams(-1, 0, 1));
         content.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
@@ -396,6 +402,16 @@ public final class BrowserActivity extends ComponentActivity {
         chromePage = ui.column();
         content.addView(chromePage, new FrameLayout.LayoutParams(-1, -1));
         setupToolbar();
+        hiddenSidebarRefreshOutline = new SearchLoadOutline(ui.dp(2));
+        hiddenSidebarRefresh = new View(this);
+        hiddenSidebarRefresh.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        hiddenSidebarRefresh.setBackground(new android.graphics.drawable.InsetDrawable(
+                hiddenSidebarRefreshOutline, ui.dp(8)));
+        hiddenSidebarRefresh.setVisibility(View.GONE);
+        var refreshParams = new FrameLayout.LayoutParams(ui.dp(48), ui.dp(48),
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        refreshParams.topMargin = ui.dp(4);
+        content.addView(hiddenSidebarRefresh, refreshParams);
         updateArea = new FrameLayout(this);
         updates = new AppUpdates(this, ui, updateArea);
         browserFrame = new FrameLayout(this);
@@ -496,7 +512,13 @@ public final class BrowserActivity extends ComponentActivity {
     private void updateSearchLoadOutline() {
         Tab tab = screen == Screen.PAGE && fullscreenSession == null ? current() : null;
         int progress = tab == null ? 100 : tab.loadProgress;
-        searchLoadOutline.update(progress, accent(), tab != null && tab == outlinedTab);
+        Space space = currentSpace();
+        int primary = accent(space);
+        int[] stops = space == null ? new int[0] : prefs.gradient(space);
+        int secondary = stops.length > 1 ? themeAccent(stops[1], true) : primary;
+        searchLoadOutline.update(progress, primary, secondary, tab != null && tab == outlinedTab);
+        hiddenSidebarRefreshOutline.setColors(primary, secondary);
+        homeSyncOutline.setColors(primary, secondary);
         outlinedTab = tab;
     }
 
@@ -507,6 +529,8 @@ public final class BrowserActivity extends ComponentActivity {
         toolbarEdge = new GradientDrawable();
         toolbarEdge.setCornerRadius(ui.dp(28));
         searchLoadOutline = new SearchLoadOutline(ui.dp(2));
+        homeSyncOutline = new SearchLoadOutline(ui.dp(2));
+        toolbar.setClipChildren(false);
         pageToolbarOutline = new LayerDrawable(new android.graphics.drawable.Drawable[] {
                 toolbarEdge, searchLoadOutline
         });
@@ -617,12 +641,14 @@ public final class BrowserActivity extends ComponentActivity {
         toolbar.setClickable(page && !inSidebar);
         toolbar.setSwipeEnabled(page && !inSidebar);
         field.setBackground(ui.surface(page || inSidebar ? Color.TRANSPARENT : TILE, SEARCH_FIELD_HEIGHT / 2));
+        field.setForeground(next == Screen.SPACE && !inSidebar ? homeSyncOutline : null);
+        searchLoadOutline.setSyncPullProgress(inSidebar && homeSyncRefreshing ? 1 : 0);
+        toolbar.setSearchOutline(page || inSidebar ? searchLoadOutline : null);
         if (inSidebar) {
-            toolbar.setClipToOutline(false);
-            toolbar.setBackground(ui.surface(TILE, 16));
+            toolbar.setBackgroundColor(ui.resolve(TILE));
             toolbar.setPadding(ui.dp(4), 0, ui.dp(2), 0);
             toolbarEdge.setStroke(0, Color.TRANSPARENT);
-            toolbar.setForeground(page ? pageToolbarOutline : null);
+            toolbar.setForeground(pageToolbarOutline);
             if (toolbar.getParent() != sidebarAddress) {
                 sidebarAddress.addView(toolbar, new FrameLayout.LayoutParams(-1, ui.dp(48)));
             }
@@ -632,12 +658,6 @@ public final class BrowserActivity extends ComponentActivity {
         if (page) {
             toolbar.setPadding(ui.dp(10), 0, ui.dp(3), 0);
             toolbar.setBackground(backdrop());
-            toolbar.setOutlineProvider(new android.view.ViewOutlineProvider() {
-                @Override public void getOutline(View view, android.graphics.Outline outline) {
-                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), view.getHeight() / 2f);
-                }
-            });
-            toolbar.setClipToOutline(true);
             toolbarEdge.setStroke(ui.dp(1), ui.resolve(LINE));
             toolbar.setForeground(pageToolbarOutline);
             FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-1, ui.dp(56),
@@ -645,7 +665,6 @@ public final class BrowserActivity extends ComponentActivity {
             content.addView(toolbar, params);
             sizePageBar();
         } else {
-            toolbar.setClipToOutline(false);
             toolbar.setForeground(null);
             toolbar.setBackground(null);
             toolbar.setPadding(ui.dp(15), ui.dp(4), ui.dp(15), ui.dp(6));
@@ -1477,12 +1496,29 @@ public final class BrowserActivity extends ComponentActivity {
         return !barHidden && toolbar.getVisibility() == View.VISIBLE && toolbar.getTranslationY() == 0;
     }
 
+    private SearchLoadOutline pullRefreshOutline() {
+        return hiddenSidebarRefresh.getVisibility() == View.VISIBLE
+                ? hiddenSidebarRefreshOutline : searchLoadOutline;
+    }
+
     private PageView newPageView() {
         PageView view = new PageView(this, ui,
-                progress -> searchLoadOutline.setPullProgress((float) progress, pullRefreshColor()),
+                progress -> {
+                    var outline = pullRefreshOutline();
+                    if (outline == hiddenSidebarRefreshOutline && progress > 0) {
+                        hiddenSidebarRefresh.setTranslationY(ui.dp(TABLET_REFRESH_TRAVEL_DP) * (float) progress);
+                    }
+                    outline.setPullProgress((float) progress);
+                },
                 this::showToolbarForRefresh,
                 () -> {
                     if (screen == Screen.PAGE && current().scrollY <= 0 && isWebUrl(current().url)) {
+                        var outline = pullRefreshOutline();
+                        if (outline == hiddenSidebarRefreshOutline) {
+                            // Keep the release pulse at the charged position after the gesture resets.
+                            hiddenSidebarRefresh.setTranslationY(ui.dp(TABLET_REFRESH_TRAVEL_DP));
+                        }
+                        outline.pulseRefresh();
                         current().session.reload();
                     }
                 });
@@ -2379,11 +2415,18 @@ public final class BrowserActivity extends ComponentActivity {
         if (sidebarSwipePreview && presentation == WorkspaceSidebar.Presentation.HIDDEN) {
             presentation = WorkspaceSidebar.Presentation.FLOATING;
         }
+        boolean showRefreshCircle = screen == Screen.PAGE && width > 0
+                && presentation == WorkspaceSidebar.Presentation.HIDDEN;
+        int refreshVisibility = showRefreshCircle ? View.VISIBLE : View.GONE;
+        if (hiddenSidebarRefresh.getVisibility() != refreshVisibility) {
+            searchLoadOutline.setPullProgress(0);
+            hiddenSidebarRefreshOutline.setPullProgress(0);
+            hiddenSidebarRefresh.setVisibility(refreshVisibility);
+        }
         boolean docked = presentation == WorkspaceSidebar.Presentation.DOCKED;
         boolean floating = presentation == WorkspaceSidebar.Presentation.FLOATING;
         spaceButton.setVisibility(screen == Screen.PAGE && width == 0 ? View.VISIBLE : View.GONE);
         liveFolderViews.clear();
-        homeRefresh = null;
         if (screen == Screen.SPACE) chromePage.removeAllViews();
         if (width == 0 || presentation == WorkspaceSidebar.Presentation.HIDDEN) {
             workspaceSidebar.setVisibility(View.GONE);
@@ -2461,25 +2504,6 @@ public final class BrowserActivity extends ComponentActivity {
         scroll.setTag(space.id);
         scroll.setFillViewport(true);
         swipe.outgoing = scroll;
-        if (privateSpace == null && sync.getConnected()) {
-            SwipeRefreshLayout refresh = new SwipeRefreshLayout(this);
-            refresh.setColorSchemeColors(accent());
-            refresh.setProgressBackgroundColorSchemeColor(ui.resolve(PANEL));
-            refresh.setOnChildScrollUpCallback((layout, child) -> tabDrag != null || scroll.canScrollVertically(-1));
-            refresh.setOnRefreshListener(() -> {
-                if (sync.getBusy() || !sync.getConnected()) {
-                    refresh.setRefreshing(false);
-                    return;
-                }
-                haptic();
-                syncNow();
-            });
-            swipe.removeView(scroll);
-            refresh.addView(scroll);
-            swipe.addView(refresh, new FrameLayout.LayoutParams(-1, -1));
-            swipe.outgoing = refresh;
-            homeRefresh = refresh;
-        }
         host.addView(swipe, new LinearLayout.LayoutParams(-1, 0, 1));
         openTabsStart = populateSpace(swipe.content, space, tabs(), privateSpace != null, pageReturn, inSidebar);
         addSpaceSwitcher(host, space, swipe);
@@ -4237,6 +4261,9 @@ public final class BrowserActivity extends ComponentActivity {
         private float release;
         private int direction;
         private boolean verticalDrag;
+        private boolean canPullSync;
+        private boolean pullingSync;
+        private final float syncPullDistance = ui.dp(128);
 
         SpaceGestureFrame(boolean inSidebar) {
             super(BrowserActivity.this);
@@ -4422,6 +4449,7 @@ public final class BrowserActivity extends ComponentActivity {
             if (settling != null) return true;
             if (multiTouchStream) {
                 cancelSpaceSwipe();
+                cancelSyncPull();
                 return false;
             }
             switch (event.getActionMasked()) {
@@ -4429,12 +4457,22 @@ public final class BrowserActivity extends ComponentActivity {
                     startX = event.getX();
                     startY = originY = event.getY();
                     verticalDrag = false;
+                    canPullSync = privateSpace == null && sync.getConnected() && !sync.getBusy()
+                            && tabDrag == null && !outgoing.canScrollVertically(-1);
                     recycleVelocity();
                 }
                 case MotionEvent.ACTION_MOVE -> {
                     float dx = Math.abs(event.getX() - startX);
                     float dy = Math.abs(event.getY() - startY);
-                    if (dy > slop && dy >= dx) verticalDrag = true;
+                    if (dy > slop && dy >= dx) {
+                        verticalDrag = true;
+                        canPullSync &= event.getY() > startY;
+                        if (canPullSync && !outgoing.canScrollVertically(-1) && tabDrag == null) {
+                            pullingSync = true;
+                            setHomeSyncPull(syncPullProgress(event));
+                            return true;
+                        }
+                    }
                     if (!verticalDrag && dx > slop && dx > 1.6f * dy) {
                         drag(event);
                         return true;
@@ -4442,6 +4480,15 @@ public final class BrowserActivity extends ComponentActivity {
                 }
             }
             return super.onInterceptTouchEvent(event);
+        }
+
+        private float syncPullProgress(MotionEvent event) {
+            return clamp((event.getY() - startY - slop) / syncPullDistance);
+        }
+
+        private void cancelSyncPull() {
+            if (pullingSync && !homeSyncRefreshing) setHomeSyncPull(0);
+            pullingSync = canPullSync = false;
         }
 
         private void drag(MotionEvent event) {
@@ -4481,6 +4528,25 @@ public final class BrowserActivity extends ComponentActivity {
             if (settling != null) return true;
             if (multiTouchStream) {
                 cancelSpaceSwipe();
+                cancelSyncPull();
+                return true;
+            }
+            if (pullingSync) {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_MOVE -> setHomeSyncPull(syncPullProgress(event));
+                    case MotionEvent.ACTION_UP -> {
+                        boolean refresh = syncPullProgress(event) >= 1 && tabDrag == null
+                                && sync.getConnected() && !sync.getBusy();
+                        cancelSyncPull();
+                        if (refresh) {
+                            homeSyncRefreshing = true;
+                            setHomeSyncPull(1);
+                            haptic();
+                            syncNow();
+                        }
+                    }
+                    case MotionEvent.ACTION_CANCEL -> cancelSyncPull();
+                }
                 return true;
             }
             switch (event.getActionMasked()) {
@@ -4507,6 +4573,7 @@ public final class BrowserActivity extends ComponentActivity {
                 settling.cancel();
                 settling = null;
             }
+            cancelSyncPull();
             clearBackdropMorph();
             recycleVelocity();
             super.onDetachedFromWindow();
@@ -6194,9 +6261,19 @@ public final class BrowserActivity extends ComponentActivity {
         if (screen == Screen.SYNC) show(screen);
     }
 
+    private void setHomeSyncPull(float progress) {
+        homeSyncOutline.setSyncPullProgress(progress);
+        searchLoadOutline.setSyncPullProgress(toolbar.getParent() == sidebarAddress ? progress : 0);
+    }
+
     private void syncFinished(String error) {
         if (isDestroyed() || isFinishing()) return;
-        if (homeRefresh != null) homeRefresh.setRefreshing(false);
+        if (homeSyncRefreshing) {
+            homeSyncRefreshing = false;
+            setHomeSyncPull(0);
+            homeSyncOutline.pulseRefresh();
+            if (toolbar.getParent() == sidebarAddress) searchLoadOutline.pulseRefresh();
+        }
         if (error != null) toast(error);
         if (screen == Screen.SYNC) show(screen);
     }
@@ -7280,13 +7357,6 @@ public final class BrowserActivity extends ComponentActivity {
         int[] stops = space == null ? new int[0] : prefs.gradient(space);
         int color = stops.length > 0 ? stops[0] : COLORS[space == null ? 2 : prefs.palette(space)];
         return themeAccent(color, stops.length > 0);
-    }
-
-    private int pullRefreshColor() {
-        Space space = currentSpace();
-        int[] stops = space == null ? new int[0] : prefs.gradient(space);
-        if (stops.length < 2 || stops[0] == stops[1]) return ui.resolve(TEXT);
-        return themeAccent(stops[1], true);
     }
 
     private int themeAccent(int color, boolean fromGradient) {

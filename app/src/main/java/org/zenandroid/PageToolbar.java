@@ -1,9 +1,14 @@
 package org.zenandroid;
 
 import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Outline;
+import android.graphics.Path;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.ViewOutlineProvider;
 import android.widget.LinearLayout;
 
 final class PageToolbar extends LinearLayout {
@@ -11,12 +16,44 @@ final class PageToolbar extends LinearLayout {
     private final Runnable dismiss;
     private boolean swipeEnabled;
     private boolean dismissed;
+    private final Path pillClip = new Path();
+    private SearchLoadOutline searchOutline;
 
     PageToolbar(Context context, boolean atTop, Runnable dismiss) {
         super(context);
         setGravity(Gravity.CENTER_VERTICAL);
+        setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), view.getHeight() / 2f);
+            }
+        });
         swipe = new VerticalSwipe(context, atTop);
         this.dismiss = dismiss;
+    }
+
+    void setSearchOutline(SearchLoadOutline outline) {
+        this.searchOutline = outline;
+        invalidate();
+    }
+
+    @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+        super.onSizeChanged(width, height, oldWidth, oldHeight);
+        pillClip.rewind();
+        pillClip.addRoundRect(0, 0, width, height, height / 2f, height / 2f, Path.Direction.CW);
+    }
+
+    @Override public void draw(Canvas canvas) {
+        int save = canvas.save();
+        canvas.clipPath(pillClip);
+        super.draw(canvas);
+        canvas.restoreToCount(save);
+
+        if (searchOutline != null) {
+            save = canvas.save();
+            canvas.clipOutPath(pillClip);
+            searchOutline.drawSpill(canvas);
+            canvas.restoreToCount(save);
+        }
     }
 
     void setSwipeEnabled(boolean enabled) {
