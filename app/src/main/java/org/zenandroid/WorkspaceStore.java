@@ -90,6 +90,8 @@ final class WorkspaceStore {
         int color;
         final ArrayList<Shortcut> pins = new ArrayList<>();
         final ArrayList<Shortcut> pages = new ArrayList<>();
+        final ArrayList<Shortcut> recentlyClosed = new ArrayList<>();
+        final LinkedHashMap<String, String> tabStates = new LinkedHashMap<>();
         int selected;
         boolean starter;
         String icon = "";
@@ -136,6 +138,14 @@ final class WorkspaceStore {
                     JSONObject state = data.optJSONObject(space.id);
                     if (state == null) continue;
                     loadShortcuts(space.pages, state.optJSONArray("pages"));
+                    loadShortcuts(space.recentlyClosed, state.optJSONArray("recentlyClosed"));
+                    JSONObject tabStates = state.optJSONObject("tabStates");
+                    if (tabStates != null) {
+                        tabStates.keys().forEachRemaining(id -> {
+                            String serialized = tabStates.optString(id);
+                            if (!serialized.isEmpty()) space.tabStates.put(id, serialized);
+                        });
+                    }
                     space.selected = state.optInt("selected");
                 }
                 loadShortcuts(history, data.optJSONArray("history"));
@@ -302,6 +312,13 @@ final class WorkspaceStore {
         if (history.size() > 200) history.remove(history.size() - 1);
     }
 
+    void clearRecentlyClosed() {
+        for (Space space : spaces) {
+            for (Shortcut page : space.recentlyClosed) space.tabStates.remove(page.id());
+            space.recentlyClosed.clear();
+        }
+    }
+
     void save() {
         try {
             JSONArray starters = new JSONArray();
@@ -312,6 +329,8 @@ final class WorkspaceStore {
                     .put("bookmarks", saveShortcuts(bookmarks));
             for (Space space : spaces) {
                 data.put(space.id, new JSONObject().put("pages", saveShortcuts(space.pages))
+                        .put("recentlyClosed", saveShortcuts(space.recentlyClosed))
+                        .put("tabStates", new JSONObject(space.tabStates))
                         .put("selected", space.selected));
             }
             preferences.edit().putString("layout", data.toString()).putString("search", searchEngine).apply();

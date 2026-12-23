@@ -33,3 +33,6 @@ Ionicons by Ionic, MIT License. See Ionicons-LICENSE.txt.
 
 Grain, sand, denim and tweed texture tiles from Zen Browser 1.27.1b.
 [Zen textures](https://github.com/zen-browser/desktop/tree/1.27.1b/src/zen/images) · [MPL 2.0](https://mozilla.org/MPL/2.0/)
+
+Downloads icon converted from the Zen Desktop SVG.
+[Zen Downloads icon](https://github.com/zen-browser/desktop/blob/dev/src/browser/themes/shared/zen-icons/nucleo/downloads.svg) · [MPL 2.0](https://mozilla.org/MPL/2.0/)
