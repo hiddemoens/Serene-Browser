@@ -1983,6 +1983,8 @@ public final class BrowserActivity extends ComponentActivity {
         logo.setScaleType(ImageView.ScaleType.FIT_START);
         logo.setContentDescription(getString(R.string.app_name));
         header.addView(logo, new LinearLayout.LayoutParams(0, ui.dp(31), 1));
+        if (!spaceLocks.requiresUnlock(space))
+            header.addView(ui.icon(R.drawable.ic_search, TEXT, "Search tabs", this::openTabSearch), square(48));
         header.addView(ui.icon(R.drawable.ic_downloads, TEXT, "Downloads", this::openDownloads), square(48));
         header.addView(ui.icon(R.drawable.ic_settings, TEXT, "Settings", this::openSettings), square(48));
         host.addView(header);
@@ -3842,6 +3844,28 @@ public final class BrowserActivity extends ComponentActivity {
         }
     }
 
+    private void openTabSearch() {
+        Space space = currentSpace();
+        if (spaceLocks.requiresUnlock(space)) return;
+        var results = new ArrayList<CommandPalette.Action>();
+        addTabSearchResults(space, results);
+        hideKeyboard();
+        popup(R.drawable.ic_search, "Search tabs")
+                .searchActions("", results, "Search by title or site", "No matching tabs").show();
+    }
+
+    private void addTabSearchResults(Space space, List<CommandPalette.Action> results) {
+        for (Tab tab : tabs().tabs) {
+            if (!isWebUrl(tab.url)) continue;
+            String host = Uri.parse(tab.url).getHost();
+            results.add(new CommandPalette.Action(R.drawable.ic_tabs, tabTitle(tab), host == null ? "" : host, () -> {
+                if (currentSpace() != space || !tabs().tabs.contains(tab) || spaceLocks.requiresUnlock(space)) return;
+                select(tab);
+                show(Screen.PAGE);
+            }));
+        }
+    }
+
     private void openCommandPalette(String query) {
         Space space = currentSpace();
         boolean regular = privateSpace == null;
@@ -3887,17 +3911,7 @@ public final class BrowserActivity extends ComponentActivity {
                     commands.add(new CommandPalette.Action(R.drawable.ic_layout, "Split with tab", () -> chooseSplit(current)));
             }
         }
-        if (unlocked) {
-            for (Tab tab : tabs().tabs) {
-                if (!isWebUrl(tab.url)) continue;
-                String host = Uri.parse(tab.url).getHost();
-                commands.add(new CommandPalette.Action(R.drawable.ic_tabs, tabTitle(tab), host == null ? "" : host, () -> {
-                    if (currentSpace() != space || !tabs().tabs.contains(tab) || spaceLocks.requiresUnlock(space)) return;
-                    select(tab);
-                    show(Screen.PAGE);
-                }));
-            }
-        }
+        if (unlocked) addTabSearchResults(space, commands);
         hideKeyboard();
         popup(R.drawable.ic_search, "Command palette").commandSearch(query, commands).show();
     }
@@ -3971,7 +3985,6 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void renderSettings() {
         LinearLayout body = settingsPage("Settings", returnFromSettings);
-        body.addView(settingRow(R.drawable.ic_search, "Command palette", null, () -> openCommandPalette("")));
         LinearLayout syncRow = settingRow(R.drawable.ic_sync, "Mozilla Sync",
                 !sync.getConnected() ? "Sign in to sync with desktop Zen" :
                 sync.getLastSync() == 0 ? "Connected · Ready to sync" :
@@ -5817,13 +5830,6 @@ public final class BrowserActivity extends ComponentActivity {
                 menu.row(R.drawable.ic_space, "Move to Space", web && store.spaces.size() > 1,
                         () -> chooseTabSpace(tab));
             }
-            if (!fromDrag) menu.row(R.drawable.ic_next, "Move to front", tabs().tabs.indexOf(tab) > 0, withHaptic(() -> {
-                store.active.folders.moveToFront(tab.id);
-                tabs().moveBefore(tab, tabs().tabs.get(0));
-                snapshotTabs();
-                scheduleChanges();
-                show(Screen.SPACE);
-            }));
             menu.row(R.drawable.ic_close, "Unload tab", web && tab.session.isOpen(),
                     () -> confirmUnload(store.active, tab));
         }
@@ -5860,7 +5866,6 @@ public final class BrowserActivity extends ComponentActivity {
                     else openSync();
                 });
             }
-            menu.row(R.drawable.ic_search, "Command palette", true, () -> openCommandPalette(""));
             menu.row(R.drawable.ic_settings, "Settings", true, this::openSettings);
             menu.navigation(R.drawable.ic_back, "Back", tab.canGoBack, withHaptic(tab.session::goBack));
             menu.navigation(R.drawable.ic_forward, "Forward", tab.canGoForward, withHaptic(tab.session::goForward));

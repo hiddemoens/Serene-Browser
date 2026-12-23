@@ -110,11 +110,15 @@ final class ZenDialog extends ZenPanel {
     }
 
     ZenDialog commandSearch(String initial, java.util.List<CommandPalette.Action> commands) {
+        return searchActions(initial, commands, "Search commands, tabs, or Spaces", "No matching commands");
+    }
+
+    ZenDialog searchActions(String initial, java.util.List<CommandPalette.Action> commands, String hint, String emptyText) {
         LinearLayout search = ui.row();
         search.setBackground(ui.surface(TILE, 14));
         search.addView(ui.icon(R.drawable.ic_search, MUTED, null, null), ui.dp(40), ui.dp(48));
         EditText query = new EditText(getContext());
-        query.setHint("Search commands, tabs, or Spaces");
+        query.setHint(hint);
         query.setSingleLine();
         query.setSaveEnabled(false);
         query.setTextColor(ui.resolve(TEXT));
@@ -142,7 +146,7 @@ final class ZenDialog extends ZenPanel {
             results.removeAllViews();
             var matches = CommandPalette.matches(commands, query.getText().toString());
             if (matches.isEmpty()) {
-                TextView empty = ui.text("No matching commands", 14, MUTED);
+                TextView empty = ui.text(emptyText, 14, MUTED);
                 empty.setPadding(ui.dp(10), ui.dp(12), ui.dp(10), ui.dp(12));
                 results.addView(empty);
                 return;
