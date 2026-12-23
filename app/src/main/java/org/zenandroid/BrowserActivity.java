@@ -1366,12 +1366,16 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void assignTabId(Tab tab, String id) {
-        TabSplit split = splitFor(tab);
+        assignTabId(currentSpace(), tab, id);
+    }
+
+    private void assignTabId(Space space, Tab tab, String id) {
+        TabSplit split = space.splits.stream().filter(pair -> pair.contains(tab.id)).findFirst().orElse(null);
         if (split != null && !tab.id.equals(id)) {
-            currentSpace().splits.remove(split);
+            space.splits.remove(split);
             String first = split.first().equals(tab.id) ? id : split.first();
             String second = split.second().equals(tab.id) ? id : split.second();
-            currentSpace().splits.add(new TabSplit(split.id(), first, second, split.grid(), split.ratio()));
+            space.splits.add(new TabSplit(split.id(), first, second, split.grid(), split.ratio()));
         }
         tab.id = id;
     }
@@ -1489,17 +1493,29 @@ public final class BrowserActivity extends ComponentActivity {
         List<Tab> choices = tabs().tabs.stream().filter(tab -> tab != first && canSplit(tab)).collect(
                 java.util.stream.Collectors.toList());
         if (choices.isEmpty()) return;
-        popup(R.drawable.ic_layout, "Split with tab")
+        popup(R.drawable.ic_split_side_by_side, "Split with tab")
                 .setItems(choices.stream().map(tab -> tabTitle(tab) + "\n" + Uri.parse(tab.url).getHost())
                         .toArray(String[]::new), (dialog, index) -> {
                     Tab second = choices.get(index);
-                    popup(R.drawable.ic_layout, "Split layout")
-                            .setItems(new String[]{"Side by side", "Stacked"}, (layout, option) -> {
-                                if (currentSpace() == space && tabs().tabs.contains(first) && tabs().tabs.contains(second)
-                                        && canSplit(first) && canSplit(second))
-                                    createSplit(first, second, option == 0 ? "vsep" : "hsep");
-                            }).show();
+                    ZenSheet layout = newSheet(ui.icon(R.drawable.ic_split_side_by_side, accent(), null, null),
+                            "Split layout", false);
+                    layout.row(R.drawable.ic_split_side_by_side, "Side by side", true,
+                            () -> createChosenSplit(space, first, second, "vsep"));
+                    layout.row(R.drawable.ic_split_stacked, "Top and bottom", true,
+                            () -> createChosenSplit(space, first, second, "hsep"));
+                    layout.show();
                 }).show();
+    }
+
+    private void createChosenSplit(Space space, Tab first, Tab second, String grid) {
+        if (currentSpace() == space && tabs().tabs.contains(first) && tabs().tabs.contains(second)
+                && canSplit(first) && canSplit(second)) {
+            createSplit(first, second, grid);
+        }
+    }
+
+    private static int splitIcon(boolean stacked) {
+        return stacked ? R.drawable.ic_split_stacked : R.drawable.ic_split_side_by_side;
     }
 
     private void createSplit(Tab first, Tab second, String grid) {
@@ -1516,6 +1532,22 @@ public final class BrowserActivity extends ComponentActivity {
         show(Screen.PAGE);
     }
 
+    private WorkspaceStore.SplitEssential savedSplitEssential(Space space, TabSplit split) {
+        Tab first = findTab(split.first()), second = findTab(split.second());
+        for (var saved : space.splitEssentials) {
+            if (saved.split().id().equals(split.id())) return saved;
+            if (first != null && second != null
+                    && (matchesSplitMember(saved.first(), first) && matchesSplitMember(saved.second(), second)
+                    || matchesSplitMember(saved.first(), second) && matchesSplitMember(saved.second(), first))) return saved;
+        }
+        return null;
+    }
+
+    private boolean matchesSplitMember(Shortcut saved, Tab tab) {
+        return saved.containerId().equals(tab.containerId)
+                && (saved.id().equals(tab.id) || saved.url().equals(tab.url));
+    }
+
     private void saveSplitEssential(TabSplit split) {
         Tab first = findTab(split.first()), second = findTab(split.second());
         if (first == null || second == null) return;
@@ -1529,11 +1561,19 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void openSplitEssential(WorkspaceStore.SplitEssential saved) {
+        select(restoreSplitEssential(saved));
+        haptic();
+        snapshotTabs();
+        scheduleChanges();
+        show(Screen.PAGE);
+    }
+
+    private Tab restoreSplitEssential(WorkspaceStore.SplitEssential saved) {
         Space space = currentSpace();
         TabSplit existing = space.splits.stream().filter(split -> split.id().equals(saved.split().id()))
                 .findFirst().orElse(null);
         if (existing != null && findTab(existing.first()) != null && findTab(existing.second()) != null) {
-            select(findTab(existing.first()));
+            return findTab(existing.first());
         } else {
             Tab first = openSplitMember(space, saved.first()), second = openSplitMember(space, saved.second());
             String id = saved.split().id();
@@ -1545,12 +1585,8 @@ public final class BrowserActivity extends ComponentActivity {
             space.splitEssentials.set(index, new WorkspaceStore.SplitEssential(split,
                     new Shortcut(first.id, saved.first().title(), saved.first().url(), first.containerId),
                     new Shortcut(second.id, saved.second().title(), saved.second().url(), second.containerId)));
-            select(first);
+            return first;
         }
-        haptic();
-        snapshotTabs();
-        scheduleChanges();
-        show(Screen.PAGE);
     }
 
     private Tab openSplitMember(Space space, Shortcut page) {
@@ -1619,20 +1655,31 @@ public final class BrowserActivity extends ComponentActivity {
         for (Space space : store.spaces) {
             SpaceTabs owner = sessions.get(space.id);
             if (owner == null) continue;
+            var previousPages = new ArrayList<>(space.pages);
+            var openIds = new java.util.HashSet<String>();
+            for (Tab tab : owner.tabs) openIds.add(tab.id);
+            space.splits.removeIf(split -> !openIds.contains(split.first()) || !openIds.contains(split.second()));
             space.pages.clear();
             space.selected = 0;
             for (Tab tab : owner.tabs) {
-                if (!isWebUrl(tab.url)) continue;
+                Shortcut page;
+                if (isWebUrl(tab.url)) {
+                    page = new Shortcut(tab.id, tabTitle(tab), tab.url, tab.containerId);
+                } else {
+                    if (space.splits.stream().noneMatch(split -> split.contains(tab.id))) continue;
+                    // Gecko can report an internal URL while a split member is being restored.
+                    page = previousPages.stream().filter(saved -> saved.id().equals(tab.id)).findFirst().orElse(null);
+                    if (page == null) continue;
+                }
                 if (tab == owner.selected) space.selected = space.pages.size();
-                space.pages.add(new Shortcut(tab.id, tabTitle(tab), tab.url, tab.containerId));
-                space.recentlyClosed.removeIf(page -> page.id().equals(tab.id));
+                space.pages.add(page);
+                space.recentlyClosed.removeIf(closed -> closed.id().equals(tab.id));
                 if (tab.sessionState != null) space.tabStates.put(tab.id, tab.sessionState.toString());
                 else space.tabStates.remove(tab.id);
             }
             var retained = new java.util.HashSet<String>();
             for (Shortcut page : space.pages) retained.add(page.id());
             space.unloadedTabs.retainAll(retained);
-            space.splits.removeIf(split -> !retained.contains(split.first()) || !retained.contains(split.second()));
             for (Shortcut page : space.recentlyClosed) retained.add(page.id());
             space.tabStates.keySet().retainAll(retained);
         }
@@ -1808,7 +1855,8 @@ public final class BrowserActivity extends ComponentActivity {
         }
         updateSpaceCaptureProtection();
         if (next == Screen.PAGE && current() != null && !current().session.isOpen()) select(current());
-        if (tabDrag != null && (next == Screen.SPACE || next == screen)) return;
+        if ((tabDrag != null || splitEssentialDrag != null) && (next == Screen.SPACE || next == screen)) return;
+        finishSplitEssentialDrag();
         if (tabDrag != null) finishTabDrag(null);
         if (pageMorph != null) pageMorph.cancel();
         if (searchBarMorph != null) searchBarMorph.cancel();
@@ -1944,7 +1992,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void updateWorkspaceSidebar() {
-        if (workspaceSidebar == null || tabDrag != null) return;
+        if (workspaceSidebar == null || tabDrag != null || splitEssentialDrag != null) return;
         Configuration config = getResources().getConfiguration();
         int width = WorkspaceSidebar.widthDp(config.screenWidthDp, config.smallestScreenWidthDp,
                 prefs.choice("workspaceSidebar"));
@@ -2347,18 +2395,18 @@ public final class BrowserActivity extends ComponentActivity {
             String label = saved.first().title() + " + " + saved.second().title();
             TabSplit active = owner == null || space != currentSpace() ? null : splitFor(owner.selected);
             boolean selected = active != null && active.id().equals(saved.split().id());
-            View tile = ui.icon(R.drawable.ic_layout, TEXT, label, null);
+            int icon = splitIcon(saved.split().stacked());
+            View tile = ui.icon(icon, TEXT, label, null);
             tile.setTooltipText(label);
             ui.action(tile, selected ? SELECTED : TILE, 15, () -> openSplitEssential(saved));
-            Runnable remove = () -> popup(R.drawable.ic_layout, label)
+            Runnable remove = () -> popup(icon, label)
                     .cancelButton("Cancel").confirm("Remove Essential", true, () -> {
                         space.splitEssentials.remove(saved);
                         saveAndRefresh();
                     }).show();
             onLongPress(tile, () -> {
                 var drag = new SplitEssentialDrag(space, saved, tile);
-                if (tile.startDragAndDrop(ClipData.newPlainText("Split Essential", ""),
-                        new View.DragShadowBuilder(tile), drag, 0)) tile.setAlpha(.25f);
+                startSplitEssentialDrag(drag);
             });
             ViewCompat.addAccessibilityAction(tile, "Remove Essential", (view, arguments) -> {
                 remove.run();
@@ -2388,11 +2436,43 @@ public final class BrowserActivity extends ComponentActivity {
 
     private record SplitEssentialDrag(Space space, WorkspaceStore.SplitEssential saved, View tile) {}
 
+    private void startSplitEssentialDrag(SplitEssentialDrag drag) {
+        if (tabDrag != null || splitEssentialDrag != null || drag.space() != currentSpace()) return;
+        splitEssentialDrag = drag;
+        installOpenTabsDropTarget(drag, drag.space(), true, () -> {
+            finishSplitEssentialDrag();
+            content.post(() -> {
+                Space space = drag.space();
+                if (currentSpace() != space || !space.splitEssentials.contains(drag.saved())) return;
+                Tab first = restoreSplitEssential(drag.saved());
+                TabSplit split = splitFor(first);
+                space.splitEssentials.removeIf(saved -> saved == drag.saved()
+                        || split != null && saved.split().id().equals(split.id()));
+                select(first);
+                snapshotTabs();
+                saveAndRefresh();
+            });
+        }, this::finishSplitEssentialDrag);
+        if (drag.tile().startDragAndDrop(ClipData.newPlainText("Split Essential", ""),
+                new View.DragShadowBuilder(drag.tile()), drag, 0)) drag.tile().setAlpha(.25f);
+        else finishSplitEssentialDrag();
+    }
+
+    private void finishSplitEssentialDrag() {
+        if (splitEssentialDrag == null) return;
+        splitEssentialDrag.tile().setAlpha(1f);
+        splitEssentialDrag = null;
+        clearEssentialGap();
+        highlightOpenTabs(false);
+        browserFrame.setOnDragListener(null);
+    }
+
+    private SplitEssentialDrag splitEssentialDrag;
+
     private boolean handleSplitEssentialDrop(EssentialGrid grid, DragEvent event, SplitEssentialDrag drag,
                                              int first, int columns) {
         if (event.getAction() == DragEvent.ACTION_DRAG_ENDED) {
-            drag.tile().setAlpha(1f);
-            if (essentialGap != null && essentialGap.getParent() == grid) clearEssentialGap();
+            finishSplitEssentialDrag();
             return true;
         }
         if (drag.space() != currentSpace()) return false;
@@ -2782,31 +2862,37 @@ public final class BrowserActivity extends ComponentActivity {
         dragActions.animate().translationY(0).setDuration(180).start();
         spaceSwitcher.animate().translationY(-extraHeight).setDuration(180).start();
         toolbar.animate().alpha(0).setDuration(150).start();
-        browserFrame.setOnDragListener((view, event) -> {
-            if (event.getLocalState() != drag) return false;
-            trackTabDrag(view, event);
-            switch (event.getAction()) {
-                case DragEvent.ACTION_DRAG_LOCATION -> highlightOpenTabs(isOverOpenTabs(drag, event.getX(), event.getY()));
-                case DragEvent.ACTION_DRAG_EXITED -> highlightOpenTabs(false);
-                case DragEvent.ACTION_DROP -> {
-                    if (isOverOpenTabs(drag, event.getX(), event.getY())) finishTabDrag(() -> {
-                        if (makeOpenTab(drag) != null) {
-                            snapshotTabs();
-                            saveAndRefresh();
-                        }
-                    });
-                }
-                case DragEvent.ACTION_DRAG_ENDED -> finishTabDrag(null);
+        installOpenTabsDropTarget(drag, drag.space(), drag.item() != null, () -> finishTabDrag(() -> {
+            if (makeOpenTab(drag) != null) {
+                snapshotTabs();
+                saveAndRefresh();
             }
-            return true;
-        });
+        }), () -> finishTabDrag(null));
         if (source.startDragAndDrop(ClipData.newPlainText("Tab", ""), new View.DragShadowBuilder(source), drag, 0)) {
             source.setAlpha(0f);
         } else finishTabDrag(drag.more());
     }
 
-    private boolean isOverOpenTabs(TabDrag drag, float x, float y) {
-        if (drag.item() == null || openTabsStart == null || drag.space() != currentSpace()) return false;
+    private void installOpenTabsDropTarget(Object drag, Space space, boolean canMove,
+                                           Runnable drop, Runnable end) {
+        browserFrame.setOnDragListener((view, event) -> {
+            if (event.getLocalState() != drag) return false;
+            if (drag instanceof TabDrag) trackTabDrag(view, event);
+            switch (event.getAction()) {
+                case DragEvent.ACTION_DRAG_LOCATION -> highlightOpenTabs(canMove && space == currentSpace()
+                        && isOverOpenTabs(event.getX(), event.getY()));
+                case DragEvent.ACTION_DRAG_EXITED -> highlightOpenTabs(false);
+                case DragEvent.ACTION_DROP -> {
+                    if (canMove && space == currentSpace() && isOverOpenTabs(event.getX(), event.getY())) drop.run();
+                }
+                case DragEvent.ACTION_DRAG_ENDED -> end.run();
+            }
+            return true;
+        });
+    }
+
+    private boolean isOverOpenTabs(float x, float y) {
+        if (openTabsStart == null) return false;
         int[] location = new int[2];
         openTabsStart.getLocationInWindow(location);
         int start = location[1] - ui.dp(8);
@@ -3476,6 +3562,7 @@ public final class BrowserActivity extends ComponentActivity {
         icon.addView(siteIcon(item.url(), item.title(), 22, item.id(), item.customIcon()),
                 new FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER));
         LinearLayout row = settingRow(icon, item.title(), subtitle, () -> openShortcut(item), null);
+        addTabStripe(row, space, item.id(), item.containerId());
         row.setOnClickListener(clicked -> openFromSpace(row, 13, () -> openShortcut(item)));
         draggable(row, new TabDrag(space, item, null, false,
                 () -> editShortcut(space.pins, item, null, space)));
@@ -3505,7 +3592,8 @@ public final class BrowserActivity extends ComponentActivity {
                 : ui.icon(R.drawable.ic_private, accent(), null, null);
         open.addView(icon, mark);
         String context = tab.containerId.equals(space.containerId) ? null : store.containerName(tab.containerId);
-        boolean paired = space.splits.stream().anyMatch(split -> split.contains(tab.id));
+        TabSplit split = space.splits.stream().filter(pair -> pair.contains(tab.id)).findFirst().orElse(null);
+        boolean paired = split != null;
         LinearLayout text = rowText(tabTitle(tab), context);
         if (!tab.session.isOpen()) {
             ((TextView) text.getChildAt(0)).setTextColor(ui.resolve(MUTED));
@@ -3518,7 +3606,7 @@ public final class BrowserActivity extends ComponentActivity {
         }
         open.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
         if (paired && !compact) {
-            var badge = ui.icon(R.drawable.ic_layout, accent(space), null, null);
+            var badge = ui.icon(splitIcon(split.stacked()), accent(space), null, null);
             var size = new LinearLayout.LayoutParams(ui.dp(24), ui.dp(24));
             size.setMarginEnd(ui.dp(8));
             open.addView(badge, size);
@@ -3538,6 +3626,7 @@ public final class BrowserActivity extends ComponentActivity {
         row.addView(open, new LinearLayout.LayoutParams(0, -1, 1));
         row.addView(ui.icon(R.drawable.ic_close, MUTED, "Close " + tabTitle(tab), () -> closeTabFromUi(tab)),
                 new LinearLayout.LayoutParams(ui.dp(compact ? 36 : 48), -1));
+        if (!privateMode) addTabStripe(row, space, tab.id, tab.containerId);
         if (tab == owner.selected || compact)
             row.setBackground(ui.surface(tab == owner.selected ? SELECTED : TILE, 12));
         LinearLayout.LayoutParams size = compact ? new LinearLayout.LayoutParams(0, -1, 1)
@@ -3547,6 +3636,34 @@ public final class BrowserActivity extends ComponentActivity {
         if (pageReturn != null && pageReturn.tab() == tab) {
             OneShotPreDrawListener.add(row, () -> morphPageIntoSpaceItem(row, 12, pageReturn));
         }
+    }
+
+    private void addTabStripe(LinearLayout row, Space space, String tabId, String containerId) {
+        String account = sync.getDesktopUid();
+        boolean imported = account != null && tabId.startsWith(DesktopSpaces.prefix(account));
+        if (!imported && containerId.equals(space.containerId)) return;
+
+        int color = switch (store.container(containerId).color()) {
+            case "blue" -> 0xff37adff;
+            case "cyan" -> 0xff00c79a;
+            case "green" -> 0xff51cd00;
+            case "yellow" -> 0xffffcb00;
+            case "orange" -> 0xffff9f00;
+            case "red" -> 0xffff613d;
+            case "pink" -> 0xffff4bda;
+            case "purple" -> 0xffaf51f5;
+            case "violet" -> 0xff764edd;
+            case "gray" -> ui.resolve(TEXT);
+            default -> imported ? ui.resolve(TEXT) : Color.TRANSPARENT;
+        };
+        if (color == Color.TRANSPARENT) return;
+        View stripe = new View(this);
+        stripe.setBackground(ui.surface(color, 2));
+        stripe.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        var size = new LinearLayout.LayoutParams(ui.dp(3), ui.dp(24));
+        size.gravity = Gravity.CENTER_VERTICAL;
+        size.setMarginEnd(ui.dp(6));
+        row.addView(stripe, size);
     }
 
     private void tabInsertionTarget(View target, Tab tab, Space space, SpaceTabs owner) {
@@ -3954,7 +4071,7 @@ public final class BrowserActivity extends ComponentActivity {
                 commands.add(new CommandPalette.Action(R.drawable.ic_layout, "Add to Essentials",
                         () -> saveShortcut(current, true)));
                 if (canSplit(current) && tabs().tabs.stream().anyMatch(tab -> tab != current && canSplit(tab)))
-                    commands.add(new CommandPalette.Action(R.drawable.ic_layout, "Split with tab", () -> chooseSplit(current)));
+                    commands.add(new CommandPalette.Action(R.drawable.ic_split_side_by_side, "Split with tab", () -> chooseSplit(current)));
             }
         }
         if (unlocked) addTabSearchResults(space, commands);
@@ -5058,9 +5175,6 @@ public final class BrowserActivity extends ComponentActivity {
         if (connected) {
             body.addView(settingRow(R.drawable.ic_lock, "Passwords", sync.getPasswordsStatus(),
                     this::togglePasswords, switchIndicator(sync.getPasswordsEnabled())));
-            if (sync.getPasswordsEnabled()) {
-                body.addView(settingRow(R.drawable.ic_eye, "View saved passwords", null, this::openSavedPasswords));
-            }
             body.addView(settingRow(R.drawable.ic_home, "Addresses", sync.getAddressesStatus(),
                     this::toggleAddresses, switchIndicator(sync.getAddressesEnabled())));
             body.addView(settingRow(R.drawable.ic_bookmark, "Bookmarks", sync.libraryStatus(false),
@@ -5816,26 +5930,9 @@ public final class BrowserActivity extends ComponentActivity {
         ZenSheet menu = newSheet(icon, host == null ? "New tab" : host, !regular);
         if (regular) {
             TabSplit split = splitFor(tab);
-            if (split == null && canSplit(tab) && tabs().tabs.stream().anyMatch(other -> other != tab && canSplit(other))) {
-                menu.row(R.drawable.ic_layout, "Split with tab", true, () -> chooseSplit(tab));
-            } else if (split != null) {
-                menu.row(R.drawable.ic_layout, split.stacked() ? "Show side by side" : "Stack panes", true,
-                        withHaptic(() -> {
-                            replaceSplit(split, split.orient(split.stacked() ? "vsep" : "hsep"));
-                            select(tab);
-                            saveAndRefresh();
-                        }));
-                menu.row(R.drawable.ic_layout, "Save split to Essentials", true,
-                        withHaptic(() -> saveSplitEssential(split)));
-                menu.row(R.drawable.ic_close, "Separate tabs", true, withHaptic(() -> {
-                    currentSpace().splits.remove(split);
-                    select(tab);
-                    saveAndRefresh();
-                }));
-            }
             if (!fromDrag) {
                 boolean saved = store.bookmarks.stream().anyMatch(item -> item.matches(tab.url, tab.containerId));
-                menu.tile(saved ? R.drawable.ic_saved : R.drawable.ic_bookmark, saved ? "Saved" : "Bookmark",
+                menu.tile(saved ? R.drawable.ic_bookmark_filled : R.drawable.ic_bookmark, saved ? "Remove bookmark" : "Bookmark",
                         saved ? "Remove bookmark" : "Bookmark page", web, () -> {
                     if (saved) {
                         var item = store.bookmarks.stream().filter(b -> b.matches(tab.url, tab.containerId)).findFirst();
@@ -5851,11 +5948,62 @@ public final class BrowserActivity extends ComponentActivity {
                     store.save();
                     toast(saved ? "Bookmark removed" : "Bookmark saved");
                 });
-                menu.tile(R.drawable.ic_pin, "Pin tab", "Pin tab", web, () -> saveShortcut(tab, false));
+                var pins = store.active.pins;
+                Shortcut pin = shortcutForTab(pins, tab);
+                if (pin == null) {
+                    menu.tile(R.drawable.ic_pin, "Pin tab", "Pin tab", web, () -> saveShortcut(tab, false));
+                } else {
+                    menu.tile(R.drawable.ic_pin_filled, "Unpin tab", "Unpin tab", true,
+                            () -> removeShortcut(pins, pin, shortcutRemovalTitle(pin, "Unpin tab")));
+                }
             }
-            if (page && web) {
+            Space space = store.active;
+            var essentials = store.essentialsFor(tab.containerId);
+            Shortcut savedEssential = page && web ? shortcutForTab(essentials, tab) : null;
+            var savedSplit = split == null ? null : savedSplitEssential(space, split);
+            if (savedSplit != null) {
+                menu.tile(R.drawable.ic_layout_filled,
+                        "Remove Essential", "Remove split from Essentials", true,
+                        () -> popup(R.drawable.ic_trash, "Remove split from Essentials?")
+                                .cancelButton("Cancel").confirm("Remove", true, withHaptic(() -> {
+                                    space.splitEssentials.remove(savedSplit);
+                                    saveAndRefresh();
+                                })).show());
+                if (savedEssential != null) {
+                    menu.row(R.drawable.ic_layout_filled, "Remove pane from Essentials", true,
+                            () -> removeShortcut(essentials, savedEssential, shortcutRemovalTitle(savedEssential, "Remove Essential")));
+                }
+            } else if (savedEssential != null) {
+                menu.tile(R.drawable.ic_layout_filled, "Remove Essential", "Remove from Essentials", true,
+                        () -> removeShortcut(essentials, savedEssential, shortcutRemovalTitle(savedEssential, "Remove Essential")));
+                if (split != null) {
+                    menu.row(splitIcon(split.stacked()), "Save split to Essentials", true,
+                            withHaptic(() -> saveSplitEssential(split)));
+                }
+            } else if (split != null) {
+                menu.tile(R.drawable.ic_layout, "Essentials", "Save split to Essentials", true,
+                        withHaptic(() -> saveSplitEssential(split)));
+            } else if (page && web) {
                 menu.tile(R.drawable.ic_layout, "Essentials", "Add to Essentials", true,
                         () -> saveShortcut(tab, true));
+            }
+            if (split == null && canSplit(tab) && tabs().tabs.stream().anyMatch(other -> other != tab && canSplit(other))) {
+                menu.row(R.drawable.ic_split_side_by_side, "Split with tab", true, () -> chooseSplit(tab));
+            } else if (split != null) {
+                menu.row(splitIcon(split.stacked()),
+                        split.stacked() ? "Show side by side" : "Show top and bottom", true, 90f, () -> {
+                            TabSplit activeSplit = splitFor(tab);
+                            if (activeSplit == null || !activeSplit.id().equals(split.id())) return;
+                            haptic();
+                            replaceSplit(activeSplit, activeSplit.orient(activeSplit.stacked() ? "vsep" : "hsep"));
+                            select(tab);
+                            saveAndRefresh();
+                        });
+                menu.row(R.drawable.ic_close, "Separate tabs", true, withHaptic(() -> {
+                    currentSpace().splits.remove(split);
+                    select(tab);
+                    saveAndRefresh();
+                }));
             }
             Shortcut savedTab = store.savedTab(store.active,
                     new Shortcut(tab.id, tabTitle(tab), tab.url, tab.containerId));
@@ -5922,6 +6070,21 @@ public final class BrowserActivity extends ComponentActivity {
         menu.show();
     }
 
+    private Shortcut shortcutForTab(List<Shortcut> shortcuts, Tab tab) {
+        for (Shortcut item : shortcuts) {
+            if (item.id().equals(tab.id) && item.containerId().equals(tab.containerId)) return item;
+        }
+        for (Shortcut item : shortcuts) {
+            if (item.matches(tab.url, tab.containerId)) return item;
+        }
+        return null;
+    }
+
+    private String shortcutRemovalTitle(Shortcut item, String action) {
+        String uid = sync.getDesktopUid();
+        return action + (uid != null && DesktopSpaces.linked(store, item.id(), uid) ? " on synced devices?" : "?");
+    }
+
     private void saveShortcut(Tab tab, boolean essential) {
         if (!isWebUrl(tab.url)) return;
         ArrayList<Shortcut> list = essential ? store.essentialsFor(tab.containerId) : store.active.pins;
@@ -5952,9 +6115,10 @@ public final class BrowserActivity extends ComponentActivity {
                     for (Space space : store.spaces) {
                         if (list == space.pins) space.folders.remove(item.id());
                     }
-                    for (SpaceTabs owner : sessions.values()) {
-                        Tab tab = owner.essentialTab(item);
-                        if (tab != null) tab.id = UUID.randomUUID().toString();
+                    for (Space space : store.spaces) {
+                        SpaceTabs owner = sessions.get(space.id);
+                        Tab tab = owner == null ? null : owner.essentialTab(item);
+                        if (tab != null) assignTabId(space, tab, UUID.randomUUID().toString());
                     }
                     haptic();
                     if (list == store.bookmarks) sync.editMobile(item, null, false, this::libraryChanged);

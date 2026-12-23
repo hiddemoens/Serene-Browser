@@ -72,13 +72,24 @@ final class ZenSheet extends ZenPanel {
     }
 
     LinearLayout row(int icon, String title, boolean enabled, Runnable action) {
+        return row(icon, title, enabled, 0f, action);
+    }
+
+    LinearLayout row(int icon, String title, boolean enabled, float iconRotation, Runnable action) {
         LinearLayout row = ui.row();
         row.setMinimumHeight(ui.dp(49));
         row.setPadding(0, ui.dp(6), ui.dp(10), ui.dp(6));
-        row.addView(ui.icon(icon, accent, null, null), ui.dp(42), ui.dp(32));
+        View rowIcon = ui.icon(icon, accent, null, null);
+        row.addView(rowIcon, ui.dp(42), ui.dp(32));
         row.addView(ui.text(title, 16, TEXT), new LinearLayout.LayoutParams(0, -2, 1));
         row.setContentDescription(title);
-        ui.action(row, Color.TRANSPARENT, 14, choose(action));
+        Runnable select = choose(action);
+        ui.action(row, Color.TRANSPARENT, 14, iconRotation == 0f ? select : () -> {
+            row.setClickable(false);
+            rowIcon.animate().rotationBy(iconRotation).setDuration(180).withEndAction(() -> {
+                if (isShowing()) select.run();
+            }).start();
+        });
         row.setEnabled(enabled);
         if (!enabled) row.setAlpha(.42f);
         body.addView(row);
