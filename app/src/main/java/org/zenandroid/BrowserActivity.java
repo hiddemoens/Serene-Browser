@@ -4285,27 +4285,48 @@ public final class BrowserActivity extends ComponentActivity {
 
             float viewportRange = Math.max(1f, getHeight() * .42f);
             float backgroundProgress = Math.min(clamp((progress - .88f) / .12f), clamp((release - .70f) / .30f));
-            for (int i = 0; i < preview.getChildCount(); i++) {
-                View row = preview.getChildAt(i);
-                float top = row.getTop() - overlay.getScrollY();
-                float distance = Math.max(0f, Math.max(top - originY, originY - top - row.getHeight()));
-                float resistance = clamp(distance / viewportRange);
-                float resisted = Math.max(0f, progress - resistance * .48f) * (1f - resistance * .36f);
-                float rowProgress = resisted + (progress - resisted) * release;
-                row.setTranslationX(direction * getWidth() * .75f * (1f - rowProgress));
-                row.setAlpha(clamp(rowProgress * 5f));
-                if (row instanceof EssentialGrid tiles) {
-                    // Fan the columns out slightly as they enter, then close the gaps as they settle.
-                    float spread = ui.dp(8) * (1f - rowProgress);
-                    for (int column = 0; column < tiles.getChildCount(); column++) {
-                        View tile = tiles.getChildAt(column);
-                        float fromCenter = (tile.getLeft() + tile.getWidth() / 2f - row.getWidth() / 2f)
-                                / Math.max(1f, row.getWidth() / 2f);
-                        tile.setTranslationX(fromCenter * spread);
-                        tile.getBackground().mutate().setAlpha(Math.round(255 * backgroundProgress));
-                    }
+            drawRows(preview, -overlay.getScrollY(), viewportRange, backgroundProgress);
+        }
+
+        private void drawRows(LinearLayout column, float columnTop, float viewportRange, float backgroundProgress) {
+            if (column.getClipChildren()) column.setClipChildren(false);
+            for (int i = 0; i < column.getChildCount(); i++) {
+                View row = column.getChildAt(i);
+                float top = columnTop + row.getTop();
+                if (row instanceof LinearLayout group && group.getOrientation() == LinearLayout.VERTICAL) {
+                    drawRows(group, top, viewportRange, backgroundProgress);
+                } else if (row instanceof EssentialGrid tiles) {
+                    drawEssentialRows(tiles, top, viewportRange, backgroundProgress);
+                } else {
+                    drawRow(row, rowProgress(top, row.getHeight(), viewportRange), 0f);
                 }
             }
+        }
+
+        private void drawEssentialRows(EssentialGrid tiles, float top, float viewportRange, float backgroundProgress) {
+            if (tiles.getClipChildren()) tiles.setClipChildren(false);
+            float halfWidth = tiles.getWidth() / 2f;
+            for (int i = 0; i < tiles.getChildCount(); i++) {
+                View tile = tiles.getChildAt(i);
+                float rowProgress = rowProgress(top + tile.getTop(), tile.getHeight(), viewportRange);
+                // Fan the columns out slightly as they enter, then close the gaps as they settle.
+                float spread = ui.dp(8) * (1f - rowProgress);
+                float fromCenter = (tile.getLeft() + tile.getWidth() / 2f - halfWidth) / Math.max(1f, halfWidth);
+                drawRow(tile, rowProgress, fromCenter * spread);
+                tile.getBackground().mutate().setAlpha(Math.round(255 * backgroundProgress));
+            }
+        }
+
+        private float rowProgress(float top, int height, float viewportRange) {
+            float distance = Math.max(0f, Math.max(top - originY, originY - top - height));
+            float resistance = clamp(distance / viewportRange);
+            float resisted = Math.max(0f, progress - resistance * .48f) * (1f - resistance * .36f);
+            return resisted + (progress - resisted) * release;
+        }
+
+        private void drawRow(View row, float rowProgress, float spread) {
+            row.setTranslationX(direction * getWidth() * .75f * (1f - rowProgress) + spread);
+            row.setAlpha(clamp(rowProgress * 5f));
         }
 
         private float clamp(float value) {
