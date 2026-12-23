@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -36,7 +37,7 @@ final class WebsiteDownloads {
         boolean complete() { return SAVED.equals(status); }
     }
 
-    private record Request(InputStream body, String name, String mime, long size, boolean privateMode) {}
+    private record Request(InputStream body, String name, String mime, long size, String privateSession) {}
 
     private final ComponentActivity activity;
     private final Consumer<String> message;
@@ -45,6 +46,8 @@ final class WebsiteDownloads {
     private final ActivityResultLauncher<Intent> saveAs;
     private final ArrayDeque<Request> waiting = new ArrayDeque<>();
     private final HashMap<String, String> progress = new HashMap<>();
+    private final HashMap<String, Entry> privateEntries = new HashMap<>();
+    private String privateSession;
     private Request pending;
     private boolean resumed;
     private boolean closed;
@@ -60,7 +63,8 @@ final class WebsiteDownloads {
             if (download != null) {
                 Intent data = result.getData();
                 Uri target = data == null ? null : data.getData();
-                if (result.getResultCode() == Activity.RESULT_OK && target != null && "content".equals(target.getScheme())) {
+                if (sessionActive(download.privateSession()) && result.getResultCode() == Activity.RESULT_OK
+                        && target != null && "content".equals(target.getScheme())) {
                     start(download, target, data.getFlags());
                 } else {
                     discard(download.body());
@@ -68,6 +72,25 @@ final class WebsiteDownloads {
             }
             showNextPicker();
         });
+    }
+
+    void beginPrivateSession(String id) {
+        privateSession = id;
+    }
+
+    void endPrivateSession() {
+        privateSession = null;
+        privateEntries.clear();
+        if (pending != null && pending.privateSession() != null) discard(pending.body());
+        waiting.removeIf(request -> {
+            if (request.privateSession() == null) return false;
+            discard(request.body());
+            return true;
+        });
+    }
+
+    private boolean sessionActive(String id) {
+        return !closed && (id == null || Objects.equals(id, privateSession));
     }
 
     void resume() {
@@ -79,7 +102,7 @@ final class WebsiteDownloads {
         resumed = false;
     }
 
-    void save(WebResponse response, boolean privateMode) {
+    void save(WebResponse response, String privateSession) {
         if (response.body == null) return;
         String mime = response.headers.get("Content-Type");
         mime = mime == null ? "application/octet-stream" : mime.split(";", 2)[0].trim();
@@ -90,7 +113,7 @@ final class WebsiteDownloads {
             String length = response.headers.get("Content-Length");
             if (length != null && response.headers.get("Content-Encoding") == null) size = Long.parseLong(length);
         } catch (NumberFormatException ignored) {}
-        enqueue(new Request(response.body, filename, mime, size, privateMode));
+        enqueue(new Request(response.body, filename, mime, size, privateSession));
     }
 
     static boolean canSaveImage(String url) {
@@ -99,26 +122,26 @@ final class WebsiteDownloads {
                 && uri.getHost() != null && uri.getUserInfo() == null;
     }
 
-    void saveImage(GeckoRuntime runtime, String url, boolean privateMode) {
+    void saveImage(GeckoRuntime runtime, String url, String privateSession) {
         // Use an anonymous request so fetching an image never borrows cookies from another Container.
         int flags = GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS;
-        if (privateMode) flags |= GeckoWebExecutor.FETCH_FLAGS_PRIVATE;
+        if (privateSession != null) flags |= GeckoWebExecutor.FETCH_FLAGS_PRIVATE;
         new GeckoWebExecutor(runtime).fetch(new WebRequest(url), flags).accept(response -> {
             String type = response.headers.get("Content-Type");
             if (response.statusCode >= 200 && response.statusCode < 300 && type != null
                     && type.toLowerCase(java.util.Locale.ROOT).startsWith("image/")) {
-                save(response, privateMode);
+                save(response, privateSession);
             } else {
                 discard(response);
-                if (!closed) message.accept("Could not save this image");
+                if (sessionActive(privateSession)) message.accept("Could not save this image");
             }
         }, error -> {
-            if (!closed) message.accept("Could not save this image");
+            if (sessionActive(privateSession)) message.accept("Could not save this image");
         });
     }
 
     private void enqueue(Request request) {
-        if (closed) {
+        if (!sessionActive(request.privateSession())) {
             discard(request.body());
             return;
         }
@@ -144,7 +167,7 @@ final class WebsiteDownloads {
     private void start(Request request, Uri target, int grants) {
         Entry entry = new Entry(UUID.randomUUID().toString(), System.currentTimeMillis(),
                 request.name(), request.mime(), target, DOWNLOADING);
-        if (!request.privateMode()) {
+        if (request.privateSession() == null) {
             int readAccess = grants & Intent.FLAG_GRANT_READ_URI_PERMISSION;
             if (readAccess != 0) {
                 try {
@@ -153,14 +176,14 @@ final class WebsiteDownloads {
             }
             progress.put(entry.id(), DOWNLOADING);
             store(entry, DOWNLOADING);
-            changed.accept(true);
-        }
+        } else privateEntries.put(entry.id(), entry);
+        changed.accept(true);
         message.accept("Downloading " + entry.name());
         new Thread(() -> write(request, entry), "Zen website download").start();
     }
 
     List<Entry> entries() {
-        List<Entry> entries = new ArrayList<>();
+        List<Entry> entries = new ArrayList<>(privateEntries.values());
         history.getAll().forEach((id, raw) -> {
             if (!(raw instanceof String json)) return;
             try {
@@ -221,7 +244,7 @@ final class WebsiteDownloads {
                 downloaded += count;
                 long now = android.os.SystemClock.elapsedRealtime();
                 if (now - updated >= 500) {
-                    if (!request.privateMode()) reportProgress(entry, downloaded, request.size());
+                    reportProgress(request, entry, downloaded);
                     updated = now;
                 }
             }
@@ -231,22 +254,33 @@ final class WebsiteDownloads {
         }
         String result = status;
         activity.runOnUiThread(() -> {
-            if (!request.privateMode()) {
+            if (request.privateSession() == null) {
                 progress.remove(entry.id());
                 store(entry, result);
-                if (!closed) changed.accept(true);
+            } else if (sessionActive(request.privateSession())) {
+                updatePrivateEntry(entry, result);
             }
-            if (!closed) message.accept(SAVED.equals(result) ? "Download saved" : "Could not save download");
+            if (sessionActive(request.privateSession())) {
+                changed.accept(true);
+                message.accept(SAVED.equals(result) ? "Download saved" : "Could not save download");
+            }
         });
     }
 
-    private void reportProgress(Entry entry, long downloaded, long size) {
+    private void reportProgress(Request request, Entry entry, long downloaded) {
         activity.runOnUiThread(() -> {
-            if (closed) return;
+            if (!sessionActive(request.privateSession())) return;
             String bytes = Formatter.formatShortFileSize(activity, downloaded);
-            String total = size > 0 ? " of " + Formatter.formatShortFileSize(activity, size) : "";
-            progress.put(entry.id(), DOWNLOADING + " · " + bytes + total);
+            String total = request.size() > 0 ? " of " + Formatter.formatShortFileSize(activity, request.size()) : "";
+            String status = DOWNLOADING + " · " + bytes + total;
+            if (request.privateSession() == null) progress.put(entry.id(), status);
+            else updatePrivateEntry(entry, status);
             changed.accept(false);
         });
+    }
+
+    private void updatePrivateEntry(Entry entry, String status) {
+        privateEntries.put(entry.id(), new Entry(entry.id(), entry.started(), entry.name(),
+                entry.mime(), entry.uri(), status));
     }
 }

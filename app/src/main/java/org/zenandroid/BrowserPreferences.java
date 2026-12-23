@@ -4,6 +4,8 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 
+import org.json.JSONException;
+import org.json.JSONObject;
 import org.mozilla.geckoview.ContentBlocking;
 import org.mozilla.geckoview.GeckoRuntime;
 import org.mozilla.geckoview.GeckoRuntimeSettings;
@@ -22,6 +24,23 @@ final class BrowserPreferences {
     boolean enabled(String key, boolean fallback) { return prefs.getBoolean(key, fallback); }
     void choose(String key, int index) { prefs.edit().putInt(key, index).apply(); }
     void enable(String key, boolean value) { prefs.edit().putBoolean(key, value).apply(); }
+
+    WorkspaceStore.Space privateSpace(String containerId) {
+        WorkspaceStore.Space space = new WorkspaceStore.Space("private", "Private", containerId, 2);
+        String saved = prefs.getString("privateSpaceTheme", null);
+        if (saved != null) {
+            try {
+                space.theme = new JSONObject(saved);
+                space.gradient = DesktopSpaces.gradient(space.theme);
+                space.texture = SpaceTexture.read(space.theme);
+            } catch (JSONException ignored) {}
+        }
+        return space;
+    }
+
+    void savePrivateTheme(WorkspaceStore.Space space) {
+        prefs.edit().putString("privateSpaceTheme", space.theme == null ? null : space.theme.toString()).apply();
+    }
 
     boolean light(Context context) {
         return switch (choice("theme")) {

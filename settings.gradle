@@ -5,6 +5,16 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
+        exclusiveContent {
+            forRepository {
+                maven {
+                    name = 'RobolectricNativeRuntimeMirror'
+                    url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+                }
+            }
+            // Release runners hit Maven Central rate limits on this large test archive.
+            filter { includeModule('org.robolectric', 'nativeruntime-dist-compat') }
+        }
         mavenCentral()
         maven {
             url = uri('https://maven.mozilla.org/maven2/')

@@ -589,7 +589,8 @@ public final class BrowserActivity extends ComponentActivity {
         snapshotTabs();
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         String id = UUID.randomUUID().toString();
-        privateSpace = new Space(id, "Private", id, 2);
+        privateSpace = prefs.privateSpace(id);
+        websiteDownloads.beginPrivateSession(id);
         openTab(BLANK, id);
         show(Screen.SPACE);
     }
@@ -599,12 +600,14 @@ public final class BrowserActivity extends ComponentActivity {
         leaveFullscreen();
         closeFinder();
         browser.releaseSession();
-        SpaceTabs owner = sessions.remove(privateSpace.id);
+        Space ended = privateSpace;
+        privateSpace = null;
+        websiteDownloads.endPrivateSession();
+        SpaceTabs owner = sessions.remove(ended.id);
         for (Tab tab : owner.tabs) if (tab.session.isOpen()) tab.session.close();
         owner.tabs.clear();
         owner.selected = null;
-        runtime.getStorageController().clearDataForSessionContext(privateSpace.containerId);
-        privateSpace = null;
+        runtime.getStorageController().clearDataForSessionContext(ended.containerId);
         address.setText("");
     }
 
@@ -726,7 +729,8 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void openTab(String url, String containerId) {
-        Tab tab = createTab(currentSpace(), url, containerId);
+        Space space = currentSpace();
+        Tab tab = createTab(space, url, space == privateSpace ? space.containerId : containerId);
         tabs().tabs.add(tab);
         tab.session.open(runtime);
         select(tab);
@@ -865,7 +869,7 @@ public final class BrowserActivity extends ComponentActivity {
 
             @Override public void onExternalResponse(GeckoSession session, org.mozilla.geckoview.WebResponse response) {
                 if (owner.tabs.contains(tab) && sessions.get(space.id) == owner) {
-                    websiteDownloads.save(response, session.getSettings().getUsePrivateMode());
+                    websiteDownloads.save(response, session.getSettings().getUsePrivateMode() ? tab.containerId : null);
                 } else WebsiteDownloads.discard(response);
             }
 
@@ -976,7 +980,7 @@ public final class BrowserActivity extends ComponentActivity {
         if (element.type == GeckoSession.ContentDelegate.ContextElement.TYPE_IMAGE && image != null
                 && WebsiteDownloads.canSaveImage(image)) {
             actions.add(new PageContextMenu.Item(R.drawable.ic_down, "Save image",
-                    () -> websiteDownloads.saveImage(runtime, image, privateMode)));
+                    () -> websiteDownloads.saveImage(runtime, image, privateMode ? tab.containerId : null)));
         }
         if (actions.isEmpty()) return;
         dismissSheet();
@@ -1136,6 +1140,12 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void switchSpace(Space next) {
+        if (privateSpace != null) {
+            store.active = next;
+            leavePrivate();
+            store.save();
+            return;
+        }
         if (next != store.active) haptic();
         hideKeyboard();
         store.active = next;
@@ -1278,10 +1288,8 @@ public final class BrowserActivity extends ComponentActivity {
         logo.setScaleType(ImageView.ScaleType.FIT_START);
         logo.setContentDescription(getString(R.string.app_name));
         header.addView(logo, new LinearLayout.LayoutParams(0, ui.dp(31), 1));
-        if (privateSpace == null) {
-            header.addView(ui.icon(R.drawable.ic_downloads, TEXT, "Downloads", this::openDownloads), square(48));
-            header.addView(ui.icon(R.drawable.ic_settings, TEXT, "Settings", this::openSettings), square(48));
-        }
+        header.addView(ui.icon(R.drawable.ic_downloads, TEXT, "Downloads", this::openDownloads), square(48));
+        header.addView(ui.icon(R.drawable.ic_settings, TEXT, "Settings", this::openSettings), square(48));
         chromePage.addView(header);
 
         SpaceGestureFrame swipe = new SpaceGestureFrame();
@@ -1302,11 +1310,7 @@ public final class BrowserActivity extends ComponentActivity {
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         list.addView(heading);
-        if (privateMode) {
-            TextView privateHelp = ui.text("Swipe right to end this session and clear private site data.", 14, MUTED);
-            privateHelp.setPadding(ui.dp(7), ui.dp(10), ui.dp(7), ui.dp(10));
-            list.addView(privateHelp);
-        } else if (!tiles.isEmpty()) addEssentials(list, tiles, owner, pageReturn);
+        if (!tiles.isEmpty()) addEssentials(list, tiles, owner, pageReturn);
         addDivider(list, 12);
         for (Shortcut pin : space.pins) addPin(list, space, pin);
         if (!space.pins.isEmpty()) addDivider(list, 8);
@@ -1328,6 +1332,11 @@ public final class BrowserActivity extends ComponentActivity {
                             () -> {}, ui.icon(R.drawable.ic_close, MUTED, null, null)));
                 }
             }
+        }
+        if (privateMode) {
+            TextView privateHelp = ui.text("Swipe right to end this session and clear private site data.", 14, MUTED);
+            privateHelp.setPadding(ui.dp(7), ui.dp(10), ui.dp(7), ui.dp(10));
+            list.addView(privateHelp);
         }
         if (!privateMode && !space.recentlyClosed.isEmpty()) {
             list.addView(settingRow(R.drawable.ic_history, "Recently closed tabs", null,
@@ -1356,13 +1365,7 @@ public final class BrowserActivity extends ComponentActivity {
             boolean current = space == active;
             View icon = spaceImage(space, MUTED);
             SpaceButton button = new SpaceButton(icon, space.icon, space.name, current, accent(space), () -> {
-                if (privateSpace == null) {
-                    if (space != store.active) switchSpace(space);
-                } else {
-                    store.active = space;
-                    leavePrivate();
-                    store.save();
-                }
+                if (space != active) switchSpace(space);
             });
             swipe.switcherButtons.put(space.id, button);
             row.addView(button, new LinearLayout.LayoutParams(ui.dp(SPACE_BUTTON_WIDTH), -1));
@@ -1370,7 +1373,7 @@ public final class BrowserActivity extends ComponentActivity {
         }
         boolean privateActive = active == privateSpace;
         View privateIcon = ui.icon(R.drawable.ic_private, MUTED, null, null);
-        SpaceButton privateButton = new SpaceButton(privateIcon, "", "Private", privateActive, accent(privateSpace), () -> {
+        SpaceButton privateButton = new SpaceButton(privateIcon, "", "Private", privateActive, accent(privateActive ? active : prefs.privateSpace("")), () -> {
             if (privateSpace == null) enterPrivate();
         });
         swipe.switcherButtons.put(PRIVATE_SPACE_BUTTON, privateButton);
@@ -1862,7 +1865,7 @@ public final class BrowserActivity extends ComponentActivity {
             ScrollView overlay = (ScrollView) preview.getParent();
             overlay.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             overlay.setAlpha(0f);
-            if (target == null) populateSpace(preview, new Space("Private", "private", 2), null, true, null);
+            if (target == null) populateSpace(preview, prefs.privateSpace(""), null, true, null);
             else populateSpace(preview, target, sessions.get(target.id), false, null);
             return true;
         }
@@ -1962,8 +1965,7 @@ public final class BrowserActivity extends ComponentActivity {
                         enterPrivate();
                     } else if (store.spaces.contains(target)) {
                         previousSpaceButton = target.id;
-                        if (privateSpace == null) switchSpace(target);
-                        else leavePrivate();
+                        switchSpace(target);
                     }
                 }
             });
@@ -2265,8 +2267,9 @@ public final class BrowserActivity extends ComponentActivity {
             themes.addView(preview, size);
         }
         body.addView(themes);
-        body.addView(settingRow(R.drawable.ic_palette, "Edit Space theme", store.active.name,
-                () -> editSpaceTheme(store.active)));
+        Space space = currentSpace();
+        body.addView(settingRow(R.drawable.ic_palette, "Edit Space theme", space.name,
+                () -> editSpaceTheme(space)));
         toggle(body, R.drawable.ic_eye, "Landscape lines", "Show contour lines in " + currentSpace().name,
                 landscapeLinesKey(), prefs.enabled("art", true));
         addDivider(body, 8);
@@ -3336,16 +3339,20 @@ public final class BrowserActivity extends ComponentActivity {
         boolean hasOverrides = prefs.choice(paletteKey) != 0 || prefs.choice(textureKey) != 0;
         ZenSheet panel = trackPanel(new ZenSheet(this, ui, accent(),
                 new SpaceBackdrop(palette, colors, ui.light, false, texture.paint(getResources())),
-                false, false, ui.icon(R.drawable.ic_palette, accent(), null, null), space.name + " theme"));
+                false, privateSpace != null, ui.icon(R.drawable.ic_palette, accent(), null, null), space.name + " theme"));
         new SpaceThemeEditor(panel, palette, colors, texture, space, hasOverrides, this::haptic, edits -> {
-            if (!store.spaces.contains(space)) return;
+            boolean editingPrivate = space == privateSpace;
+            if (!editingPrivate && !store.spaces.contains(space)) return;
             if (edits.colors() != null || edits.texture() != null) {
                 SpaceTheme.apply(space, edits.colors(), edits.texture());
             }
             if (edits.clearOverrides() || edits.colors() != null) prefs.choose(paletteKey, 0);
             if (edits.clearOverrides() || edits.texture() != null) prefs.choose(textureKey, 0);
             haptic();
-            saveAndRefresh();
+            if (editingPrivate) {
+                prefs.savePrivateTheme(space);
+                show(screen);
+            } else saveAndRefresh();
         });
         panel.show();
     }
@@ -3555,8 +3562,8 @@ public final class BrowserActivity extends ComponentActivity {
                     if (sync.getConnected()) sendTab(tab);
                     else openSync();
                 });
-                menu.row(R.drawable.ic_settings, "Settings", true, this::openSettings);
             }
+            menu.row(R.drawable.ic_settings, "Settings", true, this::openSettings);
             menu.navigation(R.drawable.ic_back, "Back", tab.canGoBack, withHaptic(tab.session::goBack));
             menu.navigation(R.drawable.ic_forward, "Forward", tab.canGoForward, withHaptic(tab.session::goForward));
             menu.navigation(R.drawable.ic_refresh, "Reload", web, withHaptic(tab.session::reload));
