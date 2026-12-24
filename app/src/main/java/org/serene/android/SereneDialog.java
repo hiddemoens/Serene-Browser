@@ -116,7 +116,7 @@ final class SereneDialog extends SerenePanel {
 
     SereneDialog searchActions(String initial, java.util.List<CommandPalette.Action> commands, String hint, String emptyText) {
         LinearLayout search = ui.row();
-        search.setBackground(ui.surface(TILE, 14));
+        search.setBackground(ui.pillSurface(TILE));
         search.addView(ui.icon(R.drawable.ic_search, MUTED, null, null), ui.dp(40), ui.dp(48));
         EditText query = new EditText(getContext());
         query.setHint(hint);

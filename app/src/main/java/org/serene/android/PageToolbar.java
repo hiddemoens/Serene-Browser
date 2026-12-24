@@ -3,7 +3,11 @@ package org.serene.android;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Outline;
+import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.drawable.Drawable;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -16,44 +20,87 @@ final class PageToolbar extends LinearLayout {
     private final Runnable dismiss;
     private boolean swipeEnabled;
     private boolean dismissed;
+    private final Rect pillBounds = new Rect();
+    private final RectF pillFrame = new RectF();
     private final Path pillClip = new Path();
+    private final Path pillEdge = new Path();
+    private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private View pillAnchor;
     private SearchLoadOutline searchOutline;
 
     PageToolbar(Context context, boolean atTop, Runnable dismiss) {
         super(context);
         setGravity(Gravity.CENTER_VERTICAL);
+        edge.setStyle(Paint.Style.STROKE);
         setOutlineProvider(new ViewOutlineProvider() {
             @Override public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), view.getHeight() / 2f);
+                outline.setRoundRect(pillBounds, PillShape.radius(pillBounds.width(), pillBounds.height()));
             }
         });
         swipe = new VerticalSwipe(context, atTop);
         this.dismiss = dismiss;
     }
 
-    void setSearchOutline(SearchLoadOutline outline) {
-        this.searchOutline = outline;
+    void setPill(View anchor, SearchLoadOutline outline, int edgeColor, float edgeWidth) {
+        pillAnchor = anchor;
+        edge.setColor(edgeColor);
+        edge.setStrokeWidth(edgeWidth);
+        if (searchOutline != outline) {
+            if (searchOutline != null) searchOutline.setCallback(null);
+            searchOutline = outline;
+            searchOutline.setCallback(this);
+        }
+        updatePillBounds();
         invalidate();
     }
 
-    @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
-        super.onSizeChanged(width, height, oldWidth, oldHeight);
-        pillClip.rewind();
-        pillClip.addRoundRect(0, 0, width, height, height / 2f, height / 2f, Path.Direction.CW);
+    Rect pillBounds() {
+        return new Rect(pillBounds);
+    }
+
+    int edgeColor() {
+        return edge.getColor();
+    }
+
+    float edgeWidth() {
+        return edge.getStrokeWidth();
+    }
+
+    @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        updatePillBounds();
+    }
+
+    private void updatePillBounds() {
+        if (pillAnchor == null) {
+            pillBounds.set(0, 0, getWidth(), getHeight());
+        } else {
+            pillBounds.set(pillAnchor.getLeft(), pillAnchor.getTop(), pillAnchor.getRight(), pillAnchor.getBottom());
+        }
+        pillFrame.set(pillBounds);
+        PillShape.setPath(pillClip, pillFrame, 0);
+        PillShape.setPath(pillEdge, pillFrame, edge.getStrokeWidth() / 2f);
+        if (searchOutline != null) searchOutline.setBounds(pillBounds);
+        invalidateOutline();
+    }
+
+    @Override protected boolean verifyDrawable(Drawable drawable) {
+        return drawable == searchOutline || super.verifyDrawable(drawable);
+    }
+
+    void drawUnclippedContent(Canvas canvas) {
+        super.draw(canvas);
     }
 
     @Override public void draw(Canvas canvas) {
         int save = canvas.save();
         canvas.clipPath(pillClip);
-        super.draw(canvas);
+        drawUnclippedContent(canvas);
         canvas.restoreToCount(save);
 
-        if (searchOutline != null) {
-            save = canvas.save();
-            canvas.clipOutPath(pillClip);
-            searchOutline.drawSpill(canvas);
-            canvas.restoreToCount(save);
-        }
+        canvas.drawPath(pillEdge, edge);
+        // Draw the entire halo on the same canvas, including light beyond the pill.
+        if (searchOutline != null) searchOutline.draw(canvas);
     }
 
     void setSwipeEnabled(boolean enabled) {

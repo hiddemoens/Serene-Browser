@@ -5,8 +5,13 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.widget.FrameLayout;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -14,11 +19,72 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowLooper;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public class PageToolbarTest {
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void searchHaloFollowsPillInSpacePageAndTabletSidebar() {
+        var context = RuntimeEnvironment.getApplication();
+        var host = new FrameLayout(context);
+        host.setBackgroundColor(Color.BLACK);
+        var toolbar = new PageToolbar(context, false, () -> {});
+        toolbar.setBackgroundColor(0xff303030);
+        var address = new View(context);
+        toolbar.addView(address, new PageToolbar.LayoutParams(-1, 46));
+        host.addView(toolbar, new FrameLayout.LayoutParams(320, 60, Gravity.CENTER));
+        var home = new SearchLoadOutline(2);
+        home.setColors(Color.WHITE, Color.WHITE);
+        home.setSyncPullProgress(1);
+        var page = new SearchLoadOutline(2);
+        page.setColors(Color.WHITE, Color.WHITE);
+        page.beginPageRefresh(true);
+
+        toolbar.setPadding(15, 6, 15, 8);
+        toolbar.setPill(address, home, Color.TRANSPARENT, 0);
+        assertPillHalo(host, toolbar, 290, 46);
+
+        host.setClipChildren(false);
+        toolbar.setPadding(0, 0, 0, 0);
+        toolbar.setPill(null, page, Color.TRANSPARENT, 0);
+        toolbar.setLayoutParams(new FrameLayout.LayoutParams(320, 56, Gravity.CENTER));
+        assertPillHalo(host, toolbar, 320, 56);
+
+        toolbar.setLayoutParams(new FrameLayout.LayoutParams(224, 48, Gravity.CENTER));
+        assertPillHalo(host, toolbar, 224, 48);
+    }
+
+    private static void assertPillHalo(FrameLayout host, PageToolbar toolbar, int width, int height) {
+        int size = View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY);
+        host.measure(size, size);
+        host.layout(0, 0, 360, 360);
+        var bounds = toolbar.pillBounds();
+        assertEquals(width, bounds.width());
+        assertEquals(height, bounds.height());
+        bounds.offset(toolbar.getLeft(), toolbar.getTop());
+        var bitmap = Bitmap.createBitmap(360, 360, Bitmap.Config.ARGB_8888);
+        host.draw(new Canvas(bitmap));
+
+        int midX = bounds.centerX();
+        int midY = bounds.centerY();
+        assertTrue(Color.red(bitmap.getPixel(midX, bounds.top - 3)) > 10);
+        assertTrue(Color.red(bitmap.getPixel(midX, bounds.bottom + 2)) > 10);
+        assertTrue(Color.red(bitmap.getPixel(bounds.left - 3, midY)) > 10);
+        assertTrue(Color.red(bitmap.getPixel(bounds.right + 2, midY)) > 10);
+        assertEquals(Color.BLACK, bitmap.getPixel(bounds.left, bounds.top));
+        assertEquals(Color.BLACK, bitmap.getPixel(midX, bounds.top - 8));
+
+        // Bracket the diagonal sample with straight-edge samples to allow for pixel rounding.
+        float radius = height / 2f;
+        int diagonal = Math.round((float) ((radius + 2.5f) / Math.sqrt(2) - .5f));
+        int curved = Color.red(bitmap.getPixel(bounds.left + (int) radius - diagonal - 1, midY - diagonal - 1));
+        assertTrue(curved >= Color.red(bitmap.getPixel(midX, bounds.top - 4)));
+        assertTrue(curved <= Color.red(bitmap.getPixel(midX, bounds.top - 2)));
+    }
+
     @Test public void bottomToolbarDismissesOnDownwardSwipe() {
         assertDismissSwipe(false);
     }

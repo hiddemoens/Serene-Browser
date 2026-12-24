@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.res.ColorStateList;
 import android.widget.ImageView;
 import android.graphics.Color;
+import android.graphics.Rect;
 
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
@@ -81,10 +82,29 @@ final class SereneChrome {
 
     Drawable surface(int color, int radius) {
         GradientDrawable background = new GradientDrawable();
-        background.setColor(resolve(color));
-        if (color == TILE || color == SELECTED) background.setStroke(1, light ? 0x16000000 : 0x21ffffff);
+        styleSurface(background, color);
         background.setCornerRadius(dp(radius));
         return background;
+    }
+
+    Drawable pillSurface(int color) {
+        GradientDrawable background = new GradientDrawable() {
+            @Override protected void onBoundsChange(Rect bounds) {
+                super.onBoundsChange(bounds);
+                setCornerRadius(PillShape.radius(bounds.width(), bounds.height()));
+            }
+        };
+        styleSurface(background, color);
+        return background;
+    }
+
+    private void styleSurface(GradientDrawable background, int color) {
+        background.setColor(resolve(color));
+        if (color == TILE || color == SELECTED) background.setStroke(1, tileEdgeColor());
+    }
+
+    int tileEdgeColor() {
+        return light ? 0x16000000 : 0x21ffffff;
     }
 
     Drawable ripple(int color, int radius) {

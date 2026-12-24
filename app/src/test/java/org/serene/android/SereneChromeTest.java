@@ -8,6 +8,7 @@ import static org.robolectric.Shadows.shadowOf;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Looper;
 import android.os.Vibrator;
 import android.os.VibratorManager;
@@ -18,6 +19,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 import java.util.concurrent.atomic.AtomicInteger;
@@ -25,6 +27,16 @@ import java.util.concurrent.atomic.AtomicInteger;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {31, 35})
 public class SereneChromeTest {
+    @Test public void searchSurfaceRadiusFollowsItsBounds() {
+        var ui = new SereneChrome(RuntimeEnvironment.getApplication());
+        var pill = (GradientDrawable) ui.pillSurface(SereneChrome.TILE);
+
+        pill.setBounds(0, 0, 240, 48);
+        assertEquals(24, pill.getCornerRadius(), 0f);
+        pill.setBounds(0, 0, 360, 57);
+        assertEquals(28.5f, pill.getCornerRadius(), 0f);
+    }
+
     private static final class Control extends View {
         int pulses;
 

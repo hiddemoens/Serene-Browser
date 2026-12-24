@@ -56,7 +56,6 @@ import android.widget.GridLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.LayerDrawable;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -311,8 +310,6 @@ public final class BrowserActivity extends ComponentActivity {
     private Tab outlinedTab;
     private Tab animatedPageLoad;
     private int animatedPageGeneration;
-    private GradientDrawable toolbarEdge;
-    private LayerDrawable pageToolbarOutline;
     private boolean foreground;
     private boolean resumed;
     private boolean firstStart = true;
@@ -378,7 +375,6 @@ public final class BrowserActivity extends ComponentActivity {
         sidebarAddress = new FrameLayout(this);
         sidebarAddress.setClipChildren(false);
         sidebarAddress.setClipToPadding(false);
-        sidebarAddress.setPadding(ui.dp(17), 0, ui.dp(17), ui.dp(8));
         workspaceSidebar.addView(sidebarAddress, new LinearLayout.LayoutParams(-1, -2));
         workspaceRow.addView(workspaceSidebar, new LinearLayout.LayoutParams(0, -1));
         content = new FrameLayout(this);
@@ -552,19 +548,12 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void setupToolbar() {
         toolbar = new PageToolbar(this, prefs.choice("toolbar") == 1, this::dismissBar);
-        toolbar.setPadding(ui.dp(13), ui.dp(4), ui.dp(8), ui.dp(4));
-
-        toolbarEdge = new GradientDrawable();
-        toolbarEdge.setCornerRadius(ui.dp(28));
         searchLoadOutline = new SearchLoadOutline(ui.dp(2));
         homeSyncOutline = new SearchLoadOutline(ui.dp(2));
-        toolbar.setClipChildren(false);
-        pageToolbarOutline = new LayerDrawable(new android.graphics.drawable.Drawable[] {
-                toolbarEdge, searchLoadOutline
-        });
+        int glow = searchLoadOutline.glowOutset();
+        sidebarAddress.setPadding(ui.dp(17), glow, ui.dp(17), Math.max(ui.dp(8), glow));
 
         field = ui.row();
-        field.setBackground(ui.surface(TILE, SEARCH_FIELD_HEIGHT / 2));
         addressIcon = ui.icon(R.drawable.ic_search, MUTED, null, null);
         field.addView(addressIcon, new LinearLayout.LayoutParams(ui.dp(34), -1));
         address = new EditText(this);
@@ -667,15 +656,11 @@ public final class BrowserActivity extends ComponentActivity {
         toolbar.setElevation(page && !inSidebar ? ui.dp(9) : 0);
         toolbar.setClickable(page && !inSidebar);
         toolbar.setSwipeEnabled(page && !inSidebar);
-        field.setBackground(ui.surface(page || inSidebar ? Color.TRANSPARENT : TILE, SEARCH_FIELD_HEIGHT / 2));
-        field.setForeground(next == Screen.SPACE && !inSidebar ? homeSyncOutline : null);
         searchLoadOutline.setSyncPullProgress(inSidebar && homeSyncRefreshing ? 1 : 0);
-        toolbar.setSearchOutline(page || inSidebar ? searchLoadOutline : null);
         if (inSidebar) {
+            toolbar.setPill(null, searchLoadOutline, Color.TRANSPARENT, 0);
             toolbar.setBackgroundColor(ui.resolve(TILE));
             toolbar.setPadding(ui.dp(4), 0, ui.dp(2), 0);
-            toolbarEdge.setStroke(0, Color.TRANSPARENT);
-            toolbar.setForeground(pageToolbarOutline);
             if (toolbar.getParent() != sidebarAddress) {
                 sidebarAddress.addView(toolbar, new FrameLayout.LayoutParams(-1, ui.dp(48)));
             }
@@ -683,19 +668,21 @@ public final class BrowserActivity extends ComponentActivity {
             return;
         }
         if (page) {
+            toolbar.setPill(null, searchLoadOutline, ui.resolve(LINE), ui.dp(1));
             toolbar.setPadding(ui.dp(10), 0, ui.dp(3), 0);
             toolbar.setBackground(backdrop());
-            toolbarEdge.setStroke(ui.dp(1), ui.resolve(LINE));
-            toolbar.setForeground(pageToolbarOutline);
             FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-1, ui.dp(56),
                     (top ? Gravity.TOP : Gravity.BOTTOM) | Gravity.CENTER_HORIZONTAL);
             content.addView(toolbar, params);
             sizePageBar();
         } else {
-            toolbar.setForeground(null);
-            toolbar.setBackground(null);
-            toolbar.setPadding(ui.dp(15), ui.dp(4), ui.dp(15), ui.dp(6));
-            root.addView(toolbar, top ? 0 : -1, new LinearLayout.LayoutParams(-1, ui.dp(60)));
+            toolbar.setPill(field, homeSyncOutline, ui.tileEdgeColor(), 1);
+            toolbar.setBackgroundColor(ui.resolve(TILE));
+            int topInset = Math.max(ui.dp(6), homeSyncOutline.glowOutset());
+            int bottomInset = Math.max(ui.dp(8), homeSyncOutline.glowOutset());
+            toolbar.setPadding(ui.dp(15), topInset, ui.dp(15), bottomInset);
+            int height = ui.dp(SEARCH_FIELD_HEIGHT) + topInset + bottomInset;
+            root.addView(toolbar, top ? 0 : -1, new LinearLayout.LayoutParams(-1, height));
             positionUpdateBubble(0);
         }
     }
@@ -2086,7 +2073,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private record PageReturn(Shortcut shortcut, Tab tab, Bitmap page, Rect start) {}
-    private record SearchBarFrame(Bitmap image, Rect bounds) {}
+    private record SearchBarFrame(Bitmap image, Rect bounds, int edgeColor, float edgeWidth) {}
 
     private void show(Screen next, PageReturn pageReturn) {
         if (next == Screen.PAGE && spaceLocks.requiresUnlock(currentSpace())) {
@@ -2168,18 +2155,14 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private SearchBarFrame captureSearchBar() {
-        View bar = screen == Screen.PAGE ? toolbar : field;
-        if (!bar.isShown() || bar.getWidth() == 0 || bar.getHeight() == 0) return null;
-        Rect bounds = new Rect(0, 0, bar.getWidth(), bar.getHeight());
+        Rect bounds = toolbar.pillBounds();
+        if (!toolbar.isShown() || bounds.isEmpty()) return null;
         Bitmap image = Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(image);
-        float radius = bounds.height() / 2f;
-        Path shape = new Path();
-        shape.addRoundRect(new RectF(bounds), radius, radius, Path.Direction.CW);
-        canvas.clipPath(shape);
-        bar.draw(canvas);
-        root.offsetDescendantRectToMyCoords(bar, bounds);
-        return new SearchBarFrame(image, bounds);
+        canvas.translate(-bounds.left, -bounds.top);
+        toolbar.drawUnclippedContent(canvas);
+        root.offsetDescendantRectToMyCoords(toolbar, bounds);
+        return new SearchBarFrame(image, bounds, toolbar.edgeColor(), toolbar.edgeWidth());
     }
 
     private void morphSearchBar(SearchBarFrame start) {
@@ -2187,14 +2170,27 @@ public final class BrowserActivity extends ComponentActivity {
         if (end == null) return;
         RectF frame = new RectF(start.bounds());
         Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        Path clip = new Path();
+        Path edgePath = new Path();
+        Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
+        edge.setStyle(Paint.Style.STROKE);
         var bar = new View(this) {
             float blend;
 
             @Override protected void onDraw(Canvas canvas) {
+                PillShape.setPath(clip, frame, 0);
+                int save = canvas.save();
+                canvas.clipPath(clip);
                 paint.setAlpha(Math.round(255 * (1f - blend)));
                 canvas.drawBitmap(start.image(), null, frame, paint);
                 paint.setAlpha(Math.round(255 * blend));
                 canvas.drawBitmap(end.image(), null, frame, paint);
+                canvas.restoreToCount(save);
+
+                edge.setStrokeWidth(start.edgeWidth() + (end.edgeWidth() - start.edgeWidth()) * blend);
+                PillShape.setPath(edgePath, frame, edge.getStrokeWidth() / 2f);
+                edge.setColor(ColorUtils.blendARGB(start.edgeColor(), end.edgeColor(), blend));
+                canvas.drawPath(edgePath, edge);
             }
         };
         bar.layout(0, 0, root.getWidth(), root.getHeight());
@@ -5768,7 +5764,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void addSavedPasswordSearch(LinearLayout body, List<MozillaSync.SavedLogin> entries) {
         LinearLayout search = ui.row();
-        search.setBackground(ui.surface(TILE, 16));
+        search.setBackground(ui.pillSurface(TILE));
         search.addView(ui.icon(R.drawable.ic_search, MUTED, null, null),
                 new LinearLayout.LayoutParams(ui.dp(42), ui.dp(48)));
         EditText query = new EditText(this);

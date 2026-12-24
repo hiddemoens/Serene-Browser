@@ -11,6 +11,7 @@ import android.graphics.PathMeasure;
 import android.graphics.PixelFormat;
 import android.graphics.RadialGradient;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.os.SystemClock;
@@ -32,6 +33,8 @@ final class SearchLoadOutline extends Drawable {
     private final Path outline = new Path();
     private final Path filled = new Path();
     private final PathMeasure measure = new PathMeasure();
+    private final RectF frame = new RectF();
+    private final Rect dirtyBounds = new Rect();
     private final ValueAnimator animation = new ValueAnimator();
     private final ValueAnimator refreshSweepAnimation = ValueAnimator.ofFloat(0, 1);
     private final ValueAnimator refreshPulse = ValueAnimator.ofInt(0, REFRESH_FADE_MS);
@@ -232,21 +235,21 @@ final class SearchLoadOutline extends Drawable {
 
     @Override protected void onBoundsChange(Rect bounds) {
         renderedProgress = -1;
-        outline.rewind();
-        float inset = stroke.getStrokeWidth() / 2f;
-        float left = bounds.left + inset;
-        float right = bounds.right - inset;
-        float top = bounds.top + inset;
-        float bottom = bounds.bottom - inset;
-        if (right > left && bottom > top) {
-            float diameter = Math.min(right - left, bottom - top);
-            outline.moveTo(bounds.exactCenterX(), top);
-            outline.arcTo(right - diameter, top, right, bottom, 270, 180, false);
-            outline.arcTo(left, top, left + diameter, bottom, 90, 180, false);
-            outline.close();
-        }
+        frame.set(bounds);
+        PillShape.setPath(outline, frame, stroke.getStrokeWidth() / 2f);
         measure.setPath(outline, false);
+        dirtyBounds.set(bounds);
+        int outset = glowOutset();
+        dirtyBounds.inset(-outset, -outset);
         updateCoreShader(bounds);
+    }
+
+    @Override public Rect getDirtyBounds() {
+        return dirtyBounds;
+    }
+
+    int glowOutset() {
+        return (int) Math.ceil(stroke.getStrokeWidth() * GLOW_OPACITIES.length / 2f);
     }
 
     private void updateCoreShader(Rect bounds) {
@@ -352,12 +355,6 @@ final class SearchLoadOutline extends Drawable {
             core.setAlpha(pulseStrokeAlpha * alpha / 255);
             canvas.drawPath(outline, core);
         }
-    }
-
-    void drawSpill(Canvas canvas) {
-        int opacity = alpha * 4 / 5;
-        if (refreshProgress >= 0) drawRefreshGlow(canvas, opacity);
-        else drawLighting(canvas, opacity);
     }
 
     @Override public void setAlpha(int alpha) {
