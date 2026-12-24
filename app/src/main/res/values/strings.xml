@@ -1,3 +1,6 @@
 <resources>
-    <string name="app_name">Zen Browser</string>
+    <string name="browser_name">Serene Browser</string>
+    <string name="app_name">@string/browser_name</string>
+    <string name="app_subtitle">Unofficial mobile companion for Zen Browser</string>
+    <string name="browser_short_name">Serene</string>
 </resources>

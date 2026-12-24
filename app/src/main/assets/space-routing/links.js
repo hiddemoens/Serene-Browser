@@ -1,5 +1,5 @@
 (() => {
-  const port = browser.runtime.connectNative("zenSpaceRouting");
+  const port = browser.runtime.connectNative("sereneSpaceRouting");
   let rules = [];
   let autoGlance = false;
   let nextId = 0;

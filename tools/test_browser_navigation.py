@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise Zen's popup and Android Back behavior on an unlocked portrait device."""
+"""Exercise Serene's popup and Android Back behavior on an unlocked portrait device."""
 
 import argparse
 import html
@@ -166,7 +166,7 @@ def fixture(path, case):
         script = "addEventListener('pageshow', () => mark('destination'));"
     else:
         return None
-    return (f"<!doctype html>{STYLE}<title>Zen test {html.escape(case)}</title>"
+    return (f"<!doctype html>{STYLE}<title>Serene test {html.escape(case)}</title>"
             f"{body}<script>{marker}{script}</script>").encode()
 
 
@@ -229,7 +229,7 @@ def handler_for(events):
 class Phone:
     def __init__(self, adb, serial, package):
         self.command = [adb, "-s", serial]
-        self.component = f"{package}/org.zenandroid.BrowserActivity"
+        self.component = f"{package}/org.serene.android.BrowserActivity"
         size = self.run("shell", "wm", "size")
         self.width, self.height = map(int, re.findall(r"(\d+)x(\d+)", size)[-1])
         if self.width >= self.height:
@@ -345,7 +345,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--serial", required=True)
-    parser.add_argument("--package", default="org.zen.android.dev")
+    parser.add_argument("--package", default="org.serene.android.dev")
     cases = ("direct", "blank", "empty", "ordinary", "tab-back", "automatic",
              "automatic-blank", "automatic-link",
              "burst", "padding", "redirect", "normal", "fullscreen", "viewport",

@@ -1,5 +1,5 @@
 // Only called from the native-request port on its exact, approved bootstrap page.
-const zenPinPreview = (() => {
+const serenePinPreview = (() => {
   const maxBytes = 5 * 1024 * 1024;
   const notionId = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
 

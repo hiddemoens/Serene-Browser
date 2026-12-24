@@ -1,6 +1,6 @@
 if (window === window.top && ["http:", "https:"].includes(location.protocol) &&
-    location.hash === "#zen-live-folder-fetch") {
-  const port = browser.runtime.connectNative("zenLiveFolders");
+    location.hash === "#serene-live-folder-fetch") {
+  const port = browser.runtime.connectNative("sereneLiveFolders");
   const abort = new AbortController();
   let active = true;
   let started = false;
@@ -15,7 +15,7 @@ if (window === window.top && ["http:", "https:"].includes(location.protocol) &&
     try {
       if (message.preview) {
         if (!Array.isArray(message.urls) || message.urls.length !== 1) throw new Error("Invalid preview request");
-        const body = await zenPinPreview(message.preview, message.urls[0], abort.signal);
+        const body = await serenePinPreview(message.preview, message.urls[0], abort.signal);
         if (active) port.postMessage({responses: [body]});
         return;
       }

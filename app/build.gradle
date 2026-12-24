@@ -9,17 +9,17 @@ plugins {
 }
 
 android {
-    namespace 'org.zenandroid'
+    namespace 'org.serene.android'
     compileSdk 37
 
     defaultConfig {
-        applicationId 'org.zen.android'
+        applicationId 'org.serene.android'
         minSdk 26
         targetSdk 36
-        versionCode = (System.getenv('ZEN_ANDROID_VERSION_CODE') ?: '8').toInteger()
-        versionName = System.getenv('ZEN_ANDROID_VERSION_NAME') ?: '0.4.1'
+        versionCode = (System.getenv('SERENE_VERSION_CODE') ?: '1').toInteger()
+        versionName = System.getenv('SERENE_VERSION_NAME') ?: '0.0.1'
         def sourceRepository = providers.environmentVariable('GITHUB_REPOSITORY')
-            .getOrElse('hiddemoens/ZenBrowser-Mobile')
+            .getOrElse('hiddemoens/Serene-Browser')
         def sourceRevision = providers.environmentVariable('GITHUB_SHA').getOrElse('')
         def sourceUrl = "https://github.com/${sourceRepository}"
         if (sourceRevision) sourceUrl += "/tree/${sourceRevision}"

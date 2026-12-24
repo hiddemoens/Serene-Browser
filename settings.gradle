@@ -22,5 +22,5 @@ dependencyResolutionManagement {
         }
     }
 }
-rootProject.name = 'Zen Android'
+rootProject.name = 'Serene Browser'
 include ':app'

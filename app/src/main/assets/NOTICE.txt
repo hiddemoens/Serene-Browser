@@ -1,6 +1,6 @@
-Zen Android is an independent, unofficial, noncommercial browser.
+Serene Browser is an independent, noncommercial browser and unofficial mobile companion for Zen Browser.
 
-Original Zen Android source code is licensed under MPL 2.0.
+Original Serene Browser source code is licensed under MPL 2.0.
 [MPL 2.0](https://mozilla.org/MPL/2.0/)
 
 Mozilla GeckoView 162.0.20261218144139 and Android Components 162.0.2
@@ -12,11 +12,7 @@ Mozilla Application Services 162.0 (MPL 2.0) · [Application Services source](ht
 Firebase Cloud Messaging Android SDK 25.0.2 (Apache 2.0 and third-party licenses)
 [Firebase Android SDK source](https://github.com/firebase/firebase-android-sdk)
 
-Zen Browser logo and coral icon © Zen Browser contributors.
-[Original artwork](https://github.com/zen-browser/branding-archive/tree/main/Official)
-Rendered as PNG from Zen-Color-Coral.svg and cropped from zen_logo_full_wordmark_paper.svg.
-The distributed PNGs are licensed under CC BY-NC-SA 4.0.
-[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)
+The Serene Browser launcher and in-app logos are original project artwork.
 
 Site icons from Zen Browser and Mozilla Firefox (MPL 2.0).
 [Zen icons](https://github.com/zen-browser/desktop/tree/dev/src/zen/images/favicons) · [Firefox icons](https://github.com/mozilla-firefox/firefox/tree/main/browser/extensions/newtab) · [MPL 2.0](https://mozilla.org/MPL/2.0/)

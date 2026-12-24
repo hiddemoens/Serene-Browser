@@ -1,6 +1,6 @@
 // Firefox Accounts WebChannel. Only the dedicated login session accepts this port.
 if (window === window.top && location.origin === "https://accounts.firefox.com") {
-  const port = browser.runtime.connectNative("zenAccount");
+  const port = browser.runtime.connectNative("sereneAccount");
   const commands = new Set(["fxaccounts:fxa_status", "fxaccounts:can_link_account",
     "fxaccounts:oauth_login", "fxaccounts:pair_oauth_start", "fxaccounts:oauth_flow_is_active"]);
   port.onMessage.addListener(message => {
