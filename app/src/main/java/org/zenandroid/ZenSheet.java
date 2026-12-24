@@ -2,52 +2,215 @@ package org.zenandroid;
 
 import static org.zenandroid.ZenChrome.*;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.graphics.Color;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.animation.PathInterpolator;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
+
+import java.util.ArrayDeque;
 
 /** Floating action sheet using the active Space's backdrop and toolbar position. */
 final class ZenSheet extends ZenPanel {
     private final LinearLayout tiles;
     private final LinearLayout navigation;
+    private final LinearLayout mainMenu;
+    private final FrameLayout menuPages;
+    private final int pageGravity;
+    private record MenuPage(LinearLayout view, int scroll) {}
+    private final ArrayDeque<MenuPage> parents = new ArrayDeque<>();
+    private LinearLayout currentMenu;
+    private ValueAnimator menuAnimation;
 
     ZenSheet(Activity activity, ZenChrome ui, int accent, SpaceBackdrop background,
              boolean top, boolean secure, View icon, String title) {
         super(activity, ui, accent, background, top ? Gravity.TOP : Gravity.BOTTOM, secure);
-        LinearLayout header = ui.row();
-        header.setPadding(ui.dp(8), 0, 0, 0);
-        header.addView(icon, ui.dp(23), ui.dp(23));
-        TextView heading = ui.title(title, 16);
-        heading.setPadding(ui.dp(12), 0, 0, 0);
-        heading.setSingleLine();
-        heading.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        heading.setTextDirection(View.TEXT_DIRECTION_LTR);
-        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-        header.addView(ui.icon(R.drawable.ic_close, MUTED, "Close menu", this::dismiss), ui.dp(48), ui.dp(48));
-        body.addView(header);
+        mainMenu = ui.column();
+        currentMenu = mainMenu;
+        mainMenu.addView(header(icon, title, false));
+        pageGravity = top ? Gravity.TOP : Gravity.BOTTOM;
+        menuPages = new FrameLayout(getContext());
+        menuPages.addView(mainMenu, new FrameLayout.LayoutParams(-1, -2, pageGravity));
+        body.addView(menuPages, new LinearLayout.LayoutParams(-1, -2));
         tiles = ui.row();
         navigation = ui.row();
         navigation.setBackground(ui.surface(TILE, 17));
     }
 
+    private LinearLayout header(View icon, String title, boolean back) {
+        LinearLayout header = ui.row();
+        if (back) {
+            header.addView(ui.icon(R.drawable.ic_back, TEXT,
+                            parents.size() == 1 ? "Back to site menu" : "Back", this::closeSubmenu),
+                    ui.dp(48), ui.dp(48));
+        } else {
+            header.setPadding(ui.dp(8), 0, 0, 0);
+            header.addView(icon, ui.dp(23), ui.dp(23));
+        }
+        TextView heading = ui.title(title, 16);
+        if (!back) heading.setPadding(ui.dp(12), 0, 0, 0);
+        heading.setSingleLine();
+        heading.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        heading.setTextDirection(View.TEXT_DIRECTION_LTR);
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        if (!back) {
+            header.addView(ui.icon(R.drawable.ic_close, MUTED, "Close menu", this::dismiss), ui.dp(48), ui.dp(48));
+        }
+        return header;
+    }
+
+    private void animateMenuChange(LinearLayout nextMenu, int scrollPosition) {
+        if (menuAnimation != null) {
+            menuAnimation.removeAllListeners();
+            menuAnimation.cancel();
+        }
+        LinearLayout previousMenu = currentMenu;
+        currentMenu = nextMenu;
+        previousMenu.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        nextMenu.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        int width = menuPages.getWidth();
+        if (width == 0 || !ValueAnimator.areAnimatorsEnabled()) {
+            finishMenuChange(nextMenu, scrollPosition);
+            return;
+        }
+        if (nextMenu.getVisibility() != View.VISIBLE) {
+            nextMenu.setAlpha(0f);
+            nextMenu.setVisibility(View.VISIBLE);
+        }
+        nextMenu.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        ScrollView scroll = (ScrollView) body.getParent();
+        View decor = getWindow().getDecorView();
+        int bodyPadding = body.getPaddingTop() + body.getPaddingBottom();
+        int maximumHeight = ui.dp(getContext().getResources().getConfiguration().screenHeightDp)
+                - decor.getPaddingTop() - decor.getPaddingBottom() - bodyPadding;
+        int startHeight = Math.min(menuPages.getHeight(), scroll.getHeight() - bodyPadding);
+        int endHeight = Math.min(nextMenu.getMeasuredHeight(), Math.max(startHeight, maximumHeight));
+        float previousAlpha = previousMenu.getAlpha();
+        float nextAlpha = nextMenu.getAlpha();
+        menuAnimation = ValueAnimator.ofFloat(0f, 1f);
+        menuAnimation.setDuration(260);
+        menuAnimation.setInterpolator(new PathInterpolator(.25f, .1f, .25f, 1f));
+        menuAnimation.addUpdateListener(animation -> {
+            float t = (float) animation.getAnimatedValue();
+            setMenuHeight(Math.round(startHeight + (endHeight - startHeight) * t));
+            previousMenu.setAlpha(previousAlpha * (1f - t));
+            nextMenu.setAlpha(nextAlpha + (1f - nextAlpha) * t);
+        });
+        menuAnimation.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                menuAnimation = null;
+                finishMenuChange(nextMenu, scrollPosition);
+            }
+        });
+        menuAnimation.start();
+    }
+
+    private void finishMenuChange(LinearLayout nextMenu, int scrollPosition) {
+        for (int i = menuPages.getChildCount() - 1; i >= 0; i--) {
+            View child = menuPages.getChildAt(i);
+            if (child == nextMenu) continue;
+            if (parents.stream().anyMatch(parent -> parent.view() == child)) {
+                child.setVisibility(View.GONE);
+                child.setAlpha(1f);
+            } else menuPages.removeViewAt(i);
+        }
+        nextMenu.setVisibility(View.VISIBLE);
+        nextMenu.setAlpha(1f);
+        setMenuHeight(-2);
+        ScrollView scroll = (ScrollView) body.getParent();
+        scroll.post(() -> {
+            if (currentMenu == nextMenu) scroll.scrollTo(0, scrollPosition);
+        });
+    }
+
+    private void setMenuHeight(int height) {
+        var params = menuPages.getLayoutParams();
+        if (params.height != height) {
+            params.height = height;
+            menuPages.setLayoutParams(params);
+        }
+    }
+
+    void openSubmenu(String title, Runnable populate) {
+        ScrollView scroll = (ScrollView) body.getParent();
+        LinearLayout previousMenu = currentMenu;
+        parents.push(new MenuPage(previousMenu, scroll.getScrollY()));
+        LinearLayout submenu = ui.column();
+        submenu.addView(header(null, title, true));
+        currentMenu = submenu;
+        populate.run();
+        currentMenu = previousMenu;
+        submenu.setVisibility(View.GONE);
+        menuPages.addView(submenu, new FrameLayout.LayoutParams(-1, -2, pageGravity));
+        animateMenuChange(submenu, 0);
+        scroll.scrollTo(0, 0);
+    }
+
+    private void closeSubmenu() {
+        if (parents.isEmpty()) return;
+        MenuPage parent = parents.pop();
+        animateMenuChange(parent.view(), parent.scroll());
+    }
+
+    @Override public void onBackPressed() {
+        if (!parents.isEmpty()) closeSubmenu();
+        else super.onBackPressed();
+    }
+
     private Runnable choose(Runnable action) {
         return () -> {
+            if (menuAnimation != null) return;
             dismiss();
             action.run();
         };
     }
 
     void tile(int icon, String title, String description, boolean enabled, Runnable action) {
+        addTile(icon, title, description, enabled, choose(action));
+    }
+
+    void submenuTile(int icon, String title, String description, Runnable populate) {
+        addTile(icon, title, description, true, () -> {
+            if (menuAnimation == null) openSubmenu(title, populate);
+        });
+    }
+
+    View currentPage() {
+        return currentMenu;
+    }
+
+    void message(String text) {
+        TextView message = ui.text(text, 15, MUTED);
+        message.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(12));
+        currentMenu.addView(message);
+    }
+
+    void submenuRow(int icon, String title, boolean enabled, Runnable populate) {
+        rowKeepingOpen(icon, title, enabled, () -> openSubmenu(title, populate));
+    }
+
+    void rowKeepingOpen(int icon, String title, boolean enabled, Runnable action) {
+        addRow(icon, title, enabled, 0f, () -> {
+            if (menuAnimation == null) action.run();
+        });
+    }
+
+    private void addTile(int icon, String title, String description, boolean enabled, Runnable action) {
         if (tiles.getParent() == null) {
             tiles.setPadding(0, ui.dp(5), 0, ui.dp(7));
-            body.addView(tiles);
+            mainMenu.addView(tiles);
         }
         LinearLayout tile = actionTile(tiles, ui, accent, icon, title, description);
-        ui.action(tile, TILE, 16, choose(action));
+        ui.action(tile, TILE, 16, action);
         tile.setEnabled(enabled);
         if (!enabled) tile.setAlpha(.42f);
     }
@@ -76,6 +239,10 @@ final class ZenSheet extends ZenPanel {
     }
 
     LinearLayout row(int icon, String title, boolean enabled, float iconRotation, Runnable action) {
+        return addRow(icon, title, enabled, iconRotation, choose(action));
+    }
+
+    private LinearLayout addRow(int icon, String title, boolean enabled, float iconRotation, Runnable select) {
         LinearLayout row = ui.row();
         row.setMinimumHeight(ui.dp(49));
         row.setPadding(0, ui.dp(6), ui.dp(10), ui.dp(6));
@@ -83,7 +250,6 @@ final class ZenSheet extends ZenPanel {
         row.addView(rowIcon, ui.dp(42), ui.dp(32));
         row.addView(ui.text(title, 16, TEXT), new LinearLayout.LayoutParams(0, -2, 1));
         row.setContentDescription(title);
-        Runnable select = choose(action);
         ui.action(row, Color.TRANSPARENT, 14, iconRotation == 0f ? select : () -> {
             row.setClickable(false);
             rowIcon.animate().rotationBy(iconRotation).setDuration(180).withEndAction(() -> {
@@ -92,7 +258,7 @@ final class ZenSheet extends ZenPanel {
         });
         row.setEnabled(enabled);
         if (!enabled) row.setAlpha(.42f);
-        body.addView(row);
+        currentMenu.addView(row);
         return row;
     }
 
@@ -100,7 +266,7 @@ final class ZenSheet extends ZenPanel {
         if (navigation.getParent() == null) {
             LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, ui.dp(52));
             size.topMargin = ui.dp(8);
-            body.addView(navigation, size);
+            mainMenu.addView(navigation, size);
         }
         View button = ui.icon(icon, TEXT, label, choose(action));
         button.setEnabled(enabled);

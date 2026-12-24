@@ -1498,79 +1498,6 @@ public final class BrowserActivity extends ComponentActivity {
         }
     }
 
-    private boolean capturingPage;
-
-    private void capturePage(Tab tab) {
-        if (screen != Screen.PAGE || current() != tab || privateSpace != null || currentSpace().locked
-                || capturingPage || browser.getSession() != tab.session) return;
-        capturingPage = true;
-        String url = tab.url;
-        browser.capturePixels().accept(bitmap -> {
-            if (bitmap == null) {
-                captureFailed();
-                return;
-            }
-            if (!canShareCapture(tab, url)) {
-                bitmap.recycle();
-                capturingPage = false;
-                return;
-            }
-            new Thread(() -> writePageCapture(tab, url, bitmap), "zen-page-capture").start();
-        }, failure -> captureFailed());
-    }
-
-    private boolean canShareCapture(Tab tab, String url) {
-        return !isFinishing() && !isDestroyed() && foreground && screen == Screen.PAGE
-                && current() == tab && tab.url.equals(url) && privateSpace == null && !currentSpace().locked;
-    }
-
-    private void writePageCapture(Tab tab, String url, Bitmap bitmap) {
-        java.io.File file = null;
-        Uri result = null;
-        try {
-            var directory = new java.io.File(getCacheDir(), "page-captures");
-            if (!directory.isDirectory() && !directory.mkdirs()) throw new java.io.IOException();
-            var old = directory.listFiles();
-            if (old != null) {
-                for (var entry : old) {
-                    if (System.currentTimeMillis() - entry.lastModified() > 86400000L) entry.delete();
-                }
-            }
-            file = java.io.File.createTempFile("Zen-page-", ".png", directory);
-            try (var output = new java.io.FileOutputStream(file)) {
-                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) throw new java.io.IOException();
-            }
-            result = androidx.core.content.FileProvider.getUriForFile(this, getPackageName() + ".webcapture", file);
-        } catch (java.io.IOException | IllegalArgumentException failure) {
-            if (file != null) file.delete();
-        } finally {
-            bitmap.recycle();
-        }
-        Uri image = result;
-        java.io.File saved = file;
-        runOnUiThread(() -> {
-            capturingPage = false;
-            if (image == null) {
-                captureFailed();
-                return;
-            }
-            if (!canShareCapture(tab, url)) {
-                saved.delete();
-                return;
-            }
-            Intent share = new Intent(Intent.ACTION_SEND).setType("image/png")
-                    .putExtra(Intent.EXTRA_STREAM, image)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            share.setClipData(ClipData.newRawUri("Page screenshot", image));
-            startActivity(Intent.createChooser(share, "Share page screenshot"));
-        });
-    }
-
-    private void captureFailed() {
-        capturingPage = false;
-        if (foreground && !isFinishing() && !isDestroyed()) toast("Could not capture page");
-    }
-
     private void shareLink(String link, String title) {
         Intent share = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link);
         startActivity(Intent.createChooser(share, title));
@@ -1757,22 +1684,25 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void chooseSplit(Tab first) {
+        int icon = R.drawable.ic_split_side_by_side;
+        ZenSheet menu = newSheet(ui.icon(icon, accent(), null, null), "Split with tab", false);
+        addSplitCandidates(menu, first);
+        menu.show();
+    }
+
+    private void addSplitCandidates(ZenSheet menu, Tab first) {
         Space space = currentSpace();
-        List<Tab> choices = tabs().tabs.stream().filter(tab -> tab != first && canSplit(tab)).collect(
-                java.util.stream.Collectors.toList());
-        if (choices.isEmpty()) return;
-        popup(R.drawable.ic_split_side_by_side, "Split with tab")
-                .setItems(choices.stream().map(tab -> tabTitle(tab) + "\n" + Uri.parse(tab.url).getHost())
-                        .toArray(String[]::new), (dialog, index) -> {
-                    Tab second = choices.get(index);
-                    ZenSheet layout = newSheet(ui.icon(R.drawable.ic_split_side_by_side, accent(), null, null),
-                            "Split layout", false);
-                    layout.row(R.drawable.ic_split_side_by_side, "Side by side", true,
-                            () -> createChosenSplit(space, first, second, "vsep"));
-                    layout.row(R.drawable.ic_split_stacked, "Top and bottom", true,
-                            () -> createChosenSplit(space, first, second, "hsep"));
-                    layout.show();
-                }).show();
+        for (Tab second : tabs().tabs) {
+            if (second == first || !canSplit(second)) continue;
+            menu.rowKeepingOpen(R.drawable.ic_split_side_by_side,
+                    tabTitle(second) + "\n" + Uri.parse(second.url).getHost(), true,
+                    () -> menu.openSubmenu("Split layout", () -> {
+                        menu.row(R.drawable.ic_split_side_by_side, "Side by side", true,
+                                () -> createChosenSplit(space, first, second, "vsep"));
+                        menu.row(R.drawable.ic_split_stacked, "Top and bottom", true,
+                                () -> createChosenSplit(space, first, second, "hsep"));
+                    }));
+        }
     }
 
     private void createChosenSplit(Space space, Tab first, Tab second, String grid) {
@@ -5785,12 +5715,29 @@ public final class BrowserActivity extends ComponentActivity {
             LinearLayout text = rowText(entry.name(), entry.status());
             row.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
             if (entry.complete()) {
-                row.addView(ui.icon(R.drawable.ic_next, MUTED, null, null), square(44));
                 ui.action(row, Color.TRANSPARENT, 13, () -> websiteDownloads.open(entry));
+                row.addView(ui.icon(R.drawable.ic_menu, MUTED, "Options for " + entry.name(),
+                        () -> showDownloadOptions(entry)), square(48));
+                row.setOnLongClickListener(view -> {
+                    showDownloadOptions(entry);
+                    return true;
+                });
             }
             body.addView(row);
             downloadStatuses.put(entry.id(), (TextView) text.getChildAt(1));
         }
+    }
+
+    private void showDownloadOptions(WebsiteDownloads.Entry entry) {
+        popup(R.drawable.ic_downloads, entry.name())
+                .setItems(new String[]{"View in Files", "Delete file"}, (dialog, index) -> {
+                    if (index == 0) websiteDownloads.viewInFiles(entry);
+                    else popup(R.drawable.ic_trash, "Delete downloaded file?")
+                            .setMessage(entry.name())
+                            .cancelButton("Cancel")
+                            .confirm("Delete", true, () -> websiteDownloads.delete(entry))
+                            .show();
+                }).cancelButton("Cancel").show();
     }
 
     private void updateDownloads(boolean rebuild) {
@@ -6477,17 +6424,17 @@ public final class BrowserActivity extends ComponentActivity {
         if (screen == Screen.SYNC) show(screen);
     }
 
-    private void sendTab(Tab tab) {
-        java.util.List<MozillaSync.Target> devices = sync.getTargets();
+    private void addSendTargets(ZenSheet menu, Tab tab) {
+        var devices = sync.getTargets();
         if (devices.isEmpty()) {
-            toast("Sync now to find other devices");
-            openSync();
+            menu.message(sync.getConnected() ? "No synced devices found." : "Connect Mozilla Sync to send tabs.");
+            menu.row(R.drawable.ic_sync, "Open Sync settings", true, this::openSync);
             return;
         }
-        String[] names = devices.stream().map(MozillaSync.Target::getName).toArray(String[]::new);
-        popup(R.drawable.ic_send, "Send tab to device")
-                .setItems(names, (dialog, index) -> sync.send(devices.get(index).getId(),
-                        tabTitle(tab), tab.url, error -> toast(error == null ? "Tab sent" : error))).show();
+        for (var device : devices) {
+            menu.row(R.drawable.ic_send, device.getName(), true, () -> sync.send(device.getId(),
+                    tabTitle(tab), tab.url, error -> toast(error == null ? "Tab sent" : error)));
+        }
     }
 
     private void toast(String message) {
@@ -6986,45 +6933,58 @@ public final class BrowserActivity extends ComponentActivity {
                 prefs.choice("toolbar") == 1, secure, icon, title));
     }
 
-    private void showSitePermissions(Tab tab) {
+    private void showSitePermissions(ZenSheet menu, Tab tab) {
+        View origin = menu.currentPage();
         String url = tab.url;
         var storage = runtime.getStorageController();
         storage.getPermissions(url, tab.containerId, tab.session.getSettings().getUsePrivateMode()).accept(permissions -> {
-            if (activeWebsiteSession() != tab.session || !url.equals(tab.url)) return;
-            var shown = new ArrayList<GeckoSession.PermissionDelegate.ContentPermission>();
-            if (permissions != null) {
-                for (var permission : permissions) {
-                    if (WebsitePermissions.label(permission) != null) shown.add(permission);
+            if (!menu.isShowing() || menu.currentPage() != origin
+                    || activeWebsiteSession() != tab.session || !url.equals(tab.url)) return;
+            menu.openSubmenu("Site permissions", () -> {
+                boolean hasPermissions = false;
+                if (permissions != null) {
+                    for (var permission : permissions) {
+                        String label = WebsitePermissions.label(permission);
+                        if (label == null) continue;
+                        hasPermissions = true;
+                        String value = switch (permission.value) {
+                            case GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW -> "Allowed";
+                            case GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY -> "Blocked";
+                            default -> "Ask";
+                        };
+                        menu.rowKeepingOpen(R.drawable.ic_lock, label + "\n" + value, true,
+                                () -> menu.openSubmenu(label, () -> {
+                                    addPermissionChoice(menu, tab, url, permission, "Ask",
+                                            GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT);
+                                    addPermissionChoice(menu, tab, url, permission, "Allow",
+                                            GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW);
+                                    addPermissionChoice(menu, tab, url, permission, "Block",
+                                            GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY);
+                                }));
+                    }
                 }
+                if (!hasPermissions) menu.message("No saved permissions for this site.");
+            });
+        }, ignored -> {
+            if (menu.isShowing() && menu.currentPage() == origin) {
+                menu.openSubmenu("Site permissions", () -> menu.message("Could not read site permissions."));
             }
-            if (shown.isEmpty()) {
-                toast("No saved permissions for this site");
-                return;
+        });
+    }
+
+    private void addPermissionChoice(ZenSheet menu, Tab tab, String url,
+                                     GeckoSession.PermissionDelegate.ContentPermission permission,
+                                     String label, int value) {
+        var row = menu.row(R.drawable.ic_lock, label, true, () -> {
+            if (activeWebsiteSession() == tab.session && url.equals(tab.url)) {
+                runtime.getStorageController().setPermission(permission, value);
             }
-            var labels = new String[shown.size()];
-            for (int i = 0; i < labels.length; i++) {
-                var permission = shown.get(i);
-                labels[i] = WebsitePermissions.label(permission) + "\n" + switch (permission.value) {
-                    case GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW -> "Allowed";
-                    case GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY -> "Blocked";
-                    default -> "Ask";
-                };
-            }
-            popup(R.drawable.ic_lock, "Site permissions").setItems(labels, (window, index) -> {
-                var permission = shown.get(index);
-                String[] options = {"Ask", "Allow", "Block"};
-                int[] values = {GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT,
-                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW,
-                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY};
-                int selected = permission.value == values[1] ? 1 : permission.value == values[2] ? 2 : 0;
-                popup(R.drawable.ic_lock, WebsitePermissions.label(permission))
-                        .setSingleChoiceItems(options, selected, (ignored, choice) -> {
-                            if (activeWebsiteSession() == tab.session && url.equals(tab.url)) {
-                                storage.setPermission(permission, values[choice]);
-                            }
-                        }).show();
-            }).cancelButton("Close").show();
-        }, ignored -> toast("Could not read site permissions"));
+        });
+        row.setSelected(permission.value == value);
+        if (row.isSelected()) {
+            row.setContentDescription(label + ", current");
+            row.addView(ui.icon(R.drawable.ic_check, accent(), null, null), square(32));
+        }
     }
 
     private void showPageMenu() {
@@ -7076,15 +7036,16 @@ public final class BrowserActivity extends ComponentActivity {
         return showingPage(tab, url) && tab.documentGeneration == generation;
     }
 
-    private void translatePage(Tab tab) {
+    private void translatePage(ZenSheet menu, Tab tab) {
+        View origin = menu.currentPage();
         String url = tab.url;
         int generation = tab.documentGeneration;
         var state = tab.translation;
         var detected = state == null ? null : state.detectedLanguages;
         RuntimeTranslation.listSupportedLanguages().accept(support -> {
-            if (!showingDocument(tab, url, generation)) return;
+            if (!menu.isShowing() || menu.currentPage() != origin || !showingDocument(tab, url, generation)) return;
             if (support == null || support.fromLanguages == null || support.toLanguages == null) {
-                toast("Page translation is not available on this device");
+                menu.openSubmenu("Translate page", () -> menu.message("Page translation is not available on this device."));
                 return;
             }
             Language source = detected == null ? null : support.fromLanguages.stream()
@@ -7097,7 +7058,7 @@ public final class BrowserActivity extends ComponentActivity {
                         : Locale.getDefault().getLanguage();
                 targets.sort(java.util.Comparator.comparing((Language lang) -> !lang.code.equalsIgnoreCase(preferred))
                         .thenComparing(lang -> lang.localizedDisplayName));
-                chooseTranslationLanguage("Translate page to", targets, to -> {
+                chooseTranslationLanguage(menu, "Translate page to", targets, false, to -> {
                     if (!showingDocument(tab, url, generation)) return;
                     toast("Translating… Language models may need to download.");
                     tab.session.getSessionTranslation().translate(from.code, to.code,
@@ -7106,19 +7067,23 @@ public final class BrowserActivity extends ComponentActivity {
                 });
             };
             if (source != null) selectTarget.accept(source);
-            else chooseTranslationLanguage("Translate page from", support.fromLanguages.stream().sorted().toList(),
-                    selectTarget);
+            else chooseTranslationLanguage(menu, "Translate page from", support.fromLanguages.stream().sorted().toList(),
+                    true, selectTarget);
         }, failure -> translationFailure(tab, url, generation, failure));
     }
 
-    private void chooseTranslationLanguage(String title, List<Language> languages, Consumer<Language> select) {
-        if (languages.isEmpty()) {
-            toast("No supported translation languages");
-            return;
-        }
-        popup(R.drawable.ic_globe, title).setItems(languages.stream().map(lang -> lang.localizedDisplayName)
-                .toArray(String[]::new), (dialog, index) -> select.accept(languages.get(index)))
-                .cancelButton("Cancel").show();
+    private void chooseTranslationLanguage(ZenSheet menu, String title, List<Language> languages,
+                                           boolean hasNextStep, Consumer<Language> select) {
+        menu.openSubmenu(title, () -> {
+            if (languages.isEmpty()) menu.message("No supported translation languages.");
+            for (Language language : languages) {
+                if (hasNextStep) {
+                    menu.rowKeepingOpen(R.drawable.ic_globe, language.localizedDisplayName, true,
+                            () -> select.accept(language));
+                } else menu.row(R.drawable.ic_globe, language.localizedDisplayName, true,
+                        () -> select.accept(language));
+            }
+        });
     }
 
     private void translationFailure(Tab tab, String url, int generation, Throwable failure) {
@@ -7169,25 +7134,9 @@ public final class BrowserActivity extends ComponentActivity {
             var essentials = store.essentialsFor(tab.containerId);
             Shortcut savedEssential = page && web ? shortcutForTab(essentials, tab) : null;
             var savedSplit = split == null ? null : savedSplitEssential(space, split);
-            if (savedSplit != null) {
-                menu.tile(R.drawable.ic_layout_filled,
-                        "Remove Essential", "Remove split from Essentials", true,
-                        () -> popup(R.drawable.ic_layout_filled, "Remove split from Essentials?")
-                                .cancelButton("Cancel").confirm("Remove", true, withHaptic(() -> {
-                                    space.splitEssentials.remove(savedSplit);
-                                    saveAndRefresh();
-                                })).show());
-                if (savedEssential != null) {
-                    menu.row(R.drawable.ic_layout_filled, "Remove pane from Essentials", true,
-                            () -> removeShortcut(essentials, savedEssential, shortcutRemovalTitle(savedEssential, "Remove Essential")));
-                }
-            } else if (savedEssential != null) {
-                menu.tile(R.drawable.ic_layout_filled, "Remove Essential", "Remove from Essentials", true,
-                        () -> removeShortcut(essentials, savedEssential, shortcutRemovalTitle(savedEssential, "Remove Essential")));
-                if (split != null) {
-                    menu.row(R.drawable.ic_layout, "Save split to Essentials", true,
-                            withHaptic(() -> saveSplitEssential(split)));
-                }
+            if (savedEssential != null || savedSplit != null) {
+                menu.submenuTile(R.drawable.ic_layout_filled, "Essentials", "Essential actions",
+                        () -> addEssentialActions(menu, tab, space, essentials, savedEssential, split, savedSplit));
             } else if (split != null) {
                 menu.tile(R.drawable.ic_layout, "Essentials", "Save split to Essentials", true,
                         withHaptic(() -> saveSplitEssential(split)));
@@ -7195,31 +7144,17 @@ public final class BrowserActivity extends ComponentActivity {
                 menu.tile(R.drawable.ic_layout, "Essentials", "Add to Essentials", true,
                         () -> saveShortcut(tab, true));
             }
-            Shortcut savedTab = savedEssential != null ? savedEssential : store.savedTab(store.active,
-                    new Shortcut(tab.id, tabTitle(tab), tab.url, tab.containerId));
-            if (savedEssential != null) {
-                menu.row(R.drawable.ic_layout_filled, "Edit Essential URL", true,
-                        () -> editEssentialUrl(essentials, savedEssential, savedEssential.url()));
-                menu.row(R.drawable.ic_layout_filled, "Save current URL to Essential", web,
-                        () -> updateEssentialUrl(essentials, savedEssential, tab.url));
-            }
-            if (savedTab != null) {
-                boolean essentialReset = savedTab.equals(savedEssential);
-                menu.row(essentialReset ? R.drawable.ic_layout_filled : R.drawable.ic_refresh,
-                        essentialReset ? "Reset to saved Essential URL" : "Reset to saved URL", true, withHaptic(() -> {
-                    tab.url = savedTab.url();
-                    tab.title = savedTab.title();
-                    tab.sessionState = null;
-                    store.active.tabStates.remove(tab.id);
-                    boolean loaded = tab.session.isOpen();
-                    select(tab);
-                    if (loaded) tab.session.loadUri(savedTab.url());
-                    snapshotTabs();
-                    show(Screen.PAGE);
-                }));
+            if (savedEssential == null) {
+                Shortcut savedTab = store.savedTab(space,
+                        new Shortcut(tab.id, tabTitle(tab), tab.url, tab.containerId));
+                if (savedTab != null) {
+                    menu.row(R.drawable.ic_refresh, "Reset to saved URL", true,
+                            withHaptic(() -> resetToSavedUrl(space, tab, savedTab)));
+                }
             }
             if (split == null && canSplit(tab) && tabs().tabs.stream().anyMatch(other -> other != tab && canSplit(other))) {
-                menu.row(R.drawable.ic_split_side_by_side, "Split with tab", true, () -> chooseSplit(tab));
+                menu.submenuRow(R.drawable.ic_split_side_by_side, "Split with tab", true,
+                        () -> addSplitCandidates(menu, tab));
             } else if (split != null) {
                 menu.row(splitIcon(split.stacked()),
                         split.stacked() ? "Show side by side" : "Show top and bottom", true, 90f, () -> {
@@ -7237,8 +7172,8 @@ public final class BrowserActivity extends ComponentActivity {
                 }));
             }
             if (!tab.hasTile(store.essentialsFor(tab.containerId))) {
-                menu.row(R.drawable.ic_space, "Move to Space", web && store.spaces.size() > 1,
-                        () -> chooseTabSpace(tab));
+                menu.submenuRow(R.drawable.ic_space, "Move to Space", web && store.spaces.size() > 1,
+                        () -> addMoveDestinations(menu, tab));
             }
             menu.row(R.drawable.ic_close, "Unload tab", web && tab.session.isOpen(),
                     () -> confirmUnload(store.active, tab));
@@ -7254,12 +7189,11 @@ public final class BrowserActivity extends ComponentActivity {
                         tab.session.getSessionTranslation().restoreOriginalPage()
                                 .accept(ignored -> {}, failure -> translationFailure(tab, url, generation, failure));
                     });
-                } else menu.row(R.drawable.ic_globe, "Translate page", true, () -> translatePage(tab));
+                } else menu.rowKeepingOpen(R.drawable.ic_globe, "Translate page", true, () -> translatePage(menu, tab));
             }
             menu.row(R.drawable.ic_search, "Find in page", true, withHaptic(() -> openFinder(tab.session)));
-            if (regular && !currentSpace().locked && web)
-                menu.row(R.drawable.ic_share, "Capture page", tab.hasPainted, withHaptic(() -> capturePage(tab)));
-            menu.row(R.drawable.ic_lock, "Site permissions", web, withHaptic(() -> showSitePermissions(tab)));
+            menu.rowKeepingOpen(R.drawable.ic_lock, "Site permissions", web,
+                    withHaptic(() -> showSitePermissions(menu, tab)));
             WebsiteApp installable = tab.installableApp;
             if (regular && installable != null && installable.contains(tab.url)) {
                 menu.row(R.drawable.ic_plus, "Install web app", true, withHaptic(() -> {
@@ -7275,18 +7209,9 @@ public final class BrowserActivity extends ComponentActivity {
             desktop.addView(switchIndicator(tab.desktop));
             desktop.setContentDescription("Desktop site, " + (tab.desktop ? "on" : "off"));
             if (regular) {
-                menu.row(R.drawable.ic_container, "Open page in Container", web, () -> {
-                    String url = tab.url;
-                    chooseContainerId("Open page in Container", id -> {
-                        haptic();
-                        openTab(url, id);
-                        show(Screen.PAGE);
-                    });
-                });
-                menu.row(R.drawable.ic_send, "Send to device", web, () -> {
-                    if (sync.getConnected()) sendTab(tab);
-                    else openSync();
-                });
+                menu.submenuRow(R.drawable.ic_container, "Open page in Container", web,
+                        () -> addContainerDestinations(menu, tab.url));
+                menu.submenuRow(R.drawable.ic_send, "Send to device", web, () -> addSendTargets(menu, tab));
             }
             menu.navigation(R.drawable.ic_back, "Back", tab.canGoBack, withHaptic(tab.session::goBack));
             menu.navigation(R.drawable.ic_forward, "Forward", tab.canGoForward, withHaptic(tab.session::goForward));
@@ -7295,6 +7220,45 @@ public final class BrowserActivity extends ComponentActivity {
                     withHaptic(() -> shareLink(tab.url, "Share page")));
         }
         menu.show();
+    }
+
+    private void addEssentialActions(ZenSheet menu, Tab tab, Space space, ArrayList<Shortcut> essentials,
+                                     Shortcut savedEssential, TabSplit split, WorkspaceStore.SplitEssential savedSplit) {
+        int icon = R.drawable.ic_layout_filled;
+        if (savedEssential != null) {
+            menu.row(icon, "Edit Essential URL", true,
+                    () -> editEssentialUrl(essentials, savedEssential, savedEssential.url()));
+            menu.row(icon, "Save current URL to Essential", isWebUrl(tab.url),
+                    () -> updateEssentialUrl(essentials, savedEssential, tab.url));
+            menu.row(icon, "Reset to saved Essential URL", true,
+                    withHaptic(() -> resetToSavedUrl(space, tab, savedEssential)));
+            String remove = savedSplit == null ? "Remove Essential" : "Remove pane from Essentials";
+            menu.row(icon, remove, true,
+                    () -> removeShortcut(essentials, savedEssential, shortcutRemovalTitle(savedEssential, remove)));
+        }
+        if (savedSplit != null) {
+            String remove = savedEssential == null ? "Remove Essential" : "Remove split from Essentials";
+            menu.row(icon, remove, true, () -> popup(icon, "Remove split from Essentials?")
+                    .cancelButton("Cancel").confirm("Remove", true, withHaptic(() -> {
+                        space.splitEssentials.remove(savedSplit);
+                        saveAndRefresh();
+                    })).show());
+        } else if (split != null) {
+            menu.row(R.drawable.ic_layout, "Save split to Essentials", true,
+                    withHaptic(() -> saveSplitEssential(split)));
+        }
+    }
+
+    private void resetToSavedUrl(Space space, Tab tab, Shortcut saved) {
+        tab.url = saved.url();
+        tab.title = saved.title();
+        tab.sessionState = null;
+        space.tabStates.remove(tab.id);
+        boolean loaded = tab.session.isOpen();
+        select(tab);
+        if (loaded) tab.session.loadUri(saved.url());
+        snapshotTabs();
+        show(Screen.PAGE);
     }
 
     private Shortcut shortcutForTab(List<Shortcut> shortcuts, Tab tab) {
@@ -7388,35 +7352,49 @@ public final class BrowserActivity extends ComponentActivity {
         show(Screen.PAGE);
     }
 
-    private void chooseTabSpace(Tab tab) {
+    private void addContainerDestinations(ZenSheet menu, String url) {
+        Consumer<String> open = id -> {
+            haptic();
+            openTab(url, id);
+            show(Screen.PAGE);
+        };
+        for (Container container : store.containers) {
+            menu.row(container.drawable(), container.name(), true, () -> open.accept(container.id()));
+        }
+        menu.row(R.drawable.ic_plus, "New Container", true, () -> createContainer(open));
+    }
+
+    private void addMoveDestinations(ZenSheet menu, Tab tab) {
         Space source = store.active;
-        List<Space> targets = store.spaces.stream().filter(space -> space != source)
-                .collect(java.util.stream.Collectors.toList());
-        popup(R.drawable.ic_space, "Move to Space")
-                .setItems(targets.stream().map(space -> space.name).toArray(String[]::new), (dialog, index) -> {
-                    Space target = targets.get(index);
-                    if (currentSpace() != source || !tabs().tabs.contains(tab) || !store.spaces.contains(target)) {
-                        toast("The tab or destination is no longer available");
-                        return;
-                    }
-                    snapshotTabs();
-                    Shortcut page = source.pages.stream().filter(item -> item.id().equals(tab.id)).findFirst().orElse(null);
-                    if (page == null) { toast("This tab cannot be moved"); return; }
-                    store.moveTab(source, target, page);
-                    SpaceTabs owner = tabsFor(source);
-                    owner.tabs.remove(tab);
-                    releaseTab(tab);
-                    if (owner.selected == tab) owner.selected = null;
-                    if (sessions.containsKey(target.id)) {
-                        Tab moved = restoreTab(target, page);
-                        tabsFor(target).selected = moved;
-                    }
-                    restoreSpace();
-                    snapshotTabs();
-                    scheduleChanges();
-                    show(Screen.SPACE);
-                    toast("Moved to " + target.name);
-                }).show();
+        for (Space target : store.spaces) {
+            if (target != source) {
+                menu.row(R.drawable.ic_space, target.name, true, () -> moveTabToSpace(tab, source, target));
+            }
+        }
+    }
+
+    private void moveTabToSpace(Tab tab, Space source, Space target) {
+        if (currentSpace() != source || !tabs().tabs.contains(tab) || !store.spaces.contains(target)) {
+            toast("The tab or destination is no longer available");
+            return;
+        }
+        snapshotTabs();
+        Shortcut page = source.pages.stream().filter(item -> item.id().equals(tab.id)).findFirst().orElse(null);
+        if (page == null) { toast("This tab cannot be moved"); return; }
+        store.moveTab(source, target, page);
+        SpaceTabs owner = tabsFor(source);
+        owner.tabs.remove(tab);
+        releaseTab(tab);
+        if (owner.selected == tab) owner.selected = null;
+        if (sessions.containsKey(target.id)) {
+            Tab moved = restoreTab(target, page);
+            tabsFor(target).selected = moved;
+        }
+        restoreSpace();
+        snapshotTabs();
+        scheduleChanges();
+        show(Screen.SPACE);
+        toast("Moved to " + target.name);
     }
 
     private void confirmUnload(Space space, Tab tab) {

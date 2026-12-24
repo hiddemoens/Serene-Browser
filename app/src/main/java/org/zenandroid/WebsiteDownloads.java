@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.provider.DocumentsContract;
 import android.text.format.Formatter;
 import android.webkit.URLUtil;
 import androidx.activity.ComponentActivity;
@@ -168,10 +169,10 @@ final class WebsiteDownloads {
         Entry entry = new Entry(UUID.randomUUID().toString(), System.currentTimeMillis(),
                 request.name(), request.mime(), target, DOWNLOADING);
         if (request.privateSession() == null) {
-            int readAccess = grants & Intent.FLAG_GRANT_READ_URI_PERMISSION;
-            if (readAccess != 0) {
+            int access = grants & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            if (access != 0) {
                 try {
-                    activity.getContentResolver().takePersistableUriPermission(target, readAccess);
+                    activity.getContentResolver().takePersistableUriPermission(target, access);
                 } catch (SecurityException ignored) {}
             }
             progress.put(entry.id(), DOWNLOADING);
@@ -205,6 +206,38 @@ final class WebsiteDownloads {
         } catch (ActivityNotFoundException | SecurityException unavailable) {
             message.accept("Could not open this download");
         }
+    }
+
+    void viewInFiles(Entry entry) {
+        try {
+            activity.startActivity(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*")
+                    .putExtra(DocumentsContract.EXTRA_INITIAL_URI, entry.uri()));
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            message.accept("Could not open Files");
+        }
+    }
+
+    void delete(Entry entry) {
+        new Thread(() -> {
+            boolean deleted;
+            try {
+                deleted = DocumentsContract.deleteDocument(activity.getContentResolver(), entry.uri());
+            } catch (IOException | SecurityException | IllegalArgumentException | UnsupportedOperationException failure) {
+                deleted = false;
+            }
+            boolean success = deleted;
+            activity.runOnUiThread(() -> {
+                if (success) {
+                    privateEntries.remove(entry.id());
+                    history.edit().remove(entry.id()).apply();
+                }
+                if (closed) return;
+                if (success) changed.accept(true);
+                message.accept(success ? "Download deleted" : "Could not delete file. Try deleting it in Files.");
+            });
+        }, "Zen delete download").start();
     }
 
     void close() {
