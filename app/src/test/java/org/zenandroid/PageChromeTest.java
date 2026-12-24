@@ -1,5 +1,7 @@
 package org.zenandroid;
 
+import static org.zenandroid.TestViews.action;
+
 import static org.junit.Assert.*;
 import static org.mozilla.geckoview.PanZoomController.*;
 
@@ -18,7 +20,6 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
-import java.util.ArrayList;
 import java.util.List;
 
 @RunWith(RobolectricTestRunner.class)
@@ -218,8 +219,8 @@ public class PageChromeTest {
             sheet.navigation(R.drawable.ic_back, "Back", false, () -> fail("disabled"));
             sheet.show();
             assertTrue((sheet.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0);
-            assertFalse(action(sheet, "Back").isEnabled());
-            action(sheet, "Find in page").performClick();
+            assertFalse(action(sheet.body, "Back").isEnabled());
+            action(sheet.body, "Find in page").performClick();
             assertEquals(1, actions[0]);
             assertFalse(sheet.isShowing());
         }
@@ -249,12 +250,5 @@ public class PageChromeTest {
         for (String tile : new String[]{"grain","denim","tweed","sand"}) {
             assertNotNull(new SpaceTexture(tile, .5f).paint(context.getResources()).getShader());
         }
-    }
-
-    private static View action(ZenSheet sheet, String label) {
-        var matches = new ArrayList<View>();
-        sheet.body.findViewsWithText(matches, label, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
-        return matches.stream().filter(view -> label.contentEquals(view.getContentDescription()))
-                .findFirst().orElseThrow(() -> new AssertionError("Missing sheet action " + label));
     }
 }

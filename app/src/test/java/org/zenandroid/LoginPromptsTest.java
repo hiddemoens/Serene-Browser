@@ -1,5 +1,7 @@
 package org.zenandroid;
 
+import static org.zenandroid.TestViews.action;
+
 import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 import static org.robolectric.util.ReflectionHelpers.callConstructor;
@@ -79,7 +81,7 @@ public class LoginPromptsTest {
             var first = new Request<>(fill);
             prompts.onLoginSelect(tab, first);
             ZenSheet sheet = sheets.get(0);
-            View notNow = action(sheet, "Not now");
+            View notNow = action(sheet.body, "Not now");
             assertEquals("Not now", notNow.getContentDescription());
             notNow.performClick();
             shadowOf(Looper.getMainLooper()).idle();
@@ -107,14 +109,14 @@ public class LoginPromptsTest {
             prompts.onPageStart(tab);
             prompts.onLoginSelect(tab, new Request<>(fill));
             assertEquals(4, sheets.size());
-            action(sheets.get(3), "Not now").performClick();
+            action(sheets.get(3).body, "Not now").performClick();
             shadowOf(Looper.getMainLooper()).idle();
 
             url.set(ORIGIN + "/other-login");
             var requiresUnlock = new Request<>(fill);
             prompts.onLoginSelect(tab, requiresUnlock);
             assertEquals(5, sheets.size());
-            action(sheets.get(4), "Sign in as user").performClick();
+            action(sheets.get(4).body, "Sign in as user").performClick();
             shadowOf(Looper.getMainLooper()).idle();
             assertFalse(requiresUnlock.isComplete());
             assertNotNull(unlock.get());
@@ -123,12 +125,5 @@ public class LoginPromptsTest {
             prompts.onLoginSelect(tab, new Request<>(fill));
             assertEquals(5, sheets.size());
         }
-    }
-
-    private static View action(ZenSheet sheet, String label) {
-        var matches = new ArrayList<View>();
-        sheet.body.findViewsWithText(matches, label, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
-        return matches.stream().filter(view -> label.contentEquals(view.getContentDescription()))
-                .findFirst().orElseThrow(() -> new AssertionError("Missing sheet action " + label));
     }
 }

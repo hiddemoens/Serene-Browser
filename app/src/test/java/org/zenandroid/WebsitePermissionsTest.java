@@ -1,5 +1,7 @@
 package org.zenandroid;
 
+import static org.zenandroid.TestViews.action;
+
 import static org.junit.Assert.assertEquals;
 import static org.robolectric.Shadows.shadowOf;
 
@@ -44,8 +46,7 @@ public class WebsitePermissionsTest {
 
             permissions.onContentPermissionRequest(session, permission).accept(value::set);
             var prompt = dialog.get();
-            var actions = (android.widget.LinearLayout) prompt.body.getChildAt(prompt.body.getChildCount() - 1);
-            actions.getChildAt(0).performClick();
+            action(prompt.body, "Block").performClick();
             shadowOf(Looper.getMainLooper()).idle();
             assertEquals(Integer.valueOf(ContentPermission.VALUE_DENY), value.get());
         }

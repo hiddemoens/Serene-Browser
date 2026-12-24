@@ -1,13 +1,13 @@
 package org.zenandroid;
 
+import static org.zenandroid.TestViews.action;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import android.graphics.Rect;
 import android.view.View;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
 
 import androidx.activity.ComponentActivity;
 
@@ -43,17 +43,17 @@ public class PageContextMenuTest {
             host.layout(0, 0, 420, 800);
             AtomicBoolean chosen = new AtomicBoolean();
             ZenChrome chrome = new ZenChrome(activity);
+            int menuId = View.generateViewId();
             PageContextMenu menu = new PageContextMenu(host, chrome, ZenChrome.TEXT, "example.test",
                     List.of(new PageContextMenu.Item(R.drawable.ic_copy, "Copy link", () -> {
-                        assertEquals(1, host.getChildCount());
+                        assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_YES, page.getImportantForAccessibility());
                         chosen.set(true);
-                    })), () -> host.removeViewAt(1));
+                    })), () -> host.removeView(host.findViewById(menuId)));
+            menu.setId(menuId);
             assertTrue(menu.open(chrome, 200, 300));
             assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
                     page.getImportantForAccessibility());
-            ScrollView panel = (ScrollView) menu.getChildAt(0);
-            LinearLayout rows = (LinearLayout) panel.getChildAt(0);
-            rows.getChildAt(2).performClick();
+            action(menu, "Copy link").performClick();
             assertTrue(chosen.get());
             assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_YES, page.getImportantForAccessibility());
         }

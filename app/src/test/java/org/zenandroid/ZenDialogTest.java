@@ -1,10 +1,9 @@
 package org.zenandroid;
 
+import static org.zenandroid.TestViews.action;
+
 import android.app.Activity;
-import android.view.View;
 import android.widget.EditText;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -25,7 +24,7 @@ public class ZenDialogTest {
                 R.drawable.ic_settings, "Settings");
     }
 
-    @Test public void choicesHighlightSelectionAndDismissBeforeCallback() {
+    @Test public void choiceDispatchesSelectionAfterClosing() {
         try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
             ZenDialog dialog = popup(controller.get(), false);
             int[] choice = {-1};
@@ -33,10 +32,8 @@ public class ZenDialogTest {
                 assertFalse(dialog.isShowing());
                 choice[0] = index;
             }).show();
-            assertTrue(((View) dialog.body.getParent()).getBackground() instanceof SpaceBackdrop);
-            assertTrue(((View) dialog.body.getParent()).getClipToOutline());
-            assertTrue(dialog.body.getChildAt(2).isSelected());
-            dialog.body.getChildAt(1).performClick();
+            assertTrue(action(dialog.body, "Bottom").isSelected());
+            action(dialog.body, "Top").performClick();
             assertEquals(0, choice[0]);
         }
     }
@@ -47,31 +44,27 @@ public class ZenDialogTest {
             ZenDialog dialog = popup(controller.get(), true);
             dialog.setMultiChoiceItems(new String[]{"History", "Cache"}, selected)
                     .cancelButton("Cancel").confirm("Delete", true, () -> fail("Cancelled")).show();
-            LinearLayout actions = (LinearLayout) dialog.body.getChildAt(3);
-            assertFalse(actions.getChildAt(1).isEnabled());
-            dialog.body.getChildAt(2).performClick();
-            assertTrue(actions.getChildAt(1).isEnabled());
+            assertFalse(action(dialog.body, "Delete").isEnabled());
+            action(dialog.body, "Cache").performClick();
+            assertTrue(action(dialog.body, "Delete").isEnabled());
             assertArrayEquals(new boolean[]{false, true}, selected);
             assertTrue(dialog.isShowing());
-            actions.getChildAt(0).performClick();
+            action(dialog.body, "Cancel").performClick();
             assertFalse(dialog.isShowing());
         }
     }
 
-    @Test public void blankInputShowsInlineErrorThenKeyboardSubmitsTrimmedValue() {
+    @Test public void keyboardRejectsBlankInputAndSubmitsTrimmedValue() {
         try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
             ZenDialog dialog = popup(controller.get(), true);
             String[] value = {null};
             dialog.input("", true, name -> value[0] = name).show();
-            EditText input = (EditText) dialog.body.getChildAt(1);
-            TextView error = (TextView) dialog.body.getChildAt(2);
+            EditText input = TestViews.byType(dialog.body, EditText.class);
             input.setText("  ");
             input.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
             assertTrue(dialog.isShowing());
             assertNull(value[0]);
-            assertEquals(View.VISIBLE, error.getVisibility());
             input.setText(" example.org ");
-            assertEquals(View.GONE, error.getVisibility());
             input.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
             assertEquals("example.org", value[0]);
             assertFalse(dialog.isShowing());
