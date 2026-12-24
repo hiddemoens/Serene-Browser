@@ -101,6 +101,7 @@ import java.util.function.Consumer;
 
 public final class BrowserActivity extends ComponentActivity {
     private static final String BLANK = "about:blank";
+    private static final String VISIBLE_TAB_STATE = "visibleTab";
     private static final int TABLET_REFRESH_TRAVEL_DP = 44;
     private static final int SEARCH_FIELD_HEIGHT = 46;
     private static GeckoRuntime runtime;
@@ -151,6 +152,7 @@ public final class BrowserActivity extends ComponentActivity {
         int scrollY;
         boolean hasPainted;
         boolean loadSucceeded;
+        boolean loading;
         int loadProgress = 100;
         // Keep the last painted color behind the system bars during navigation.
         Integer siteColor;
@@ -308,11 +310,12 @@ public final class BrowserActivity extends ComponentActivity {
     private SearchLoadOutline hiddenSidebarRefreshOutline;
     private View hiddenSidebarRefresh;
     private Tab outlinedTab;
-    private Tab pullRefreshingTab;
-    private int pullRefreshGeneration;
+    private Tab animatedPageLoad;
+    private int animatedPageGeneration;
     private GradientDrawable toolbarEdge;
     private LayerDrawable pageToolbarOutline;
     private boolean foreground;
+    private boolean resumed;
     private boolean firstStart = true;
     private boolean changesPending;
     private final Runnable automaticSync = this::runAutomaticSync;
@@ -440,7 +443,10 @@ public final class BrowserActivity extends ComponentActivity {
             }
         }, error -> android.util.Log.w("ZenAndroid", "Could not enable routing for page links", error));
         restoreSpace();
-        show(prefs.choice("startup") == 1 && !BLANK.equals(current().url) ? Screen.PAGE : Screen.SPACE);
+        Tab tab = current();
+        boolean returnToPage = state != null && tab.id.equals(state.getString(VISIBLE_TAB_STATE));
+        show((returnToPage || prefs.choice("startup") == 1) && !BLANK.equals(tab.url)
+                ? Screen.PAGE : Screen.SPACE);
         if (state == null) openExternal(getIntent());
     }
 
@@ -527,11 +533,18 @@ public final class BrowserActivity extends ComponentActivity {
         hiddenSidebarRefreshOutline.setRefreshAccent(refreshAccent);
         homeSyncOutline.setColors(primary, secondary);
         if (tab != outlinedTab) {
-            pullRefreshingTab = null;
+            animatedPageLoad = null;
             searchLoadOutline.clearPageRefresh();
             hiddenSidebarRefreshOutline.clearPageRefresh();
         }
         outlinedTab = tab;
+        if (tab != null && tab.loading && !barHidden && toolbar.isShown()
+                && (animatedPageLoad != tab || animatedPageGeneration < tab.documentGeneration)) {
+            animatedPageLoad = tab;
+            animatedPageGeneration = tab.documentGeneration;
+            searchLoadOutline.beginPageRefresh(false);
+            searchLoadOutline.setPageRefreshProgress(progress);
+        }
     }
 
     private void setupToolbar() {
@@ -741,7 +754,9 @@ public final class BrowserActivity extends ComponentActivity {
             toolbarScroll.reset(offset);
             return;
         }
-        if (toolbarScroll.shouldHide(offset, update.zoom, ui.dp(8))) setBarHidden(true, true);
+        if (toolbarScroll.shouldHide(offset, update.zoom, ui.dp(2 * SEARCH_FIELD_HEIGHT))) {
+            setBarHidden(true, true);
+        }
     }
 
     private void dismissBar() {
@@ -764,6 +779,7 @@ public final class BrowserActivity extends ComponentActivity {
             if (barDismissed && bar.getVisibility() == View.INVISIBLE) bar.setTranslationY(offscreen);
             barDismissed = false;
             bar.setVisibility(View.VISIBLE);
+            updateSearchLoadOutline();
         }
         float end = hidden ? offscreen : 0;
         if (animate) {
@@ -1235,8 +1251,8 @@ public final class BrowserActivity extends ComponentActivity {
                 tab.scrollY = 0;
                 tab.hasPainted = false;
                 tab.loadSucceeded = false;
+                tab.loading = true;
                 tab.loadProgress = 0;
-                if (current() == tab) updateSearchLoadOutline();
                 if (screen == Screen.PAGE && current() == tab) {
                     if (browser.getSession() != session) show(Screen.PAGE);
                     leaveFullscreen();
@@ -1245,11 +1261,12 @@ public final class BrowserActivity extends ComponentActivity {
                     setBarHidden(false, true);
                     updatePageBackground();
                 }
+                if (current() == tab) updateSearchLoadOutline();
             }
 
             @Override public void onProgressChange(GeckoSession session, int value) {
                 tab.loadProgress = value;
-                if (tab == pullRefreshingTab && tab.documentGeneration >= pullRefreshGeneration) {
+                if (tab == animatedPageLoad && tab.documentGeneration >= animatedPageGeneration) {
                     searchLoadOutline.setPageRefreshProgress(value);
                     hiddenSidebarRefreshOutline.setPageRefreshProgress(value);
                 }
@@ -1258,9 +1275,10 @@ public final class BrowserActivity extends ComponentActivity {
 
             @Override public void onPageStop(GeckoSession session, boolean success) {
                 tab.loadSucceeded = success;
+                tab.loading = false;
                 tab.loadProgress = 100;
-                if (tab == pullRefreshingTab && tab.documentGeneration >= pullRefreshGeneration) {
-                    pullRefreshingTab = null;
+                if (tab == animatedPageLoad && tab.documentGeneration >= animatedPageGeneration) {
+                    animatedPageLoad = null;
                     searchLoadOutline.finishPageRefresh(success);
                     hiddenSidebarRefreshOutline.finishPageRefresh(success);
                 }
@@ -1319,6 +1337,10 @@ public final class BrowserActivity extends ComponentActivity {
 
             @Override public void onKill(GeckoSession session) {
                 if (fullscreenSession == session) setFullscreen(null);
+                // A background kill can be reported after the activity resumes.
+                if (resumed && current() == tab) root.post(() -> {
+                    if (resumed && current() == tab) restoreVisiblePage();
+                });
             }
 
             @Override public void onTitleChange(GeckoSession session, String title) {
@@ -1525,7 +1547,7 @@ public final class BrowserActivity extends ComponentActivity {
     private PageView newPageView() {
         PageView view = new PageView(this, ui,
                 progress -> {
-                    if (pullRefreshingTab != null) return;
+                    if (animatedPageLoad != null) return;
                     var outline = pullRefreshOutline();
                     if (outline == hiddenSidebarRefreshOutline && progress > 0) {
                         hiddenSidebarRefresh.setTranslationY(ui.dp(TABLET_REFRESH_TRAVEL_DP) * (float) progress);
@@ -1536,12 +1558,12 @@ public final class BrowserActivity extends ComponentActivity {
                 () -> {
                     Tab tab = current();
                     if (screen != Screen.PAGE || tab == null || tab.scrollY > 0
-                            || !isWebUrl(tab.url) || pullRefreshingTab != null) return;
-                    pullRefreshingTab = tab;
-                    pullRefreshGeneration = tab.documentGeneration + 1;
+                            || !isWebUrl(tab.url) || animatedPageLoad != null) return;
+                    animatedPageLoad = tab;
+                    animatedPageGeneration = tab.documentGeneration + 1;
                     hiddenSidebarRefresh.setTranslationY(ui.dp(TABLET_REFRESH_TRAVEL_DP));
-                    searchLoadOutline.beginPageRefresh();
-                    hiddenSidebarRefreshOutline.beginPageRefresh();
+                    searchLoadOutline.beginPageRefresh(true);
+                    hiddenSidebarRefreshOutline.beginPageRefresh(true);
                     tab.session.reload();
                 });
         var revealBar = new PageToolbar.RevealSwipe(this);
@@ -1958,6 +1980,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     @Override protected void onPause() {
+        resumed = false;
         websiteDownloads.pause();
         passwordRevealGeneration++;
         if (screen == Screen.PASSWORDS) dismissSheet();
@@ -1966,7 +1989,51 @@ public final class BrowserActivity extends ComponentActivity {
 
     @Override protected void onPostResume() {
         super.onPostResume();
+        resumed = true;
         websiteDownloads.resume();
+        restoreVisiblePage();
+        checkResumedSurface(firstPane);
+        checkResumedSurface(secondPane);
+    }
+
+    private void checkResumedSurface(PageView pane) {
+        if (screen != Screen.PAGE || !pane.isShown()) return;
+        GeckoSession session = pane.getSession();
+        if (session == null || !session.isOpen()) return;
+        pane.invalidateSurface();
+        Tab tab = tabs().tabs.stream().filter(candidate -> candidate.session == session).findFirst().orElse(null);
+        if (tab == null || !tab.hasPainted || tab.loading) return;
+        int generation = tab.documentGeneration;
+        pane.postDelayed(() -> {
+            if (!resumed || screen != Screen.PAGE || !pane.isShown() || pane.getSession() != session
+                    || !session.isOpen() || tab.documentGeneration != generation || !pane.hasBlankSurface()) return;
+            // Reattach the display while keeping the live document and its state.
+            pane.releaseSession();
+            pane.setSession(session);
+        }, 250L);
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        Tab tab = current();
+        if (screen == Screen.PAGE && privateSpace == null && tab != null && isWebUrl(tab.url)) {
+            state.putString(VISIBLE_TAB_STATE, tab.id);
+        }
+    }
+
+    private void restoreVisiblePage() {
+        if (screen != Screen.PAGE || spaceLocks.requiresUnlock(currentSpace())) return;
+        Tab tab = current();
+        if (tab == null || !isWebUrl(tab.url)) return;
+        if (!tab.session.isOpen()) {
+            if (firstPane.getSession() == tab.session) firstPane.releaseSession();
+            if (secondPane.getSession() == tab.session) secondPane.releaseSession();
+            tab.hasPainted = false;
+            tab.loadSucceeded = false;
+            tab.loading = false;
+            loadTab(tab);
+        }
+        if (browser.getSession() != tab.session) updatePanes(true);
     }
 
     @Override public void onUserInteraction() {
@@ -2091,7 +2158,6 @@ public final class BrowserActivity extends ComponentActivity {
         if (next != Screen.PAGE) {
             root.setBackground(backdrop());
         }
-        updateSearchLoadOutline();
         if (!address.hasFocus()) updateToolbar();
         updatePanes(next == Screen.PAGE || next == Screen.SPACE);
         panes.setVisibility(next == Screen.PAGE ? View.VISIBLE : View.INVISIBLE);
@@ -2099,6 +2165,7 @@ public final class BrowserActivity extends ComponentActivity {
         if (next != Screen.SPACE) chromePage.removeAllViews();
         updateWorkspaceSidebar(pageReturn);
         positionBar(next);
+        updateSearchLoadOutline();
         updates.theme(color, backdrop());
         addressIcon.setImageResource(privateSpace == null ? R.drawable.ic_search : R.drawable.ic_private);
         addressIcon.setColorFilter(next == Screen.PAGE || privateSpace != null ? color : ui.resolve(MUTED));

@@ -41,6 +41,7 @@ final class SearchLoadOutline extends Drawable {
     private long refreshStartedAt;
     private boolean refreshComplete;
     private boolean refreshFading;
+    private boolean showRefreshBaseRing;
     private int fadeElapsed;
     private int pulseStrokeAlpha;
     private int pulseGlowAlpha;
@@ -159,11 +160,12 @@ final class SearchLoadOutline extends Drawable {
         refreshPulse.start();
     }
 
-    void beginPageRefresh() {
+    void beginPageRefresh(boolean showBaseRing) {
         refreshSweepAnimation.cancel();
         refreshPulse.cancel();
         refreshFading = false;
         refreshComplete = false;
+        showRefreshBaseRing = showBaseRing;
         pulseStrokeAlpha = pulseGlowAlpha = 0;
         refreshTarget = 0;
         refreshStartedAt = SystemClock.uptimeMillis();
@@ -181,8 +183,8 @@ final class SearchLoadOutline extends Drawable {
         if (refreshSweepAnimation.isStarted()) return;
         refreshSweepStart = (int) refreshProgress;
         // Give the unfilled outline a frame even when Gecko reports progress immediately.
-        refreshSweepAnimation.setStartDelay(Math.max(0,
-                refreshStartedAt + REFRESH_START_MS - SystemClock.uptimeMillis()));
+        refreshSweepAnimation.setStartDelay(showRefreshBaseRing
+                ? Math.max(0, refreshStartedAt + REFRESH_START_MS - SystemClock.uptimeMillis()) : 0);
         refreshSweepAnimation.start();
     }
 
@@ -302,7 +304,9 @@ final class SearchLoadOutline extends Drawable {
     private void drawRefreshGlow(Canvas canvas, int opacity) {
         int strength = refreshFading ? fadeAlpha(REFRESH_FADE_MS) : 255;
         int glowOpacity = strength * opacity / 255;
-        drawGlow(canvas, outline, ZenChrome.tint(accent, Color.WHITE, .18f), glowOpacity);
+        if (showRefreshBaseRing) {
+            drawGlow(canvas, outline, ZenChrome.tint(accent, Color.WHITE, .18f), glowOpacity);
+        }
         if (prepare(refreshProgress / 100f, refreshSweepColor)) {
             drawGlow(canvas, filled, refreshSweepColor, glowOpacity);
         }
@@ -324,7 +328,7 @@ final class SearchLoadOutline extends Drawable {
         if (refreshProgress >= 0) {
             drawRefreshGlow(canvas, alpha);
             int opacity = refreshFading ? fadeAlpha(STROKE_FADE_MS) * alpha / 255 : alpha;
-            if (opacity > 0 && refreshProgress < 100) {
+            if (showRefreshBaseRing && opacity > 0 && refreshProgress < 100) {
                 int paleAccent = ZenChrome.tint(accent, Color.WHITE, .48f);
                 drawRefreshStroke(canvas, outline, paleAccent, .45f, opacity);
             }

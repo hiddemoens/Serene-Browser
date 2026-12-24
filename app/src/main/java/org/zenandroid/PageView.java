@@ -73,6 +73,28 @@ final class PageView extends GeckoView {
         return null;
     }
 
+    void invalidateSurface() {
+        postInvalidateOnAnimation();
+        for (int i = 0; i < getChildCount(); i++) {
+            if (getChildAt(i) instanceof TextureView texture) texture.postInvalidateOnAnimation();
+        }
+    }
+
+    boolean hasBlankSurface() {
+        Bitmap sample = captureViewport(32, 48);
+        if (sample == null) return true;
+        try {
+            for (int y = 0; y < sample.getHeight(); y++) {
+                for (int x = 0; x < sample.getWidth(); x++) {
+                    if ((sample.getPixel(x, y) & 0x00ffffff) != 0) return false;
+                }
+            }
+            return true;
+        } finally {
+            sample.recycle();
+        }
+    }
+
     static Integer topEdgeColor(Bitmap sample) {
         // A median suppresses small highlights like text and icons in the page header.
         int width = sample.getWidth();
