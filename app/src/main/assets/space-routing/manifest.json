@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Zen Android Space Routing",
-  "version": "1.1",
+  "version": "1.2",
   "browser_specific_settings": {"gecko": {"id": "space-routing@zenandroid.org"}},
   "permissions": ["nativeMessaging", "nativeMessagingFromContent", "geckoViewAddons"],
   "content_scripts": [{

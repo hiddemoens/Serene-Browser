@@ -4,12 +4,29 @@
   let autoGlance = false;
   let nextId = 0;
   const pending = new Map();
+  const resizeStyle = new CSSStyleSheet();
+  resizeStyle.replaceSync(":root { scrollbar-width: none !important; }");
+  let restoreScrollbars;
+
+  function showScrollbars() {
+    document.adoptedStyleSheets = document.adoptedStyleSheets.filter(sheet => sheet !== resizeStyle);
+  }
 
   function normalize(value) {
     return value.trim().replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/$/, "");
   }
 
   port.onMessage.addListener(message => {
+    if (typeof message.splitResizing === "boolean") {
+      clearTimeout(restoreScrollbars);
+      if (message.splitResizing) {
+        if (!document.adoptedStyleSheets.includes(resizeStyle)) document.adoptedStyleSheets.push(resizeStyle);
+        restoreScrollbars = setTimeout(showScrollbars, 10000);
+      } else {
+        restoreScrollbars = setTimeout(showScrollbars, 280);
+      }
+      return;
+    }
     if (Array.isArray(message.rules)) {
       autoGlance = message.autoGlance === true;
       rules = message.rules.flatMap(rule => {
@@ -31,6 +48,8 @@
   });
 
   port.onDisconnect.addListener(() => {
+    clearTimeout(restoreScrollbars);
+    showScrollbars();
     rules = [];
     autoGlance = false;
     pending.clear();

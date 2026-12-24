@@ -1,10 +1,15 @@
 package org.zenandroid;
 
 import android.content.Context;
-import android.view.Gravity;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.LinearLayout;
+
+import org.mozilla.geckoview.CompositorController;
+
+import java.util.function.Consumer;
 
 final class SplitPaneLayout extends LinearLayout {
     interface Resize {
@@ -13,26 +18,49 @@ final class SplitPaneLayout extends LinearLayout {
 
     private final PageView first;
     private final PageView second;
-    private final LinearLayout handle;
-    private final View grip;
+    private final View handle;
+    private Drawable grip;
+    private int gripAccent;
+    private final int lineThickness;
+    private final int gripThickness;
+    private final int gripLength;
+    private final int touchRadius;
     private final ZenChrome ui;
     private final Resize resize;
+    private final Consumer<Boolean> resizeGesture;
     private TabSplit split;
     private float dragOffset;
+    private float pendingRatio;
+    private boolean resizePosted;
+    private record ClearColor(CompositorController compositor, int original) {
+        void restore() {
+            compositor.setClearColor(original);
+        }
+    }
 
-    SplitPaneLayout(Context context, ZenChrome ui, PageView first, PageView second, Resize resize) {
+    private ClearColor firstClearColor;
+    private ClearColor secondClearColor;
+    private final Runnable restoreClearColors = this::restoreClearColors;
+    private final Runnable applyPendingResize = () -> {
+        resizePosted = false;
+        applyResize(pendingRatio, false);
+    };
+
+    SplitPaneLayout(Context context, ZenChrome ui, PageView first, PageView second, Resize resize,
+                    Consumer<Boolean> resizeGesture) {
         super(context);
         this.ui = ui;
         this.first = first;
         this.second = second;
         this.resize = resize;
-        handle = new LinearLayout(context);
-        handle.setGravity(Gravity.CENTER);
+        this.resizeGesture = resizeGesture;
+        lineThickness = ui.dp(2);
+        gripThickness = ui.dp(5);
+        gripLength = ui.dp(36);
+        touchRadius = ui.dp(24);
+        handle = new View(context);
         handle.setBackgroundColor(ui.resolve(ZenChrome.PANEL));
         handle.setContentDescription("Resize split");
-        grip = new View(context);
-        handle.addView(grip);
-        handle.setOnTouchListener((view, event) -> drag(event));
         handle.setFocusable(true);
         handle.setAccessibilityDelegate(new AccessibilityDelegate() {
             @Override public void onInitializeAccessibilityNodeInfo(View host,
@@ -60,14 +88,26 @@ final class SplitPaneLayout extends LinearLayout {
 
     void configure(TabSplit value, int accent) {
         if (value == null && split == null && handle.getVisibility() == GONE) return;
-        split = value;
         boolean stacked = value != null && value.stacked();
-        setOrientation(stacked ? VERTICAL : HORIZONTAL);
-        handle.setVisibility(value == null ? GONE : VISIBLE);
-        second.setVisibility(value == null ? GONE : VISIBLE);
-        grip.setBackground(ui.surface(accent, 2));
-        grip.setLayoutParams(new LayoutParams(ui.dp(stacked ? 36 : 3), ui.dp(stacked ? 3 : 36)));
-        handle.setLayoutParams(new LayoutParams(stacked ? -1 : ui.dp(22), stacked ? ui.dp(22) : -1));
+        boolean wasStacked = split != null && split.stacked();
+        boolean modeChanged = stacked != wasStacked || (value == null) != (split == null)
+                || grip == null;
+        if (value == null || split == null || !value.id().equals(split.id()) || stacked != wasStacked) {
+            cancelPendingResize();
+            restoreClearColors();
+        }
+        split = value;
+        if (modeChanged) {
+            setOrientation(stacked ? VERTICAL : HORIZONTAL);
+            handle.setVisibility(value == null ? GONE : VISIBLE);
+            second.setVisibility(value == null ? GONE : VISIBLE);
+            handle.setLayoutParams(new LayoutParams(stacked ? -1 : lineThickness, stacked ? lineThickness : -1));
+        }
+        if (grip == null || gripAccent != accent) {
+            gripAccent = accent;
+            grip = ui.surface(accent, 3);
+            invalidate();
+        }
         first.setLayoutParams(pane(stacked, value == null ? 1f : value.ratio()));
         second.setLayoutParams(pane(stacked, value == null ? 0f : 1f - value.ratio()));
     }
@@ -76,21 +116,98 @@ final class SplitPaneLayout extends LinearLayout {
         return new LayoutParams(stacked ? -1 : 0, stacked ? 0 : -1, weight);
     }
 
-    private boolean drag(MotionEvent event) {
+    @Override protected void dispatchDraw(Canvas canvas) {
+        super.dispatchDraw(canvas);
+        if (split == null) return;
+        boolean stacked = split.stacked();
+        int width = stacked ? gripLength : gripThickness;
+        int height = stacked ? gripThickness : gripLength;
+        float left = (handle.getLeft() + handle.getRight() - width) / 2f;
+        float top = (handle.getTop() + handle.getBottom() - height) / 2f;
+        int saved = canvas.save();
+        canvas.translate(left, top);
+        grip.setBounds(0, 0, width, height);
+        grip.draw(canvas);
+        canvas.restoreToCount(saved);
+    }
+
+    @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+        if (split != null && event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            float centerX = (handle.getLeft() + handle.getRight()) / 2f;
+            float centerY = (handle.getTop() + handle.getBottom()) / 2f;
+            if (Math.abs(event.getX() - centerX) <= touchRadius
+                    && Math.abs(event.getY() - centerY) <= touchRadius) return true;
+        }
+        return super.onInterceptTouchEvent(event);
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent event) {
         if (split == null) return false;
         int[] location = new int[2];
         getLocationOnScreen(location);
         boolean stacked = split.stacked();
         float axis = stacked ? event.getRawY() - location[1] : event.getRawX() - location[0];
         if (!stacked && getLayoutDirection() == LAYOUT_DIRECTION_RTL) axis = getWidth() - axis;
-        float available = (stacked ? getHeight() : getWidth()) - ui.dp(22);
+        float available = (stacked ? getHeight() : getWidth()) - lineThickness;
         if (available <= 0) return false;
         switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN -> dragOffset = axis - split.ratio() * available;
-            case MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP ->
-                    resize.apply((axis - dragOffset) / available, event.getActionMasked() == MotionEvent.ACTION_UP);
-            case MotionEvent.ACTION_CANCEL -> resize.apply(split.ratio(), true);
+            case MotionEvent.ACTION_DOWN -> {
+                cancelPendingResize();
+                restoreClearColors();
+                dragOffset = axis - split.ratio() * available;
+                resizeGesture.accept(true);
+                firstClearColor = matchCompositorClearColor(first);
+                secondClearColor = matchCompositorClearColor(second);
+            }
+            case MotionEvent.ACTION_MOVE -> {
+                pendingRatio = (axis - dragOffset) / available;
+                if (!resizePosted) {
+                    resizePosted = true;
+                    postOnAnimation(applyPendingResize);
+                }
+            }
+            case MotionEvent.ACTION_UP -> {
+                cancelPendingResize();
+                applyResize((axis - dragOffset) / available, true);
+                postDelayed(restoreClearColors, 180);
+                resizeGesture.accept(false);
+            }
+            case MotionEvent.ACTION_CANCEL -> {
+                cancelPendingResize();
+                applyResize(split.ratio(), true);
+                postDelayed(restoreClearColors, 180);
+                resizeGesture.accept(false);
+            }
         }
         return true;
+    }
+
+    private void applyResize(float fraction, boolean finished) {
+        if (split == null) return;
+        float ratio = split.resize(fraction).ratio();
+        if (finished || ratio != split.ratio()) resize.apply(ratio, finished);
+    }
+
+    private void cancelPendingResize() {
+        removeCallbacks(applyPendingResize);
+        resizePosted = false;
+    }
+
+    private ClearColor matchCompositorClearColor(PageView pane) {
+        var session = pane.getSession();
+        if (session == null) return null;
+        Integer color = pane.topEdgeColor();
+        if (color == null) return null;
+        var compositor = session.getCompositorController();
+        var previous = new ClearColor(compositor, compositor.getClearColor());
+        compositor.setClearColor(color);
+        return previous;
+    }
+
+    private void restoreClearColors() {
+        removeCallbacks(restoreClearColors);
+        if (firstClearColor != null) firstClearColor.restore();
+        if (secondClearColor != null) secondClearColor.restore();
+        firstClearColor = secondClearColor = null;
     }
 }
