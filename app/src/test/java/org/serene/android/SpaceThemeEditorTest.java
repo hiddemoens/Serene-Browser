@@ -52,7 +52,7 @@ public class SpaceThemeEditorTest {
         var background = new SpaceBackdrop(space.color, space.gradient, false, null);
         var sheet = new SereneSheet(activity, ui, SereneChrome.TEXT, background, false, false,
                 new View(activity), "Work theme");
-        new SpaceThemeEditor(sheet, space.color, space.gradient, space.texture, space, false, view -> {}, saved::add);
+        new SpaceThemeEditor(sheet, space.color, space.gradient, space.texture, space, false, saved::add);
         sheet.show();
         return sheet;
     }

@@ -14,11 +14,13 @@ import android.view.View;
 final class BrowserHaptics {
     private static final int[] AMPLITUDES = {0, 33, 45, 58, 74, 92, 113, 139, 170, 208, 255};
     private static final int[] PLATFORM_LEVELS = {0, 3, 7};
+    private final BrowserPreferences prefs;
     private final Vibrator vibrator;
     private final boolean adjustable;
 
     @SuppressWarnings("deprecation")
     BrowserHaptics(Context context) {
+        prefs = new BrowserPreferences(context);
         if (Build.VERSION.SDK_INT >= 31) {
             VibratorManager manager = context.getSystemService(VibratorManager.class);
             vibrator = manager == null ? null : manager.getDefaultVibrator();
@@ -45,6 +47,10 @@ final class BrowserHaptics {
         if (step == 0) return "Off";
         if (!adjustable) return step == 1 ? "Subtle" : "Standard";
         return step + " / " + steps();
+    }
+
+    void play(View source) {
+        play(source, prefs.hapticStrength());
     }
 
     @SuppressWarnings("deprecation")

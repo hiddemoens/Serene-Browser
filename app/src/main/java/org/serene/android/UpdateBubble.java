@@ -129,7 +129,7 @@ final class UpdateBubble extends LinearLayout {
         action.setVisibility(click == null ? GONE : VISIBLE);
         if (click != null) {
             action.setText(button);
-            action.setOnClickListener(clicked -> click.run());
+            ui.bindClick(action, click);
         }
         if (getVisibility() == VISIBLE) return;
         setAlpha(0f);

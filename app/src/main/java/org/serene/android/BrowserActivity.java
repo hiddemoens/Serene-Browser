@@ -219,7 +219,6 @@ public final class BrowserActivity extends ComponentActivity {
     private WorkspaceStore store;
     private SereneChrome ui;
     private BrowserPreferences prefs;
-    private BrowserHaptics haptics;
     private Space privateSpace;
     private LinearLayout findBar;
     private GeckoSession findSession;
@@ -327,7 +326,6 @@ public final class BrowserActivity extends ComponentActivity {
         ui = new SereneChrome(this);
         prefs = new BrowserPreferences(this);
         prefs.loadHardwareShortcuts(hardwareShortcuts);
-        haptics = new BrowserHaptics(this);
         ui.light = prefs.light(this);
         configureWindow();
         store = new WorkspaceStore(getSharedPreferences("spaces", MODE_PRIVATE));
@@ -344,7 +342,7 @@ public final class BrowserActivity extends ComponentActivity {
         websiteDownloads = new WebsiteDownloads(this, this::toast, this::updateDownloads);
         websitePermissions = new WebsitePermissions(this, this::activeWebsiteSession,
                 () -> current() == null ? null : current().url, title -> popup(R.drawable.ic_lock, title));
-        formPrompts = new LoginPrompts(this, title -> popup(R.drawable.ic_menu, title), this::haptic, sync,
+        formPrompts = new LoginPrompts(this, ui, title -> popup(R.drawable.ic_menu, title), sync,
                 this::activeWebsiteSession, () -> current().url,
                 title -> newSheet(ui.icon(R.drawable.ic_lock, accent(), null, null), title, true),
                 this::authenticatePasswordFill,
@@ -607,7 +605,7 @@ public final class BrowserActivity extends ComponentActivity {
                 return true;
             }
             if (!value.isEmpty()) {
-                haptic();
+                ui.haptics.play(view);
                 hideKeyboard();
                 String destination = addressUrl(value);
                 Space route = routingTarget(destination, false);
@@ -636,7 +634,6 @@ public final class BrowserActivity extends ComponentActivity {
         toolbar.addView(field, new LinearLayout.LayoutParams(0, ui.dp(SEARCH_FIELD_HEIGHT), 1));
 
         spaceButton = ui.icon(R.drawable.ic_house, TEXT, "Open Space", () -> {
-            haptic();
             hideKeyboard();
             show(Screen.SPACE, isWebUrl(current().url) ? capturePageReturn(null, current()) : null);
         });
@@ -839,7 +836,6 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void enterPrivate() {
-        haptic();
         hideKeyboard();
         snapshotTabs();
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
@@ -867,7 +863,6 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void leavePrivate() {
-        haptic();
         hideKeyboard();
         discardPrivate();
         restoreSpace();
@@ -1430,7 +1425,6 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void presentLinkPreview(Tab source, Tab tab, String url) {
         LinkPreview preview = new LinkPreview(this, ui, tab.session, url, () -> {
-            haptic();
             tabs().tabs.add(tab);
             select(tab);
             if (tab.loadSucceeded && isWebUrl(tab.url)) rememberVisit(tab);
@@ -1494,7 +1488,7 @@ public final class BrowserActivity extends ComponentActivity {
                 webLink ? Uri.parse(link).getHost() : null, actions, this::dismissPageContextMenu);
         if (menu.open(ui, x, y)) {
             pageContextMenu = menu;
-            haptic();
+            ui.haptics.play(menu);
         }
     }
 
@@ -1721,7 +1715,6 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void createSplit(Tab first, Tab second, String grid, Tab active) {
-        haptic();
         TabSplit.pair(currentSpace().splits, first.id, second.id, grid);
         hideKeyboard();
         select(active);
@@ -1760,7 +1753,6 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void openSplitEssential(WorkspaceStore.SplitEssential saved) {
         select(restoreSplitEssential(saved));
-        haptic();
         snapshotTabs();
         scheduleChanges();
         show(Screen.PAGE);
@@ -2076,7 +2068,6 @@ public final class BrowserActivity extends ComponentActivity {
             store.save();
             return;
         }
-        if (next != store.active) haptic();
         boolean fromSidebar = workspaceSidebar.isShown();
         hideKeyboard();
         store.active = next;
@@ -2455,7 +2446,7 @@ public final class BrowserActivity extends ComponentActivity {
     private void setSidebarPresentation(WorkspaceSidebar.Presentation presentation) {
         if (!canChangeSidebar() || presentation == sidebarPresentation) return;
         clearSidebarSwipe();
-        haptic();
+        ui.haptics.play(root);
         hideKeyboard();
         sidebarPresentation = presentation;
         updateWorkspaceSidebar();
@@ -2593,8 +2584,8 @@ public final class BrowserActivity extends ComponentActivity {
             return unlock;
         }
         if (!privateMode) {
-            onLongPress(heading, () -> createTabFolder(space, TabFolders.ROOT));
-            onLongPress(list, () -> createTabFolder(space, TabFolders.ROOT));
+            ui.bindLongClick(heading, () -> createTabFolder(space, TabFolders.ROOT));
+            ui.bindLongClick(list, () -> createTabFolder(space, TabFolders.ROOT));
             dropTarget(heading, drag -> placeDragged(drag, true, null));
         }
         if (!tiles.isEmpty() || !privateMode && !space.splitEssentials.isEmpty()) addEssentials(list, space, tiles, owner, pageReturn);
@@ -2619,7 +2610,7 @@ public final class BrowserActivity extends ComponentActivity {
             newTab.addView(ui.icon(R.drawable.ic_plus, TEXT, null, null), square(42));
             newTab.addView(ui.title("New tab", 16), new LinearLayout.LayoutParams(0, -2, 1));
             ui.action(newTab, TILE, 15, () -> startNewTab(space.containerId));
-            if (!privateMode) onLongPress(newTab, () -> chooseContainerId("New tab in Container", this::startNewTab));
+            if (!privateMode) ui.bindLongClick(newTab, () -> chooseContainerId("New tab in Container", this::startNewTab));
             list.addView(newTab, new LinearLayout.LayoutParams(-1, ui.dp(51)));
         }
         if (owner != null && !owner.tabs.isEmpty()) {
@@ -2941,11 +2932,12 @@ public final class BrowserActivity extends ComponentActivity {
                         space.splitEssentials.remove(saved);
                         saveAndRefresh();
                     }).show();
-            onLongPress(tile, () -> {
+            ui.bindLongClick(tile, () -> {
                 var drag = new SplitEssentialDrag(space, saved, tile);
                 startSplitEssentialDrag(drag);
             });
             ViewCompat.addAccessibilityAction(tile, "Remove Essential", (view, arguments) -> {
+                ui.haptics.play(view);
                 remove.run();
                 return true;
             });
@@ -3237,7 +3229,6 @@ public final class BrowserActivity extends ComponentActivity {
                         if (!list.remove(item)) return;
                         list.add(0, item);
                         if (space != null) space.folders.moveToFront(item.id());
-                        haptic();
                         if (list == store.bookmarks) sync.editMobile(item, null, true, this::libraryChanged);
                         saveAndRefresh();
                     } else if (index == 2) {
@@ -3246,7 +3237,7 @@ public final class BrowserActivity extends ComponentActivity {
                         removeShortcut(list, item, list == store.bookmarks && sync.getBookmarksEnabled()
                                 ? "Remove bookmark from synced devices?"
                                 : shared ? "Remove shortcut from synced devices?" : "Remove shortcut");
-                    } else if (attached != null) closeTabFromUi(attached);
+                    } else if (attached != null) closeTab(attached);
                     else if (space != null && list.contains(item)) chooseTabFolder(space, item.id());
                 }).show();
     }
@@ -3405,8 +3396,9 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void draggable(View view, View card, TabDrag drag) {
-        onLongPress(view, () -> startTabDrag(card, drag));
+        ui.bindLongClick(view, () -> startTabDrag(card, drag));
         ViewCompat.addAccessibilityAction(view, "Tab actions", (pressed, arguments) -> {
+            ui.haptics.play(pressed);
             drag.more().run();
             return true;
         });
@@ -3730,9 +3722,9 @@ public final class BrowserActivity extends ComponentActivity {
                 : spaceImage(folder.icon(), false, accent());
         View caret = ui.icon(expanded ? R.drawable.ic_down : R.drawable.ic_next, MUTED, null, null);
         LinearLayout row = settingRow(icon, folder.name(), null,
-                withHaptic(() -> toggleWorkspaceFolder(list, space, folder)), caret);
+                () -> toggleWorkspaceFolder(list, space, folder), caret);
         ViewCompat.setStateDescription(row, expanded ? "Expanded" : "Collapsed");
-        onLongPress(row, () -> editTabFolder(space, folder));
+        ui.bindLongClick(row, () -> editTabFolder(space, folder));
         dropTarget(row, drag -> placeDragged(drag, false, folder.id()), () -> {
             if (!space.folders.expanded.add(folder.id())) return;
             Map<String, Shortcut> pins = new HashMap<>();
@@ -3858,10 +3850,10 @@ public final class BrowserActivity extends ComponentActivity {
                 : spaceImage(folder.icon(), false, accent());
         View caret = ui.icon(expanded ? R.drawable.ic_down : R.drawable.ic_next, MUTED, null, null);
         LinearLayout row = settingRow(mark, folder.name(), "Live Folder",
-                withHaptic(() -> toggleWorkspaceFolder(list, space, folder)), caret);
+                () -> toggleWorkspaceFolder(list, space, folder), caret);
         row.setMinimumHeight(ui.dp(67));
         ViewCompat.setStateDescription(row, expanded ? "Expanded Live Folder" : "Collapsed Live Folder");
-        onLongPress(row, () -> editLiveFolder(space, folder));
+        ui.bindLongClick(row, () -> editLiveFolder(space, folder));
         LinearLayout.LayoutParams rowSize = new LinearLayout.LayoutParams(-1, -2);
         rowSize.setMarginStart(ui.dp(14 * Math.min(depth, 5)));
         list.addView(row, rowSize);
@@ -3887,7 +3879,7 @@ public final class BrowserActivity extends ComponentActivity {
                 LinearLayout entry = settingRow(siteIcon(item.url(), item.title(), 22, null), item.title(),
                         item.subtitle().isEmpty() ? null : item.subtitle(),
                         () -> openLiveFolderItem(space, folder, item, false), null);
-                onLongPress(entry, () -> popup(R.drawable.zen_picker_folder, item.title())
+                ui.bindLongClick(entry, () -> popup(R.drawable.zen_picker_folder, item.title())
                         .setItems(new String[]{"Open", "Keep as regular tab", "Dismiss"}, (dialog, index) -> {
                             if (index < 2) openLiveFolderItem(space, folder, item, index == 1);
                             else {
@@ -4169,7 +4161,7 @@ public final class BrowserActivity extends ComponentActivity {
         LinearLayout row = settingRow(icon, item.title(), subtitle, () -> openShortcut(item), null);
         addPinPreviewButton(row, space, item.url(), item.containerId(), () -> openShortcut(item));
         addTabStripe(row, space, item.id(), item.containerId());
-        row.setOnClickListener(clicked -> openFromSpace(row, 13, () -> openShortcut(item)));
+        ui.bindClick(row, () -> openFromSpace(row, 13, () -> openShortcut(item)));
         draggable(row, new TabDrag(space, item, null, false,
                 () -> editShortcut(space.pins, item, null, space)));
         relativeDropTarget(row, null, item, (drag, after) -> {
@@ -4221,7 +4213,6 @@ public final class BrowserActivity extends ComponentActivity {
                 + " container" + (tab == owner.selected ? ", current tab" : "")
                 + (paired ? ", split pane" : "") + (tab.session.isOpen() ? "" : ", unloaded"));
         ui.action(open, Color.TRANSPARENT, 12, () -> openFromSpace(row, 12, () -> {
-            haptic();
             select(tab);
             show(Screen.PAGE);
         }));
@@ -4230,7 +4221,7 @@ public final class BrowserActivity extends ComponentActivity {
             tabInsertionTarget(row, tab, space, owner);
         }
         row.addView(open, new LinearLayout.LayoutParams(0, -1, 1));
-        row.addView(ui.icon(R.drawable.ic_close, MUTED, "Close " + tabTitle(tab), () -> closeTabFromUi(tab)),
+        row.addView(ui.icon(R.drawable.ic_close, MUTED, "Close " + tabTitle(tab), () -> closeTab(tab)),
                 new LinearLayout.LayoutParams(ui.dp(compact ? 36 : 48), -1));
         if (!privateMode) addTabStripe(row, space, tab.id, tab.containerId);
         if (tab == owner.selected || compact)
@@ -4318,6 +4309,7 @@ public final class BrowserActivity extends ComponentActivity {
             if (target == null) target = restoreTab(drag.space(), shortcut);
         }
         boolean draggedFirst = (side == TabDrop.LEFT) != rtl;
+        ui.haptics.play(root);
         createSplit(draggedFirst ? source : target, draggedFirst ? target : source, "vsep", source);
     }
 
@@ -4560,9 +4552,11 @@ public final class BrowserActivity extends ComponentActivity {
                     progress = release = 0f;
                     if (commit) {
                         if (target == null) {
+                            ui.haptics.play(SpaceGestureFrame.this);
                             previousSpaceButton = PRIVATE_SPACE_BUTTON;
                             enterPrivate();
                         } else if (store.spaces.contains(target)) {
+                            ui.haptics.play(SpaceGestureFrame.this);
                             previousSpaceButton = target.id;
                             switchSpace(target);
                         }
@@ -4669,7 +4663,7 @@ public final class BrowserActivity extends ComponentActivity {
                         if (refresh) {
                             homeSyncRefreshing = true;
                             setHomeSyncPull(1);
-                            haptic();
+                            ui.haptics.play(this);
                             syncNow();
                         }
                     }
@@ -4766,7 +4760,7 @@ public final class BrowserActivity extends ComponentActivity {
                 show(Screen.PAGE);
                 openFinder(current.session);
             }));
-            commands.add(new CommandPalette.Action(R.drawable.ic_close, "Close tab", () -> closeTabFromUi(current)));
+            commands.add(new CommandPalette.Action(R.drawable.ic_close, "Close tab", () -> closeTab(current)));
             if (regular) {
                 commands.add(new CommandPalette.Action(R.drawable.ic_pin, "Pin tab", () -> saveShortcut(current, false)));
                 commands.add(new CommandPalette.Action(R.drawable.ic_layout, "Add to Essentials",
@@ -4781,7 +4775,6 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void openSettings() {
-        haptic();
         hideKeyboard();
         returnFromSettings = screen;
         show(Screen.SETTINGS);
@@ -4793,31 +4786,8 @@ public final class BrowserActivity extends ComponentActivity {
         show(Screen.SYNC);
     }
 
-    private void haptic() {
-        haptic(root);
-    }
-
-    private void haptic(View source) {
-        haptics.play(source, prefs.hapticStrength());
-    }
-
-    private void onLongPress(View view, Runnable action) {
-        view.setHapticFeedbackEnabled(false);
-        view.setOnLongClickListener(pressed -> {
-            haptic();
-            action.run();
-            return true;
-        });
-    }
-
-    private Runnable withHaptic(Runnable action) {
-        return () -> {
-            haptic();
-            action.run();
-        };
-    }
-
     private void chooseHaptics() {
+        BrowserHaptics haptics = ui.haptics;
         SereneDialog dialog = popup(R.drawable.ic_sliders, "Haptics");
         SeekBar slider = new WaveSlider(this, ui, accent());
         slider.setMax(haptics.steps());
@@ -4863,7 +4833,7 @@ public final class BrowserActivity extends ComponentActivity {
                 defaultBrowser ? getString(R.string.browser_short_name) + " is your default browser" : null,
                 this::requestDefaultBrowser));
         body.addView(settingRow(R.drawable.ic_palette, "Look and feel", null,
-                withHaptic(() -> show(Screen.APPEARANCE))));
+                () -> show(Screen.APPEARANCE)));
         body.addView(settingRow(R.drawable.ic_sliders, "Browsing and search", null, () -> show(Screen.BROWSING)));
         body.addView(settingRow(R.drawable.ic_shield, "Privacy and security", null, () -> show(Screen.PRIVACY)));
         body.addView(settingRow(R.drawable.ic_globe, "Site settings", null, () -> show(Screen.SITES)));
@@ -4871,8 +4841,8 @@ public final class BrowserActivity extends ComponentActivity {
         body.addView(settingRow(R.drawable.ic_downloads, "Layout and settings backup", null, this::showBackupOptions));
         addDivider(body, 10);
         body.addView(section("Workspace"));
-        body.addView(settingRow(R.drawable.ic_space, "Spaces", null, withHaptic(() -> show(Screen.SPACES))));
-        body.addView(settingRow(R.drawable.ic_container, "Containers", null, withHaptic(() -> show(Screen.CONTAINERS))));
+        body.addView(settingRow(R.drawable.ic_space, "Spaces", null, () -> show(Screen.SPACES)));
+        body.addView(settingRow(R.drawable.ic_container, "Containers", null, () -> show(Screen.CONTAINERS)));
         body.addView(section("Library"));
         body.addView(settingRow(R.drawable.ic_bookmark, "Bookmarks", null, () -> openLibrary(Screen.BOOKMARKS)));
         body.addView(settingRow(R.drawable.ic_history, "History", null, () -> openLibrary(Screen.HISTORY)));
@@ -4936,7 +4906,6 @@ public final class BrowserActivity extends ComponentActivity {
             SereneDialog dialog = popup(icon, title);
             if (description != null) dialog.setMessage(description);
             dialog.setSingleChoiceItems(values, selected, (window, index) -> {
-                if (index != selected) haptic();
                 prefs.choose(key, index);
                 refreshPreferences(key);
             }).show();
@@ -4955,7 +4924,6 @@ public final class BrowserActivity extends ComponentActivity {
         row.addView(switchIndicator(value));
         row.setContentDescription(title + (value ? ", on" : ", off") + (subtitle == null ? "" : ", " + subtitle));
         ui.action(row, Color.TRANSPARENT, 12, () -> {
-            haptic();
             prefs.enable(key, !value);
             refreshPreferences(key);
         });
@@ -5003,7 +4971,6 @@ public final class BrowserActivity extends ComponentActivity {
         String label = "Preview " + target.provider().label + (target.pull() == null ? "" : " " + target.title());
         ImageView button = ui.icon(R.drawable.ic_eye, TEXT, label, null);
         ui.action(button, Color.TRANSPARENT, 14, () -> {
-            haptic();
             showPinPreview(button, space, target, container, open);
         });
         button.setTooltipText(label);
@@ -5060,7 +5027,7 @@ public final class BrowserActivity extends ComponentActivity {
         PinPreview(View anchor, PinIntegrations.Target target, Runnable open) {
             super(BrowserActivity.this);
             this.anchor = anchor;
-            setOnClickListener(v -> dismissPinPreview());
+            ui.bindClick(this, BrowserActivity.this::dismissPinPreview);
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             previousAccessibility = root.getImportantForAccessibility();
             root.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
@@ -5081,6 +5048,7 @@ public final class BrowserActivity extends ComponentActivity {
             androidx.core.view.ViewCompat.replaceAccessibilityAction(card,
                     androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_DISMISS,
                     "Dismiss preview", (view, arguments) -> {
+                        ui.haptics.play(view);
                         dismissPinPreview();
                         return true;
                     });
@@ -5307,7 +5275,6 @@ public final class BrowserActivity extends ComponentActivity {
             label.setGravity(Gravity.CENTER);
             preview.addView(label);
             ui.action(preview, selected ? SELECTED : TILE, 15, () -> {
-                if (!selected) haptic();
                 prefs.choose("theme", index);
                 refreshPreferences("theme");
             });
@@ -5336,7 +5303,7 @@ public final class BrowserActivity extends ComponentActivity {
         }
         body.addView(section("Touch feedback"));
         body.addView(settingRow(R.drawable.ic_sliders, "Haptics",
-                haptics.label(haptics.stepForStrength(prefs.hapticStrength())), this::chooseHaptics));
+                ui.haptics.label(ui.haptics.stepForStrength(prefs.hapticStrength())), this::chooseHaptics));
         body.addView(section("Websites"));
         choose(body, R.drawable.ic_globe, "Website theme", "websiteTheme", "System", "Light", "Dark");
         choose(body, R.drawable.ic_type, "Text size", "textSize", "System", "85%", "100%", "115%", "130%", "150%");
@@ -5531,6 +5498,7 @@ public final class BrowserActivity extends ComponentActivity {
         if (action == HardwareShortcuts.Action.NEXT_SPACE || action == HardwareShortcuts.Action.PREVIOUS_SPACE) {
             int index = store.spaces.indexOf(space) + (action == HardwareShortcuts.Action.NEXT_SPACE ? 1 : -1);
             if (privateSpace != null || index < 0 || index >= store.spaces.size()) return false;
+            ui.haptics.play(root);
             switchSpace(store.spaces.get(index));
             return true;
         }
@@ -5546,10 +5514,14 @@ public final class BrowserActivity extends ComponentActivity {
                 address.selectAll();
                 getSystemService(InputMethodManager.class).showSoftInput(address, 0);
             }
-            case NEW_TAB -> startNewTab(space.containerId);
+            case NEW_TAB -> {
+                ui.haptics.play(root);
+                startNewTab(space.containerId);
+            }
             case CLOSE_TAB -> {
                 if (tab == null) return false;
-                closeTabFromUi(tab);
+                ui.haptics.play(root);
+                closeTab(tab);
             }
             case RELOAD, FIND -> {
                 if (tab == null || !isWebUrl(tab.url)) return false;
@@ -5680,14 +5652,12 @@ public final class BrowserActivity extends ComponentActivity {
         popup(R.drawable.ic_search, "Search engine")
                 .setSingleChoiceItems(engines, java.util.Arrays.asList(engines).indexOf(store.searchEngine),
                         (dialog, index) -> {
-                            if (!store.searchEngine.equals(engines[index])) haptic();
                             store.searchEngine = engines[index];
                             saveAndRefresh();
                         }).show();
     }
 
     private void openLibrary(Screen destination) {
-        haptic();
         libraryBack = screen;
         show(destination);
         sync.loadLibrary(destination == Screen.HISTORY, success -> {
@@ -5700,7 +5670,6 @@ public final class BrowserActivity extends ComponentActivity {
     private final HashMap<String, TextView> downloadStatuses = new HashMap<>();
 
     private void openDownloads() {
-        haptic();
         libraryBack = screen;
         show(Screen.DOWNLOADS);
     }
@@ -5721,10 +5690,7 @@ public final class BrowserActivity extends ComponentActivity {
                 ui.action(row, Color.TRANSPARENT, 13, () -> websiteDownloads.open(entry));
                 row.addView(ui.icon(R.drawable.ic_menu, MUTED, "Options for " + entry.name(),
                         () -> showDownloadOptions(entry)), square(48));
-                row.setOnLongClickListener(view -> {
-                    showDownloadOptions(entry);
-                    return true;
-                });
+                ui.bindLongClick(row, () -> showDownloadOptions(entry));
             }
             body.addView(row);
             downloadStatuses.put(entry.id(), (TextView) text.getChildAt(1));
@@ -5769,7 +5735,6 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void openSavedPasswords() {
-        haptic();
         libraryBack = screen;
         hideKeyboard();
         show(Screen.PASSWORDS);
@@ -6049,7 +6014,6 @@ public final class BrowserActivity extends ComponentActivity {
                     popup(R.drawable.ic_history, "Clear browsing history?")
                             .setMessage(sync.getHistoryEnabled() ? "Also clear synced history. This may remove visits on other devices." : "Clear local history on this phone.")
                             .cancelButton("Cancel").confirm("Clear", true, () -> {
-                                haptic();
                                 items.clear();
                                 store.clearRecentlyClosed();
                                 sync.forget(null, this::libraryChanged);
@@ -6076,7 +6040,7 @@ public final class BrowserActivity extends ComponentActivity {
             LinearLayout row = settingRow(history ? R.drawable.ic_history : R.drawable.ic_bookmark,
                     item.title(), Uri.parse(item.url()).getHost() + "  ·  " + store.containerName(item.containerId()),
                     () -> openShortcut(item));
-            onLongPress(row, () -> {
+            ui.bindLongClick(row, () -> {
                 if (history) removeShortcut(items, item, sync.getHistoryEnabled()
                         ? "Remove this URL from synced history?" : "Remove from history");
                 else editShortcut(items, item);
@@ -6093,7 +6057,7 @@ public final class BrowserActivity extends ComponentActivity {
             LinearLayout row = settingRow(history ? R.drawable.ic_history : R.drawable.ic_bookmark,
                     item.getTitle(), history ? host : host + "  ·  " + item.getFolder(),
                     () -> openShortcut(new Shortcut(item.getTitle(), item.getUrl(), store.active.containerId)));
-            onLongPress(row, () -> {
+            ui.bindLongClick(row, () -> {
                 var dialog = popup(history ? R.drawable.ic_history : R.drawable.ic_bookmark, item.getTitle()).cancelButton("Cancel");
                 if (history) dialog.setMessage("Remove this URL from synced history?")
                         .confirm("Remove", true, () -> sync.forget(item.getUrl(), this::libraryChanged));
@@ -6209,6 +6173,7 @@ public final class BrowserActivity extends ComponentActivity {
             auto.setPadding(ui.dp(10), 0, ui.dp(8), 0);
             auto.setChecked(sync.getAutomatic());
             auto.setOnCheckedChangeListener((button, on) -> {
+                ui.haptics.play(button);
                 sync.setAutomatic(on);
                 scheduleSync(1000L);
             });
@@ -6547,7 +6512,7 @@ public final class BrowserActivity extends ComponentActivity {
     private LinearLayout settingsPage(String title, Screen back) {
         LinearLayout header = ui.row();
         header.setPadding(ui.dp(6), ui.dp(8), ui.dp(16), ui.dp(10));
-        header.addView(ui.icon(R.drawable.ic_back, TEXT, "Back", withHaptic(() -> show(back))),
+        header.addView(ui.icon(R.drawable.ic_back, TEXT, "Back", () -> show(back)),
                 new LinearLayout.LayoutParams(ui.dp(48), ui.dp(52)));
         header.addView(ui.title(title, 26));
         chromePage.addView(header);
@@ -6615,7 +6580,6 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void createSpace() {
-        haptic();
         createSpace("", "");
     }
 
@@ -6634,7 +6598,6 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void editSpace(Space space) {
-        haptic();
         popup(spaceIcon(space), space.name)
                 .icons(R.drawable.ic_type, R.drawable.ic_space, R.drawable.ic_palette, R.drawable.ic_container,
                         R.drawable.ic_close, R.drawable.ic_trash, R.drawable.ic_lock)
@@ -6724,30 +6687,25 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void chooseSpaceIcon(String current, Consumer<String> choose, Runnable cancel) {
-        Consumer<String> select = icon -> {
-            if (!icon.equals(current)) haptic();
-            choose.accept(icon);
-        };
         SereneDialog picker = popup(R.drawable.ic_space, "Space icon");
         picker.icons(R.drawable.ic_close, R.drawable.ic_ctx_chill)
                 .setSingleChoiceItems(new String[]{"No custom icon", "Enter emoji"},
                         current.isEmpty() ? 0 : SpaceIcons.isEmoji(current) ? 1 : -1, (dialog, index) -> {
-                    if (index == 0) select.accept("");
+                    if (index == 0) choose.accept("");
                     else {
                         SereneDialog emoji = popup(R.drawable.ic_ctx_chill, "Space emoji");
-                        emoji.emojiInput(SpaceIcons.isEmoji(current) ? current : "", select);
+                        emoji.emojiInput(SpaceIcons.isEmoji(current) ? current : "", choose);
                         emoji.setOnCancelListener(ignored -> chooseSpaceIcon(current, choose, cancel));
                         emoji.show();
                     }
                 });
-        picker.iconGrid(SpaceIcons.NAMES, current, select);
+        picker.iconGrid(SpaceIcons.NAMES, current, choose);
         picker.setOnCancelListener(ignored -> cancel.run());
         picker.show();
     }
 
     private void chooseDefault(Space space) {
         chooseContainerId("Default Container for " + space.name, id -> {
-            if (!space.containerId.equals(id)) haptic();
             space.containerId = id;
             if (space == store.active && BLANK.equals(current().url) && !current().containerId.equals(id)) {
                 closeTab(current());
@@ -6757,7 +6715,6 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void editSpaceTheme(Space space) {
-        haptic();
         int palette = prefs.palette(space);
         int[] colors = prefs.gradient(space);
         SpaceTexture texture = prefs.texture(space);
@@ -6766,7 +6723,7 @@ public final class BrowserActivity extends ComponentActivity {
         SereneSheet panel = trackPanel(new SereneSheet(this, ui, accent(),
                 new SpaceBackdrop(palette, colors, space.theme, ui.light, texture.paint(getResources())),
                 false, privateSpace != null, ui.icon(R.drawable.ic_palette, accent(), null, null), space.name + " theme"));
-        new SpaceThemeEditor(panel, palette, colors, texture, space, hasOverrides, this::haptic, edits -> {
+        new SpaceThemeEditor(panel, palette, colors, texture, space, hasOverrides, edits -> {
             boolean editingPrivate = space == privateSpace;
             if (!editingPrivate && !store.spaces.contains(space)) return;
             if (edits.colors() != null || edits.texture() != null) {
@@ -6774,7 +6731,6 @@ public final class BrowserActivity extends ComponentActivity {
             }
             if (edits.clearOverrides() || edits.colors() != null) prefs.choose(paletteKey, 0);
             if (edits.clearOverrides() || edits.texture() != null) prefs.choose(textureKey, 0);
-            haptic();
             if (editingPrivate) {
                 prefs.savePrivateTheme(space);
                 show(screen);
@@ -6798,7 +6754,6 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void editContainer(Container container) {
-        haptic();
         boolean deletable = !WorkspaceStore.DEFAULT_CONTAINER_ID.equals(container.id()) && store.containers.size() > 1;
         int[] icons = deletable
                 ? new int[]{R.drawable.ic_type, R.drawable.ic_container, R.drawable.ic_trash}
@@ -6872,14 +6827,10 @@ public final class BrowserActivity extends ComponentActivity {
                                      String current, Consumer<String> choose) {
         int selected = java.util.Arrays.asList(keys).indexOf(current);
         popup(mark, title).icons(icons)
-                .setSingleChoiceItems(names, selected, (dialog, index) -> {
-                    haptic();
-                    choose.accept(keys[index]);
-                }).show();
+                .setSingleChoiceItems(names, selected, (dialog, index) -> choose.accept(keys[index])).show();
     }
 
     private void createContainer(Consumer<String> created) {
-        haptic();
         popup(R.drawable.ic_container, "New Container").input("", false, "Next", name ->
                 chooseContainerIcon("circle", icon -> {
                     Container container = new Container(UUID.randomUUID().toString(), name, icon, "blue");
@@ -6979,7 +6930,6 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void showPageMenu() {
-        haptic();
         hideKeyboard();
         showTabSheet(current(), true);
     }
@@ -7107,7 +7057,6 @@ public final class BrowserActivity extends ComponentActivity {
                         }
                         store.bookmarks.remove(item.get());
                     } else store.bookmarks.add(0, new Shortcut(tabTitle(tab), tab.url, tab.containerId));
-                    haptic();
                     scheduleChanges();
                     store.save();
                     toast(saved ? "Bookmark removed" : "Bookmark saved");
@@ -7130,7 +7079,7 @@ public final class BrowserActivity extends ComponentActivity {
                         () -> addEssentialActions(menu, tab, space, essentials, savedEssential, split, savedSplit));
             } else if (split != null) {
                 menu.tile(R.drawable.ic_layout, "Essentials", "Save split to Essentials", true,
-                        withHaptic(() -> saveSplitEssential(split)));
+                        () -> saveSplitEssential(split));
             } else if (page && web) {
                 menu.tile(R.drawable.ic_layout, "Essentials", "Add to Essentials", true,
                         () -> saveShortcut(tab, true));
@@ -7140,7 +7089,7 @@ public final class BrowserActivity extends ComponentActivity {
                         new Shortcut(tab.id, tabTitle(tab), tab.url, tab.containerId));
                 if (savedTab != null) {
                     menu.row(R.drawable.ic_refresh, "Reset to saved URL", true,
-                            withHaptic(() -> resetToSavedUrl(space, tab, savedTab)));
+                            () -> resetToSavedUrl(space, tab, savedTab));
                 }
             }
             if (split == null && canSplit(tab) && tabs().tabs.stream().anyMatch(other -> other != tab && canSplit(other))) {
@@ -7151,16 +7100,15 @@ public final class BrowserActivity extends ComponentActivity {
                         split.stacked() ? "Show side by side" : "Show top and bottom", true, 90f, () -> {
                             TabSplit activeSplit = splitFor(tab);
                             if (activeSplit == null || !activeSplit.id().equals(split.id())) return;
-                            haptic();
                             replaceSplit(activeSplit, activeSplit.orient(activeSplit.stacked() ? "vsep" : "hsep"));
                             select(tab);
                             saveAndRefresh();
                         });
-                menu.row(R.drawable.ic_close, "Separate tabs", true, withHaptic(() -> {
+                menu.row(R.drawable.ic_close, "Separate tabs", true, () -> {
                     currentSpace().splits.remove(split);
                     select(tab);
                     saveAndRefresh();
-                }));
+                });
             }
             if (!tab.hasTile(store.essentialsFor(tab.containerId))) {
                 menu.submenuRow(R.drawable.ic_space, "Move to Space", web && store.spaces.size() > 1,
@@ -7182,17 +7130,16 @@ public final class BrowserActivity extends ComponentActivity {
                     });
                 } else menu.rowKeepingOpen(R.drawable.ic_globe, "Translate page", true, () -> translatePage(menu, tab));
             }
-            menu.row(R.drawable.ic_search, "Find in page", true, withHaptic(() -> openFinder(tab.session)));
+            menu.row(R.drawable.ic_search, "Find in page", true, () -> openFinder(tab.session));
             menu.rowKeepingOpen(R.drawable.ic_lock, "Site permissions", web,
-                    withHaptic(() -> showSitePermissions(menu, tab)));
+                    () -> showSitePermissions(menu, tab));
             WebsiteApp installable = tab.installableApp;
             if (regular && installable != null && installable.contains(tab.url)) {
-                menu.row(R.drawable.ic_plus, "Install web app", true, withHaptic(() -> {
+                menu.row(R.drawable.ic_plus, "Install web app", true, () -> {
                     if (!installable.pin(this)) toast("Home screen installation is unavailable");
-                }));
+                });
             }
             LinearLayout desktop = menu.row(R.drawable.ic_laptop, "Desktop site", true, () -> {
-                haptic();
                 tab.desktop = !tab.desktop;
                 prefs.applySession(tab.session, tab.desktop);
                 tab.session.reload();
@@ -7204,11 +7151,11 @@ public final class BrowserActivity extends ComponentActivity {
                         () -> addContainerDestinations(menu, tab.url));
                 menu.submenuRow(R.drawable.ic_send, "Send to device", web, () -> addSendTargets(menu, tab));
             }
-            menu.navigation(R.drawable.ic_back, "Back", tab.canGoBack, withHaptic(tab.session::goBack));
-            menu.navigation(R.drawable.ic_forward, "Forward", tab.canGoForward, withHaptic(tab.session::goForward));
-            menu.navigation(R.drawable.ic_refresh, "Reload", web, withHaptic(tab.session::reload));
+            menu.navigation(R.drawable.ic_back, "Back", tab.canGoBack, tab.session::goBack);
+            menu.navigation(R.drawable.ic_forward, "Forward", tab.canGoForward, tab.session::goForward);
+            menu.navigation(R.drawable.ic_refresh, "Reload", web, tab.session::reload);
             if (regular) menu.navigation(R.drawable.ic_share, "Share", web,
-                    withHaptic(() -> shareLink(tab.url, "Share page")));
+                    () -> shareLink(tab.url, "Share page"));
         }
         menu.show();
     }
@@ -7222,7 +7169,7 @@ public final class BrowserActivity extends ComponentActivity {
             menu.row(icon, "Save current URL to Essential", isWebUrl(tab.url),
                     () -> updateEssentialUrl(essentials, savedEssential, tab.url));
             menu.row(icon, "Reset to saved Essential URL", true,
-                    withHaptic(() -> resetToSavedUrl(space, tab, savedEssential)));
+                    () -> resetToSavedUrl(space, tab, savedEssential));
             String remove = savedSplit == null ? "Remove Essential" : "Remove pane from Essentials";
             menu.row(icon, remove, true,
                     () -> removeShortcut(essentials, savedEssential, shortcutRemovalTitle(savedEssential, remove)));
@@ -7230,13 +7177,13 @@ public final class BrowserActivity extends ComponentActivity {
         if (savedSplit != null) {
             String remove = savedEssential == null ? "Remove Essential" : "Remove split from Essentials";
             menu.row(icon, remove, true, () -> popup(icon, "Remove split from Essentials?")
-                    .cancelButton("Cancel").confirm("Remove", true, withHaptic(() -> {
+                    .cancelButton("Cancel").confirm("Remove", true, () -> {
                         space.splitEssentials.remove(savedSplit);
                         saveAndRefresh();
-                    })).show());
+                    }).show());
         } else if (split != null) {
             menu.row(R.drawable.ic_layout, "Save split to Essentials", true,
-                    withHaptic(() -> saveSplitEssential(split)));
+                    () -> saveSplitEssential(split));
         }
     }
 
@@ -7276,7 +7223,6 @@ public final class BrowserActivity extends ComponentActivity {
         if (added) {
             item = new Shortcut(tabTitle(tab), tab.url, tab.containerId);
             list.add(item);
-            haptic();
             store.save();
             scheduleChanges();
         }
@@ -7302,7 +7248,6 @@ public final class BrowserActivity extends ComponentActivity {
                         Tab tab = owner == null ? null : owner.essentialTab(item);
                         if (tab != null) assignTabId(space, tab, UUID.randomUUID().toString());
                     }
-                    haptic();
                     if (list == store.bookmarks) sync.editMobile(item, null, false, this::libraryChanged);
                     if (list == store.history) sync.forget(item.url(), this::libraryChanged);
                     snapshotTabs();
@@ -7322,7 +7267,6 @@ public final class BrowserActivity extends ComponentActivity {
             });
             return;
         }
-        haptic();
         SpaceTabs owner = tabs();
         Tab tab = owner.essentialTab(item);
         if (tab == null) {
@@ -7345,7 +7289,6 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void addContainerDestinations(SereneSheet menu, String url) {
         Consumer<String> open = id -> {
-            haptic();
             openTab(url, id);
             show(Screen.PAGE);
         };
@@ -7421,7 +7364,6 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void startNewTab(String containerId) {
-        haptic();
         Tab current = current();
         if (BLANK.equals(current.url) && !current.containerId.equals(containerId)) {
             browser.releaseSession();
@@ -7435,11 +7377,6 @@ public final class BrowserActivity extends ComponentActivity {
         address.requestFocus();
         ((InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE))
                 .showSoftInput(address, InputMethodManager.SHOW_IMPLICIT);
-    }
-
-    private void closeTabFromUi(Tab tab) {
-        if (privateSpace == null || tabs().tabs.size() > 1) haptic();
-        closeTab(tab);
     }
 
     private void closeTab(Tab tab) {
@@ -7634,8 +7571,10 @@ public final class BrowserActivity extends ComponentActivity {
             case SETTINGS -> show(returnFromSettings);
             case HISTORY, BOOKMARKS, PASSWORDS, DOWNLOADS -> show(libraryBack);
             case SPACE -> {
-                if (privateSpace != null) leavePrivate();
-                else if (!spaceLocks.requiresUnlock(currentSpace()) && !BLANK.equals(current().url)) show(Screen.PAGE);
+                if (privateSpace != null) {
+                    ui.haptics.play(root);
+                    leavePrivate();
+                } else if (!spaceLocks.requiresUnlock(currentSpace()) && !BLANK.equals(current().url)) show(Screen.PAGE);
                 else finish();
             }
             case PAGE -> {

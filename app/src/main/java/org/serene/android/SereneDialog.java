@@ -77,6 +77,7 @@ final class SereneDialog extends SerenePanel {
             String url = matcher.group(2);
             content.setSpan(new ClickableSpan() {
                 @Override public void onClick(View widget) {
+                    ui.haptics.play(widget);
                     dismiss();
                     openLink.accept(url);
                 }
@@ -136,11 +137,8 @@ final class SereneDialog extends SerenePanel {
         results.setPadding(0, ui.dp(6), 0, 0);
         body.addView(results);
         Runnable runFirst = () -> {
-            var matches = CommandPalette.matches(commands, query.getText().toString());
-            if (!matches.isEmpty()) {
-                dismiss();
-                matches.get(0).run().run();
-            }
+            View first = results.getChildAt(0);
+            if (first != null) first.performClick();
         };
         Runnable render = () -> {
             results.removeAllViews();
@@ -199,21 +197,20 @@ final class SereneDialog extends SerenePanel {
     }
 
     SereneDialog setSingleChoiceItems(String[] labels, int selected, DialogInterface.OnClickListener listener) {
-        return addSingleChoiceItems(labels, selected, index -> true, null, listener);
+        return addSingleChoiceItems(labels, selected, index -> true, false, listener);
     }
 
     SereneDialog setWebsiteChoiceItems(String[] labels, int selected, IntPredicate enabled,
-                                    Consumer<View> selectionFeedback, DialogInterface.OnClickListener listener) {
-        return addSingleChoiceItems(labels, selected, enabled, selectionFeedback, listener);
+                                     DialogInterface.OnClickListener listener) {
+        return addSingleChoiceItems(labels, selected, enabled, true, listener);
     }
 
     private SereneDialog addSingleChoiceItems(String[] labels, int selected, IntPredicate enabled,
-                                           Consumer<View> selectionFeedback,
-                                           DialogInterface.OnClickListener listener) {
+                                              boolean compact, DialogInterface.OnClickListener listener) {
         for (int i = 0; i < labels.length; i++) {
             int index = i;
             LinearLayout row = option(labels[i], i);
-            if (selectionFeedback != null) {
+            if (compact) {
                 row.setMinimumHeight(ui.dp(48));
                 row.setPadding(ui.dp(12), ui.dp(5), ui.dp(10), ui.dp(5));
             }
@@ -222,7 +219,6 @@ final class SereneDialog extends SerenePanel {
                 row.addView(ui.icon(R.drawable.ic_check, accent, null, null), ui.dp(28), ui.dp(28));
             }
             ui.action(row, i == selected ? SELECTED : Color.TRANSPARENT, 15, () -> {
-                if (selectionFeedback != null) selectionFeedback.accept(row);
                 dismiss();
                 listener.onClick(this, index);
             });

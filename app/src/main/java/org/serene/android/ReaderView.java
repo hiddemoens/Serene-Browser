@@ -81,7 +81,7 @@ final class ReaderView extends Dialog {
         Button button = new Button(getContext());
         button.setText(label);
         button.setContentDescription(description);
-        button.setOnClickListener(v -> action.run());
+        ui.bindClick(button, action);
         row.addView(button, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         return button;
     }

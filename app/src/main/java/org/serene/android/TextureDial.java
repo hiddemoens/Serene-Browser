@@ -17,7 +17,6 @@ import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.SeekBar;
 
-import java.util.function.Consumer;
 import java.util.function.DoubleConsumer;
 import java.util.function.IntConsumer;
 
@@ -28,7 +27,6 @@ final class TextureDial extends View {
     private static final int STEPS = 16;
     private final SereneChrome ui;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Consumer<View> haptic;
     private final DoubleConsumer strengthChanged;
     private final IntConsumer cycle;
     private SpaceTexture texture = SpaceTexture.NONE;
@@ -36,15 +34,14 @@ final class TextureDial extends View {
     private boolean turning;
     private float downX;
 
-    TextureDial(Context context, SereneChrome ui, Consumer<View> haptic, DoubleConsumer strengthChanged, IntConsumer cycle) {
+    TextureDial(Context context, SereneChrome ui, DoubleConsumer strengthChanged, IntConsumer cycle) {
         super(context);
         this.ui = ui;
-        this.haptic = haptic;
         this.strengthChanged = strengthChanged;
         this.cycle = cycle;
         setContentDescription("Texture dial");
         setFocusable(true);
-        setClickable(true);
+        ui.bindClick(this, () -> cycle.accept(1));
     }
 
     void showTexture(SpaceTexture texture, String name) {
@@ -102,7 +99,10 @@ final class TextureDial extends View {
             case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 getParent().requestDisallowInterceptTouchEvent(false);
                 if (!turning && event.getActionMasked() == MotionEvent.ACTION_UP) {
-                    if (event.getX() < downX - ui.dp(20)) cycle.accept(-1);
+                    if (event.getX() < downX - ui.dp(20)) {
+                        ui.haptics.play(this);
+                        cycle.accept(-1);
+                    }
                     else performClick();
                 }
                 turning = false;
@@ -123,14 +123,7 @@ final class TextureDial extends View {
     private void setStrength(float value) {
         if (value == texture.strength()) return;
         strengthChanged.accept(value);
-        haptic.accept(this);
-    }
-
-    @Override public boolean performClick() {
-        super.performClick();
-        cycle.accept(1);
-        haptic.accept(this);
-        return true;
+        ui.haptics.play(this);
     }
 
     @Override public boolean onKeyDown(int keyCode, KeyEvent event) {

@@ -1,7 +1,6 @@
 package org.serene.android;
 
 import android.os.CancellationSignal;
-import android.view.View;
 import androidx.activity.ComponentActivity;
 
 import org.mozilla.geckoview.Autocomplete;
@@ -22,7 +21,6 @@ final class LoginPrompts extends WebsitePrompts implements Autocomplete.StorageD
     interface SheetFactory { SereneSheet open(String title); }
     interface PasswordUnlock { void authenticate(CancellationSignal cancel, Consumer<Boolean> done); }
     private final Function<String, SereneDialog> choices;
-    private final Consumer<View> choiceHaptic;
     private final MozillaSync sync;
     private final Supplier<GeckoSession> active;
     private final Supplier<String> url;
@@ -33,12 +31,12 @@ final class LoginPrompts extends WebsitePrompts implements Autocomplete.StorageD
     private final java.util.function.BiConsumer<String, Boolean> saved;
     private final WeakHashMap<GeckoSession, String> skippedLoginFill = new WeakHashMap<>();
 
-    LoginPrompts(ComponentActivity activity, Function<String, SereneDialog> choices, Consumer<View> choiceHaptic, MozillaSync sync, Supplier<GeckoSession> active, Supplier<String> url,
+    LoginPrompts(ComponentActivity activity, SereneChrome ui, Function<String, SereneDialog> choices,
+                 MozillaSync sync, Supplier<GeckoSession> active, Supplier<String> url,
                  SheetFactory sheets, PasswordUnlock unlock, java.util.function.BiConsumer<String, Boolean> saved,
                  BooleanSupplier cardsEnabled, PasswordUnlock unlockCard) {
-        super(activity, choices, active);
+        super(activity, ui, choices, active);
         this.choices = choices;
-        this.choiceHaptic = choiceHaptic;
         this.sync = sync;
         this.active = active;
         this.url = url;
@@ -112,21 +110,15 @@ final class LoginPrompts extends WebsitePrompts implements Autocomplete.StorageD
                 for (int i = 0; i < checked.length; i++) {
                     if (checked[i] && rows.get(i).items == null) selectedRows.add(rows.get(i));
                 }
-                choiceHaptic.accept(dialog.getWindow().getDecorView());
                 result.complete(prompt.confirm(selectedRows.toArray(new ChoicePrompt.Choice[0])));
                 dialog.dismiss();
             });
         } else {
-            dialog.setWebsiteChoiceItems(labels, selected, position -> selectable(rows.get(position)), view -> {
-                if (!prompt.isComplete()) choiceHaptic.accept(view);
-            }, (window, position) -> {
-                if (!prompt.isComplete()) result.complete(prompt.confirm(rows.get(position)));
-            });
+            dialog.setWebsiteChoiceItems(labels, selected, position -> selectable(rows.get(position)),
+                    (window, position) -> {
+                        if (!prompt.isComplete()) result.complete(prompt.confirm(rows.get(position)));
+                    });
         }
-        View dialogView = dialog.getWindow().getDecorView();
-        dialog.setOnCancelListener(window -> {
-            if (!prompt.isComplete()) choiceHaptic.accept(dialogView);
-        });
         dialog.onClose(() -> {
             if (!prompt.isComplete()) result.complete(prompt.dismiss());
         });

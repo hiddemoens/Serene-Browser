@@ -67,7 +67,7 @@ public class LoginPromptsTest {
             var unlock = new AtomicReference<Consumer<Boolean>>();
             SereneChrome ui = new SereneChrome(activity);
             var sync = callConstructor(MozillaSync.class, from(Context.class, activity.getApplicationContext()));
-            LoginPrompts prompts = new LoginPrompts(activity, title -> null, view -> {}, sync, active::get, url::get, title -> {
+            LoginPrompts prompts = new LoginPrompts(activity, ui, title -> null, sync, active::get, url::get, title -> {
                 SereneSheet sheet = new SereneSheet(activity, ui, SereneChrome.TEXT,
                         new SpaceBackdrop(0, new int[0], false, null), false, true,
                         new View(activity), title);

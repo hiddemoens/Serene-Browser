@@ -55,7 +55,7 @@ final class SpaceThemeEditor {
     private Paint texturePaint;
 
     SpaceThemeEditor(SereneSheet sheet, int palette, int[] colors, SpaceTexture texture, WorkspaceStore.Space space,
-                     boolean hasOverrides, Consumer<View> haptic, Consumer<Edits> onSave) {
+                     boolean hasOverrides, Consumer<Edits> onSave) {
         ui = sheet.ui;
         this.palette = palette;
         this.space = space;
@@ -78,7 +78,6 @@ final class SpaceThemeEditor {
             @Override public void select(int index) {
                 if (selected == index) return;
                 selected = index;
-                haptic.accept(preview);
                 loadColor();
                 refresh();
             }
@@ -93,16 +92,10 @@ final class SpaceThemeEditor {
         preview.addView(pad, padSize);
         LinearLayout actions = ui.row();
         actions.setBackground(ui.surface(ui.light ? 0x9affffff : 0x700f0d16, 24));
-        remove = button("−", Color.TRANSPARENT, () -> {
-            haptic.accept(preview);
-            removeColor();
-        });
+        remove = button("−", Color.TRANSPARENT, this::removeColor);
         remove.setContentDescription("Remove selected color");
         actions.addView(remove, ui.dp(48), ui.dp(46));
-        add = ui.icon(R.drawable.ic_plus, TEXT, "Add color", () -> {
-            haptic.accept(preview);
-            addColor();
-        });
+        add = ui.icon(R.drawable.ic_plus, TEXT, "Add color", this::addColor);
         actions.addView(add, ui.dp(48), ui.dp(46));
         FrameLayout.LayoutParams actionsSize = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         actionsSize.bottomMargin = ui.dp(8);
@@ -124,7 +117,6 @@ final class SpaceThemeEditor {
             target.addView(orb, new FrameLayout.LayoutParams(ui.dp(27), ui.dp(27), Gravity.CENTER));
             target.setContentDescription(PRESET_NAMES[i]);
             ui.action(target, Color.TRANSPARENT, 20, () -> {
-                haptic.accept(target);
                 replaceColors(preset);
                 colorsEdited = true;
                 loadColor();
@@ -147,7 +139,7 @@ final class SpaceThemeEditor {
                 if (!fromUser) return;
                 hsv[2] = value / 100f;
                 changeColor();
-                if (!dragging) haptic.accept(bar);
+                if (!dragging) ui.haptics.play(bar);
             }
 
             @Override public void onStartTrackingTouch(SeekBar bar) {
@@ -157,14 +149,14 @@ final class SpaceThemeEditor {
 
             @Override public void onStopTrackingTouch(SeekBar bar) {
                 dragging = false;
-                if (bar.getProgress() != start) haptic.accept(bar);
+                if (bar.getProgress() != start) ui.haptics.play(bar);
             }
         });
         colorControls.addView(brightness, -1, ui.dp(42));
 
         LinearLayout textureControls = ui.column();
         textureControls.setGravity(Gravity.CENTER_HORIZONTAL);
-        dial = new TextureDial(body.getContext(), ui, haptic, value -> {
+        dial = new TextureDial(body.getContext(), ui, value -> {
             if (textureIndex == 0 && value > 0) textureIndex = 1;
             textureStrength = (float) value;
             textureEdited = true;

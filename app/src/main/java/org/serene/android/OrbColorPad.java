@@ -145,7 +145,7 @@ final class OrbColorPad extends FrameLayout {
         Orb(int index) {
             super(OrbColorPad.this.getContext());
             this.index = index;
-            setOnClickListener(v -> listener.select(index));
+            ui.bindClick(this, () -> listener.select(index));
             setFocusable(true);
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
         }

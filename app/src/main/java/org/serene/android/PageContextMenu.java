@@ -32,7 +32,7 @@ final class PageContextMenu extends FrameLayout {
         super(host.getContext());
         this.host = host;
         setElevation(ui.dp(24));
-        setOnClickListener(ignored -> dismiss.run());
+        ui.bindClick(this, dismiss);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
 
         panel = new ScrollView(getContext());

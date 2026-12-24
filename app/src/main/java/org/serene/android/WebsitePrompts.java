@@ -2,6 +2,7 @@ package org.serene.android;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.app.TimePickerDialog;
 import android.content.ActivityNotFoundException;
@@ -40,6 +41,7 @@ import java.util.function.Supplier;
 
 class WebsitePrompts implements GeckoSession.PromptDelegate {
     private final ComponentActivity activity;
+    private final SereneChrome ui;
     private final Function<String, SereneDialog> dialogs;
     private final Supplier<GeckoSession> activeSession;
     private final ActivityResultLauncher<Intent> documentPicker;
@@ -51,9 +53,10 @@ class WebsitePrompts implements GeckoSession.PromptDelegate {
     private Function<ActivityResult, GeckoResult<PromptResponse>> externalResponse;
     private GeckoResult<PromptResponse> externalResult;
 
-    WebsitePrompts(ComponentActivity activity, Function<String, SereneDialog> dialogs,
+    WebsitePrompts(ComponentActivity activity, SereneChrome ui, Function<String, SereneDialog> dialogs,
                    Supplier<GeckoSession> activeSession) {
         this.activity = activity;
+        this.ui = ui;
         this.dialogs = dialogs;
         this.activeSession = activeSession;
         captureDirectory = new File(activity.getCacheDir(), "web-captures");
@@ -290,6 +293,7 @@ class WebsitePrompts implements GeckoSession.PromptDelegate {
         LocalTime initialTime = time;
         boolean[] continueToTime = {false};
         DatePickerDialog picker = new DatePickerDialog(activity, (view, year, month, day) -> {
+            ui.haptics.play(view.getRootView());
             String value = LocalDate.of(year, month + 1, day).toString();
             if (type == DateTimePrompt.Type.DATETIME_LOCAL) {
                 continueToTime[0] = true;
@@ -303,8 +307,7 @@ class WebsitePrompts implements GeckoSession.PromptDelegate {
         picker.setOnDismissListener(ignored -> {
             if (!continueToTime[0]) complete(prompt, result, prompt::dismiss);
         });
-        trackPicker(prompt, picker);
-        picker.show();
+        showPicker(prompt, picker);
         return result;
     }
 
@@ -319,20 +322,23 @@ class WebsitePrompts implements GeckoSession.PromptDelegate {
     }
 
     private void showTime(DateTimePrompt prompt, GeckoResult<PromptResponse> result, LocalTime time, String date) {
-        TimePickerDialog picker = new TimePickerDialog(activity, (view, hour, minute) ->
-                complete(prompt, result, () -> prompt.confirm(date + LocalTime.of(hour, minute)
-                        .format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)))),
-                time.getHour(), time.getMinute(), DateFormat.is24HourFormat(activity));
+        TimePickerDialog picker = new TimePickerDialog(activity, (view, hour, minute) -> {
+            ui.haptics.play(view.getRootView());
+            complete(prompt, result, () -> prompt.confirm(date + LocalTime.of(hour, minute)
+                    .format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT))));
+        }, time.getHour(), time.getMinute(), DateFormat.is24HourFormat(activity));
         picker.setOnDismissListener(ignored -> complete(prompt, result, prompt::dismiss));
-        trackPicker(prompt, picker);
-        picker.show();
+        showPicker(prompt, picker);
     }
 
-    private static void trackPicker(BasePrompt prompt, android.app.Dialog picker) {
+    private void showPicker(BasePrompt prompt, AlertDialog picker) {
         prompt.setDelegate(new PromptInstanceDelegate() {
             @Override public void onPromptDismiss(BasePrompt dismissed) { picker.dismiss(); }
             @Override public void onPromptUpdate(BasePrompt updated) { picker.dismiss(); }
         });
+        picker.show();
+        // Android validates the positive action before invoking the date or time callback.
+        ui.bindClick(picker.getButton(AlertDialog.BUTTON_NEGATIVE), picker::cancel);
     }
 
     private GeckoResult<PromptResponse> periodPrompt(DateTimePrompt prompt) {

@@ -11,6 +11,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.ShapeDrawable;
 import android.graphics.drawable.shapes.RoundRectShape;
+import android.os.Build;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
@@ -26,6 +27,7 @@ final class SereneChrome {
     static final int[] COLORS = {0xffffc5ab, 0xff9de4d1, 0xffd0baff, 0xffefcf85, 0xffb2d8ff};
 
     private final Context context;
+    final BrowserHaptics haptics;
     boolean light;
 
     int resolve(int color) {
@@ -43,6 +45,7 @@ final class SereneChrome {
 
     SereneChrome(Context context) {
         this.context = context;
+        haptics = new BrowserHaptics(context);
     }
 
     int dp(float value) {
@@ -93,9 +96,37 @@ final class SereneChrome {
 
     void action(View view, int color, int radius, Runnable click) {
         view.setBackground(ripple(color, radius));
-        view.setOnClickListener(clicked -> click.run());
+        bindClick(view, click);
         view.setFocusable(true);
         view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+    }
+
+    void bindClick(View view, Runnable click) {
+        view.setOnClickListener(clicked -> {
+            if (!clicked.isEnabled()) return;
+            haptics.play(clicked);
+            click.run();
+        });
+    }
+
+    void bindLongClick(View view, Runnable action) {
+        view.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override public boolean onLongClick(View pressed) {
+                if (!pressed.isEnabled()) return false;
+                haptics.play(pressed);
+                if (Build.VERSION.SDK_INT < 34 && pressed.isHapticFeedbackEnabled()) {
+                    // Before API 34, suppress the framework's long-press pulse for this dispatch.
+                    pressed.setHapticFeedbackEnabled(false);
+                    pressed.post(() -> pressed.setHapticFeedbackEnabled(true));
+                }
+                action.run();
+                return true;
+            }
+
+            @Override public boolean onLongClickUseDefaultHapticFeedback(View pressed) {
+                return false;
+            }
+        });
     }
 
     ImageView icon(int resource, int color, String description, Runnable click) {
