@@ -1535,6 +1535,7 @@ public final class BrowserActivity extends ComponentActivity {
                     hiddenSidebarRefresh.setTranslationY(ui.dp(TABLET_REFRESH_TRAVEL_DP));
                     searchLoadOutline.beginPageRefresh(true);
                     hiddenSidebarRefreshOutline.beginPageRefresh(true);
+                    ui.haptics.play(root);
                     tab.session.reload();
                 });
         var revealBar = new PageToolbar.RevealSwipe(this);
