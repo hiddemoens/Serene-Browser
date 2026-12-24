@@ -51,7 +51,6 @@ final class SiteIcons {
             case "github.com" -> R.drawable.site_github;
             case "mail.google.com" -> R.drawable.site_gmail;
             case "calendar.google.com" -> R.drawable.site_calendar;
-            case "youtube.com", "www.youtube.com", "m.youtube.com" -> R.drawable.site_youtube;
             default -> 0;
         };
     }
