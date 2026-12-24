@@ -454,13 +454,14 @@ public final class BrowserActivity extends ComponentActivity {
             window.setStatusBarContrastEnforced(false);
             window.setNavigationBarContrastEnforced(false);
         }
+        var attrs = window.getAttributes();
+        attrs.preferredRefreshRate = 120f;
         if (Build.VERSION.SDK_INT >= 28) {
-            var attrs = window.getAttributes();
             attrs.layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= 30
                     ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                     : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-            window.setAttributes(attrs);
         }
+        window.setAttributes(attrs);
         systemBars = WindowCompat.getInsetsController(window, window.getDecorView());
         systemBars.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
     }
