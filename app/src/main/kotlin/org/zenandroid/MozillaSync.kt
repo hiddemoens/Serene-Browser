@@ -86,10 +86,10 @@ class MozillaSync private constructor(private val context: Context) {
     @Volatile var desktopStatus = prefs.getString("spacesStatus", null) ?: "Tap to sync Spaces separately"
         private set
     val connected get() = prefs.contains("account")
-    val addressesEnabled get() = connected && prefs.contains(ADDRESS_KEY)
+    val addressesEnabled get() = connected && prefs.getBoolean("addresses", prefs.contains(ADDRESS_KEY))
     val addressesStatus get() = if (!addressesEnabled) "Off · Fill contact and shipping details"
         else prefs.getString("addressesStatus", null) ?: "On · Waiting for first sync"
-    val passwordsEnabled get() = connected && prefs.contains(LOGIN_KEY)
+    val passwordsEnabled get() = connected && prefs.getBoolean("passwords", prefs.contains(LOGIN_KEY))
     val passwordsStatus get() = if (!passwordsEnabled) "Off · Use saved logins from desktop Zen"
         else prefs.getString("passwordsStatus", null) ?: "On · Waiting for first sync"
     val bookmarksEnabled get() = connected && prefs.getBoolean("bookmarks", false)
@@ -171,12 +171,20 @@ class MozillaSync private constructor(private val context: Context) {
         return String(cipher.doFinal(bytes, 12, bytes.size - 12), Charsets.UTF_8)
     }
 
+    private fun storageSecret(preference: String, database: String): String {
+        prefs.getString(preference, null)?.let { return reveal(it) }
+        check(!context.getDatabasePath(database).exists())
+        val secret = createKey()
+        check(prefs.edit().putString(preference, protect(secret)).commit())
+        return secret
+    }
+
     // Only the serialized account worker opens, syncs or removes the local login store.
     private fun loginStore(): DatabaseLoginsStorage {
         check(passwordsEnabled)
         initialize()
         logins?.let { return it }
-        val secret = reveal(checkNotNull(prefs.getString(LOGIN_KEY, null)))
+        val secret = storageSecret(LOGIN_KEY, PASSWORD_DB)
         val manager = object : KeyManager {
             override fun getKey() = secret.toByteArray()
         }
@@ -205,14 +213,15 @@ class MozillaSync private constructor(private val context: Context) {
     fun setPasswords(enabled: Boolean, done: Consumer<String?>) = run(done) {
         check(connected)
         if (!enabled) {
+            check(prefs.edit().putBoolean("passwords", false).commit())
             clearPasswords()
         } else if (!passwordsEnabled) {
             clearPasswords()
-            check(!context.getDatabasePath(PASSWORD_DB).exists())
-            check(prefs.edit().putString(LOGIN_KEY, protect(createKey())).commit())
+            check(prefs.edit().putBoolean("passwords", true).commit())
             try {
                 loginStore()
-            } catch (failure: Exception) {
+            } catch (_: Exception) {
+                prefs.edit().putBoolean("passwords", false).commit()
                 clearPasswords()
                 throw SyncFailure("Could not open encrypted password storage.")
             }
@@ -222,7 +231,7 @@ class MozillaSync private constructor(private val context: Context) {
     private fun addressStore(): SyncAddresses {
         check(addressesEnabled)
         initialize()
-        return addresses ?: SyncAddresses(context, reveal(checkNotNull(prefs.getString(ADDRESS_KEY, null))))
+        return addresses ?: SyncAddresses(context, storageSecret(ADDRESS_KEY, SyncAddresses.DB))
             .also { addresses = it }
     }
 
@@ -235,14 +244,16 @@ class MozillaSync private constructor(private val context: Context) {
 
     fun setAddresses(enabled: Boolean, done: Consumer<String?>) = run(done) {
         check(connected)
-        if (!enabled) clearAddresses()
-        else if (!addressesEnabled) {
+        if (!enabled) {
+            check(prefs.edit().putBoolean("addresses", false).commit())
             clearAddresses()
-            check(!context.getDatabasePath(SyncAddresses.DB).exists())
-            check(prefs.edit().putString(ADDRESS_KEY, protect(createKey())).commit())
+        } else if (!addressesEnabled) {
+            clearAddresses()
+            check(prefs.edit().putBoolean("addresses", true).commit())
             try {
                 addressStore()
             } catch (_: Exception) {
+                prefs.edit().putBoolean("addresses", false).commit()
                 clearAddresses()
                 throw SyncFailure("Could not open address storage.")
             }
@@ -552,7 +563,13 @@ class MozillaSync private constructor(private val context: Context) {
         try {
             check(client.processEvent(FxaEvent.CompleteOAuthFlow(code, state)) == FxaState.Connected)
             check(client.getAccessToken(SYNC).key != null)
-            saveAccount(client)
+            check(prefs.edit()
+                .putString("account", protect(client.toJSONString()))
+                .putBoolean("bookmarks", true)
+                .putBoolean("history", true)
+                .putBoolean("passwords", true)
+                .putBoolean("addresses", true)
+                .commit())
         } catch (failure: Exception) {
             client.close()
             account = null

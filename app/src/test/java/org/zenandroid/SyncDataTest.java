@@ -23,7 +23,7 @@ import static org.robolectric.util.ReflectionHelpers.ClassParameter.from;
 public class SyncDataTest {
     private static final String SITE = "https://accounts.example.org";
 
-    @Test public void allOptionalEnginesRequireAnAccountAndExplicitOptIn() {
+    @Test public void existingAccountsRetainTheirEngineChoices() {
         var app = RuntimeEnvironment.getApplication();
         var prefs = app.getSharedPreferences("mozilla", 0);
         prefs.edit().clear().putString("account", "test").apply();
@@ -40,6 +40,24 @@ public class SyncDataTest {
         prefs.edit().remove("account").apply();
         assertFalse(sync.getHistoryEnabled());
         assertFalse(sync.getAddressesEnabled());
+    }
+
+    @Test public void enabledEnginesDoNotRequireInitializedLocalStores() {
+        var app = RuntimeEnvironment.getApplication();
+        var prefs = app.getSharedPreferences("mozilla", 0);
+        prefs.edit().clear().putString("account", "test")
+                .putBoolean("bookmarks", true).putBoolean("history", true)
+                .putBoolean("passwords", true).putBoolean("addresses", true).apply();
+        var sync = callConstructor(MozillaSync.class, from(Context.class, app));
+        assertTrue(sync.getBookmarksEnabled());
+        assertTrue(sync.getHistoryEnabled());
+        assertTrue(sync.getPasswordsEnabled());
+        assertTrue(sync.getAddressesEnabled());
+
+        prefs.edit().putString("wrappedAddressKey", "test").putBoolean("addresses", false).apply();
+        assertFalse(sync.getAddressesEnabled());
+        prefs.edit().remove("account").apply();
+        assertFalse(sync.getPasswordsEnabled());
     }
 
     @Test public void syncFiltersCredentialsAndNonWebSchemes() {

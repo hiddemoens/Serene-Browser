@@ -6181,7 +6181,8 @@ public final class BrowserActivity extends ComponentActivity {
         body.addView(section("Mozilla account"));
         if (!connected) {
             TextView detail = ui.text("Use the same Mozilla account as desktop Zen. Sign-in uses Firefox "
-                    + "for Android’s public client, so Mozilla may show that name. This is an unofficial build.", 15, MUTED);
+                    + "for Android’s public client, so Mozilla may show that name. This is an unofficial build. "
+                    + "Sign-in enables sync for tabs, Spaces, bookmarks, history, passwords, and addresses.", 15, MUTED);
             detail.setLineSpacing(ui.dp(4), 1f);
             detail.setPadding(ui.dp(6), ui.dp(5), ui.dp(6), ui.dp(20));
             body.addView(detail);
@@ -6218,12 +6219,8 @@ public final class BrowserActivity extends ComponentActivity {
                                         syncFinished(error);
                                     })).show()));
         }
-        body.addView(section("Sync data"));
-        body.addView(settingRow(R.drawable.ic_tabs, "Open tabs", "Sync now shares tabs from all Spaces", () -> {
-            if (connected) syncNow();
-            else startSignIn();
-        }));
         if (connected) {
+            body.addView(section("Sync data"));
             body.addView(settingRow(R.drawable.ic_lock, "Passwords", sync.getPasswordsStatus(),
                     this::togglePasswords, switchIndicator(sync.getPasswordsEnabled())));
             body.addView(settingRow(R.drawable.ic_home, "Addresses", sync.getAddressesStatus(),
@@ -6233,13 +6230,9 @@ public final class BrowserActivity extends ComponentActivity {
             body.addView(settingRow(R.drawable.ic_history, "History", sync.libraryStatus(true),
                     () -> toggleLibrary(true), switchIndicator(sync.getHistoryEnabled())));
         }
-        body.addView(settingRow(R.drawable.ic_space, "Zen Spaces",
-                connected ? sync.getDesktopStatus() : "Use the same Mozilla account on both devices", () -> {
-                    if (connected) syncNow(true);
-                    else startSignIn();
-                }));
-        body.addView(settingRow(R.drawable.ic_tabs, "Tabs in their Spaces",
-                "Sync ordinary tabs in their original Spaces. Enable normal-tab Space sync on desktop too.", () -> {
+        body.addView(section("Zen Spaces"));
+        body.addView(settingRow(R.drawable.ic_tabs, "Include ordinary tabs",
+                "Keep open tabs in their original Spaces across devices.", () -> {
                     if (sync.getBusy()) { toast("Wait for sync to finish"); return; }
                     boolean enabled = store.syncSpaceTabs();
                     popup(R.drawable.ic_tabs, enabled ? "Pause tab layout sync?" : "Sync tabs in their Spaces?")
@@ -6261,13 +6254,6 @@ public final class BrowserActivity extends ComponentActivity {
                         () -> switchSpace(space), ui.icon(R.drawable.ic_next, MUTED, null, null)));
             }
         }
-        TextView scope = ui.text("Sync now shares open tabs and syncs Spaces, Containers, pins, and Essentials with desktop Zen. "
-                + "Enable Tabs in their Spaces to also resume ordinary tabs in their original workspace. "
-                + "Automatic sync starts after "
-                + "your first Sync now. Cookies and active sign-ins stay on this device.", 14, MUTED);
-        scope.setPadding(ui.dp(6), ui.dp(8), ui.dp(6), ui.dp(12));
-        scope.setLineSpacing(ui.dp(3), 1f);
-        body.addView(scope);
         if (!sync.getReceived().isEmpty()) body.addView(section("Sent to this device"));
         for (MozillaSync.Page page : sync.getReceived()) {
             if (isWebUrl(page.getUrl())) body.addView(settingRow(R.drawable.ic_laptop, page.getTitle(), page.getDevice(),
@@ -6276,12 +6262,7 @@ public final class BrowserActivity extends ComponentActivity {
                         openShortcut(new Shortcut(page.getTitle(), page.getUrl(), store.active.containerId));
                     }));
         }
-        if (!sync.getPages().isEmpty()) body.addView(section("Tabs from other devices"));
-        for (MozillaSync.Page page : sync.getPages()) {
-            if (!isWebUrl(page.getUrl())) continue;
-            body.addView(settingRow(R.drawable.ic_laptop, page.getTitle(), page.getDevice(),
-                    () -> openShortcut(new Shortcut(page.getTitle(), page.getUrl(), store.active.containerId))));
-        }
+
     }
 
     private void startSignIn() {
@@ -6305,7 +6286,14 @@ public final class BrowserActivity extends ComponentActivity {
         if (sync.getBusy() || sync.getConnected()) return;
         Consumer<String> open = url -> {
             if (screen != Screen.SYNC || isDestroyed() || isFinishing()) return;
-            login = new AccountLogin(this, runtime, sync, pairing != null, () -> show(Screen.SYNC),
+            login = new AccountLogin(this, runtime, sync, pairing != null, () -> {
+                if (isDestroyed() || isFinishing()) return;
+                show(Screen.SYNC);
+                if (sync.getConnected()) {
+                    configureAutofill();
+                    syncNow();
+                }
+            },
                     pairing == null ? this::startSignIn : this::scanCode);
             login.open(url);
         };

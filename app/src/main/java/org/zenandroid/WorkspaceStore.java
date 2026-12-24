@@ -399,7 +399,7 @@ final class WorkspaceStore {
 
     String desktopBaseline(String uid) { return preferences.getString("desktopBaseline." + uid, "[]"); }
 
-    boolean syncSpaceTabs() { return preferences.getBoolean("syncSpaceTabs", false); }
+    boolean syncSpaceTabs() { return preferences.getBoolean("syncSpaceTabs", true); }
 
     void syncSpaceTabs(boolean enabled) {
         preferences.edit().putBoolean("syncSpaceTabs", enabled).apply();

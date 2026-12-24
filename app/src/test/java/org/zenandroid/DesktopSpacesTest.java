@@ -123,9 +123,10 @@ public class DesktopSpacesTest {
         assertEquals("navigation state", restored.spaces.get(1).tabStates.get(first.id()));
     }
 
-    @Test public void desktopSplitImportHonorsOrdinaryTabOptIn() throws Exception {
+    @Test public void desktopSplitImportHonorsOrdinaryTabSetting() throws Exception {
         var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("splitImport", Context.MODE_PRIVATE);
         var store = new WorkspaceStore(prefs);
+        store.syncSpaceTabs(false);
         var server = index(DESKTOP);
         for (String id : List.of("left", "right")) {
             JSONObject tab = pinned(id, JSONObject.NULL);
@@ -770,15 +771,12 @@ public class DesktopSpacesTest {
         assertEquals("desktop:one:other", store.container("desktop:one:other").id());
     }
 
-    @Test public void ordinaryTabsAreOptInAndKeepTheirSpaceContainerAndOrderAcrossRestarts() throws Exception {
+    @Test public void ordinaryTabsSyncByDefaultAndKeepTheirSpaceContainerAndOrderAcrossRestarts() throws Exception {
         var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("ordinaryTabs", Context.MODE_PRIVATE);
         var store = new WorkspaceStore(prefs);
         var server = ordinarySnapshot();
         String raw = new JSONArray(server.values()).toString();
-        DesktopSpaces.merge(store, raw, "one");
-        assertTrue(store.active.pages.isEmpty());
-
-        store.syncSpaceTabs(true);
+        assertTrue(store.syncSpaceTabs());
         DesktopSpaces.merge(store, raw, "one");
         store = new WorkspaceStore(prefs);
         assertTrue(store.syncSpaceTabs());
@@ -889,6 +887,7 @@ public class DesktopSpacesTest {
     @Test public void deletingSpaceDoesNotEraseUnsyncedDesktopOrdinaryTabs() throws Exception {
         var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("spaceDeleteUnsyncedTabs", Context.MODE_PRIVATE);
         var store = new WorkspaceStore(prefs);
+        store.syncSpaceTabs(false);
         var server = ordinarySnapshot();
         String downloaded = new JSONArray(server.values()).toString();
         DesktopSpaces.merge(store, downloaded, "one");
@@ -1057,6 +1056,7 @@ public class DesktopSpacesTest {
     @Test public void livePinFollowsRemoteSpaceMovesWithoutLosingItsNavigatedUrlOrHistory() throws Exception {
         var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("livePinMove", Context.MODE_PRIVATE);
         var store = new WorkspaceStore(prefs);
+        store.syncSpaceTabs(false);
         var server = ordinarySnapshot();
         server.get("first").getJSONObject("data").put("pinned", true);
         String raw = new JSONArray(server.values()).toString();
