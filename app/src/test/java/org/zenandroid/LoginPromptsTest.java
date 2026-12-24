@@ -79,7 +79,7 @@ public class LoginPromptsTest {
             var first = new Request<>(fill);
             prompts.onLoginSelect(tab, first);
             ZenSheet sheet = sheets.get(0);
-            View notNow = sheet.body.getChildAt(2);
+            View notNow = action(sheet, "Not now");
             assertEquals("Not now", notNow.getContentDescription());
             notNow.performClick();
             shadowOf(Looper.getMainLooper()).idle();
@@ -107,14 +107,14 @@ public class LoginPromptsTest {
             prompts.onPageStart(tab);
             prompts.onLoginSelect(tab, new Request<>(fill));
             assertEquals(4, sheets.size());
-            sheets.get(3).body.getChildAt(2).performClick();
+            action(sheets.get(3), "Not now").performClick();
             shadowOf(Looper.getMainLooper()).idle();
 
             url.set(ORIGIN + "/other-login");
             var requiresUnlock = new Request<>(fill);
             prompts.onLoginSelect(tab, requiresUnlock);
             assertEquals(5, sheets.size());
-            sheets.get(4).body.getChildAt(1).performClick();
+            action(sheets.get(4), "Sign in as user").performClick();
             shadowOf(Looper.getMainLooper()).idle();
             assertFalse(requiresUnlock.isComplete());
             assertNotNull(unlock.get());
@@ -123,5 +123,12 @@ public class LoginPromptsTest {
             prompts.onLoginSelect(tab, new Request<>(fill));
             assertEquals(5, sheets.size());
         }
+    }
+
+    private static View action(ZenSheet sheet, String label) {
+        var matches = new ArrayList<View>();
+        sheet.body.findViewsWithText(matches, label, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+        return matches.stream().filter(view -> label.contentEquals(view.getContentDescription()))
+                .findFirst().orElseThrow(() -> new AssertionError("Missing sheet action " + label));
     }
 }

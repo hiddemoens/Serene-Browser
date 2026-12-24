@@ -9,8 +9,6 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.view.View;
 import android.view.WindowManager;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
 
 import org.json.JSONObject;
 import org.junit.Test;
@@ -20,6 +18,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
+import java.util.ArrayList;
 import java.util.List;
 
 @RunWith(RobolectricTestRunner.class)
@@ -219,10 +218,8 @@ public class PageChromeTest {
             sheet.navigation(R.drawable.ic_back, "Back", false, () -> fail("disabled"));
             sheet.show();
             assertTrue((sheet.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0);
-            ScrollView scroll = (ScrollView) ((android.view.ViewGroup) sheet.findViewById(android.R.id.content)).getChildAt(0);
-            LinearLayout body = (LinearLayout) scroll.getChildAt(0);
-            assertFalse(((LinearLayout) body.getChildAt(2)).getChildAt(0).isEnabled());
-            body.getChildAt(1).performClick();
+            assertFalse(action(sheet, "Back").isEnabled());
+            action(sheet, "Find in page").performClick();
             assertEquals(1, actions[0]);
             assertFalse(sheet.isShowing());
         }
@@ -252,5 +249,12 @@ public class PageChromeTest {
         for (String tile : new String[]{"grain","denim","tweed","sand"}) {
             assertNotNull(new SpaceTexture(tile, .5f).paint(context.getResources()).getShader());
         }
+    }
+
+    private static View action(ZenSheet sheet, String label) {
+        var matches = new ArrayList<View>();
+        sheet.body.findViewsWithText(matches, label, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+        return matches.stream().filter(view -> label.contentEquals(view.getContentDescription()))
+                .findFirst().orElseThrow(() -> new AssertionError("Missing sheet action " + label));
     }
 }
