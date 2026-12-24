@@ -1515,6 +1515,12 @@ public final class BrowserActivity extends ComponentActivity {
                 ? hiddenSidebarRefreshOutline : searchLoadOutline;
     }
 
+    private boolean canRefreshPageFromPull() {
+        Tab tab = current();
+        return screen == Screen.PAGE && tab != null && tab.scrollY <= 0
+                && isWebUrl(tab.url) && animatedPageLoad == null;
+    }
+
     private PageView newPageView() {
         PageView view = new PageView(this, ui,
                 progress -> {
@@ -1525,17 +1531,14 @@ public final class BrowserActivity extends ComponentActivity {
                     }
                     outline.setPullProgress((float) progress);
                 },
-                this::showToolbarForRefresh,
+                this::showToolbarForRefresh, this::canRefreshPageFromPull,
                 () -> {
                     Tab tab = current();
-                    if (screen != Screen.PAGE || tab == null || tab.scrollY > 0
-                            || !isWebUrl(tab.url) || animatedPageLoad != null) return;
                     animatedPageLoad = tab;
                     animatedPageGeneration = tab.documentGeneration + 1;
                     hiddenSidebarRefresh.setTranslationY(ui.dp(TABLET_REFRESH_TRAVEL_DP));
                     searchLoadOutline.beginPageRefresh(true);
                     hiddenSidebarRefreshOutline.beginPageRefresh(true);
-                    ui.haptics.play(root);
                     tab.session.reload();
                 });
         var revealBar = new PageToolbar.RevealSwipe(this);

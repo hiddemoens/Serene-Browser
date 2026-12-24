@@ -4,11 +4,16 @@ import static org.serene.android.TestViews.action;
 
 import static org.junit.Assert.*;
 import static org.mozilla.geckoview.PanZoomController.*;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.os.Looper;
+import android.os.VibratorManager;
+import android.provider.Settings;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 
@@ -19,8 +24,11 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowVibrator;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
@@ -101,6 +109,45 @@ public class PageChromeTest {
         assertFalse(PageView.canPull(INPUT_RESULT_HANDLED, SCROLLABLE_FLAG_TOP, OVERSCROLL_FLAG_VERTICAL));
         assertFalse(PageView.canPull(INPUT_RESULT_HANDLED_CONTENT, 0, OVERSCROLL_FLAG_VERTICAL));
         assertFalse(PageView.canPull(INPUT_RESULT_HANDLED, 0, OVERSCROLL_FLAG_HORIZONTAL));
+    }
+
+    @Test public void pullRefreshTicksAtThresholdBeforeReloadingOnRelease() {
+        try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity activity = controller.get();
+            var motor = shadowOf(activity.getSystemService(VibratorManager.class).getDefaultVibrator());
+            motor.setHasAmplitudeControl(true);
+            Settings.System.putInt(activity.getContentResolver(), Settings.System.HAPTIC_FEEDBACK_ENABLED, 1);
+            SereneChrome ui = new SereneChrome(activity);
+            AtomicInteger reloads = new AtomicInteger();
+            PageView page = new PageView(activity, ui, progress -> {}, () -> true, () -> true,
+                    reloads::incrementAndGet);
+
+            drag(page, MotionEvent.ACTION_DOWN, 0);
+            shadowOf(Looper.getMainLooper()).idle();
+            // Gecko reports that the page can overscroll at the top.
+            ReflectionHelpers.setField(page, "eligible", true);
+            drag(page, MotionEvent.ACTION_MOVE, ui.dp(100));
+            assertNull(motor.getVibrationAttributesFromLastVibration());
+            drag(page, MotionEvent.ACTION_MOVE, ui.dp(108));
+            assertNotNull(motor.getVibrationAttributesFromLastVibration());
+            assertEquals(0, reloads.get());
+
+            ShadowVibrator.reset();
+            drag(page, MotionEvent.ACTION_MOVE, ui.dp(130));
+            assertNull(motor.getVibrationAttributesFromLastVibration());
+            drag(page, MotionEvent.ACTION_UP, ui.dp(130));
+            assertEquals(1, reloads.get());
+            assertNull(motor.getVibrationAttributesFromLastVibration());
+        }
+    }
+
+    private static void drag(PageView page, int action, float y) {
+        MotionEvent event = MotionEvent.obtain(0, 0, action, 0, y, 0);
+        try {
+            page.onTouchEvent(event);
+        } finally {
+            event.recycle();
+        }
     }
 
     @Test public void essentialKeepsItsTabAfterNavigatingAwayFromItsOriginalAddress() {

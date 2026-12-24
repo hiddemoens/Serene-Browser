@@ -18,19 +18,23 @@ import java.util.function.DoubleConsumer;
 final class PageView extends GeckoView {
     private final int slop;
     private final float threshold;
+    private final BrowserHaptics haptics;
     private final DoubleConsumer pullProgress;
     private final BooleanSupplier showToolbarForRefresh;
+    private final BooleanSupplier canRefresh;
     private final Runnable refresh;
     private float startX, startY, refreshStartY;
     private int gesture;
-    private boolean eligible, pulling, waitingForToolbar;
+    private boolean eligible, pulling, waitingForToolbar, refreshTickPlayed;
     private boolean fullscreen;
 
     PageView(Context context, SereneChrome ui, DoubleConsumer pullProgress,
-             BooleanSupplier showToolbarForRefresh, Runnable refresh) {
+             BooleanSupplier showToolbarForRefresh, BooleanSupplier canRefresh, Runnable refresh) {
         super(context);
+        haptics = ui.haptics;
         this.pullProgress = pullProgress;
         this.showToolbarForRefresh = showToolbarForRefresh;
+        this.canRefresh = canRefresh;
         this.refresh = refresh;
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
         threshold = Math.max(1, ui.dp(108) - slop * 2);
@@ -46,7 +50,7 @@ final class PageView extends GeckoView {
     void resetPull() {
         gesture++;
         if (pulling) pullProgress.accept(0);
-        pulling = eligible = waitingForToolbar = false;
+        pulling = eligible = waitingForToolbar = refreshTickPlayed = false;
     }
 
     void setFullscreen(boolean fullscreen) {
@@ -150,7 +154,7 @@ final class PageView extends GeckoView {
             } else if (action == MotionEvent.ACTION_UP) {
                 boolean charged = !waitingForToolbar && event.getY() - refreshStartY >= threshold;
                 resetPull();
-                if (charged) refresh.run();
+                if (charged && canRefresh.getAsBoolean()) refresh.run();
             } else if (waitingForToolbar) {
                 if (showToolbarForRefresh.getAsBoolean()) {
                     waitingForToolbar = false;
@@ -159,6 +163,11 @@ final class PageView extends GeckoView {
             } else {
                 float distance = event.getY() - refreshStartY;
                 pullProgress.accept(Math.max(0, Math.min(1, distance / threshold)));
+                if (action == MotionEvent.ACTION_MOVE && distance >= threshold
+                        && !refreshTickPlayed && canRefresh.getAsBoolean()) {
+                    refreshTickPlayed = true;
+                    haptics.play(this);
+                }
             }
             return true;
         }
