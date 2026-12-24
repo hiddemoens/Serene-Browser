@@ -2546,13 +2546,10 @@ public final class BrowserActivity extends ComponentActivity {
         LinearLayout brand = ui.row();
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.serene_mark);
+        logo.setContentDescription(getString(R.string.browser_name));
         logo.setColorFilter(ui.light ? ui.resolve(TEXT) : Color.WHITE);
-        brand.addView(logo, new LinearLayout.LayoutParams(ui.dp(34), ui.dp(31)));
-        TextView wordmark = ui.title(getString(R.string.browser_short_name), 18);
-        wordmark.setSingleLine();
-        wordmark.setEllipsize(TextUtils.TruncateAt.END);
-        brand.addView(wordmark, new LinearLayout.LayoutParams(0, -2, 1));
-        header.addView(brand, new LinearLayout.LayoutParams(0, ui.dp(31), 1));
+        brand.addView(logo, square(36));
+        header.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
         if (!spaceLocks.requiresUnlock(space))
             header.addView(ui.icon(R.drawable.ic_search, TEXT, "Search tabs", this::openTabSearch), square(48));
         if (privateSpace == null)
