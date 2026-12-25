@@ -48,6 +48,7 @@ import android.view.WindowManager;
 import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.LinearInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.view.animation.PathInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -292,7 +293,8 @@ public final class BrowserActivity extends ComponentActivity {
     private DownloadIndicator downloadIndicator;
     private FrameLayout downloadShortcut;
     private WebsiteDownloads.Transfer displayedDownload;
-    private final Runnable hideDownload = () -> setDownloadVisible(false, false);
+    private ValueAnimator downloadAbsorption;
+    private final Runnable hideDownload = this::dismissDownloadBubble;
     private String externalTabId;
     private boolean compactExternal;
     private Screen libraryBack;
@@ -698,6 +700,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void positionBar(Screen next) {
+        if (downloadAbsorption != null) downloadAbsorption.end();
         toolbar.animate().cancel();
         toolbar.setAlpha(1f);
         toolbar.setTranslationY(0);
@@ -814,6 +817,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
+        if (downloadAbsorption != null) downloadAbsorption.end();
         dismissPinPreview();
         clearSidebarSwipe();
         if (workspaceSidebar.getVisibility() == View.VISIBLE || workspaceSidebarWidth() > 0) updateWorkspaceSidebar();
@@ -851,6 +855,7 @@ public final class BrowserActivity extends ComponentActivity {
         boolean top = prefs.choice("toolbar") == 1;
         float offscreen = ui.dp(top ? -88 : 88);
         PageToolbar bar = toolbar;
+        if (hidden && downloadAbsorption != null) downloadAbsorption.end();
         barHidden = hidden;
         bar.animate().cancel();
         if (!hidden) {
@@ -876,6 +881,7 @@ public final class BrowserActivity extends ComponentActivity {
     private void setFullscreen(GeckoSession session) {
         boolean fullscreen = session != null;
         if (fullscreenSession == session) return;
+        if (downloadAbsorption != null) downloadAbsorption.end();
         clearSidebarSwipe();
         fullscreenSession = session;
         updateSearchLoadOutline();
@@ -2165,6 +2171,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     @Override protected void onStop() {
         foreground = false;
+        if (downloadAbsorption != null) downloadAbsorption.end();
         if (readerView != null) readerView.dismiss();
         lockSpacesNow();
         liveFolders.setActive(false);
@@ -5857,6 +5864,7 @@ public final class BrowserActivity extends ComponentActivity {
         if (downloadIndicator == null || isDestroyed()) return;
         var transfer = websiteDownloads.transfer();
         if (java.util.Objects.equals(transfer, displayedDownload)) return;
+        cancelDownloadAbsorption();
         displayedDownload = transfer;
         root.removeCallbacks(hideDownload);
         if (transfer == null) {
@@ -5880,9 +5888,39 @@ public final class BrowserActivity extends ComponentActivity {
             downloadShortcut.setScaleX(.7f);
             downloadShortcut.setScaleY(.7f);
             downloadShortcut.setAlpha(.5f);
-            downloadShortcut.animate().scaleX(1).scaleY(1).alpha(1).setDuration(240).start();
+            downloadShortcut.animate().scaleX(1).scaleY(1).alpha(1).setDuration(240)
+                    .setInterpolator(new DecelerateInterpolator()).start();
         }
         if (compactPage()) updateToolbar();
+    }
+
+    private void dismissDownloadBubble() {
+        if (!foreground || displayedDownload == null
+                || displayedDownload.state() != WebsiteDownloads.TransferState.SAVED || !downloadShortcut.isShown()
+                || !ValueAnimator.areAnimatorsEnabled()) {
+            setDownloadVisible(false, false);
+            return;
+        }
+        downloadShortcut.animate().cancel();
+        var absorption = toolbar.getParent() == content && toolbar.isShown() && !barHidden
+                && !toolbar.pillBounds().isEmpty()
+                ? DownloadMotion.slideBehind(toolbar, downloadShortcut)
+                : DownloadMotion.collapse(downloadShortcut);
+        downloadAbsorption = absorption;
+        absorption.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                if (downloadAbsorption != animation) return;
+                downloadAbsorption = null;
+                setDownloadVisible(false, false);
+            }
+        });
+        absorption.start();
+    }
+
+    private void cancelDownloadAbsorption() {
+        var absorption = downloadAbsorption;
+        downloadAbsorption = null;
+        if (absorption != null) absorption.cancel();
     }
 
     private void placeDownloadIndicator() {
@@ -5913,44 +5951,17 @@ public final class BrowserActivity extends ComponentActivity {
         paper.setOutlineProvider(downloadShortcut.getOutlineProvider());
         paper.setClipToOutline(true);
         paper.setElevation(ui.dp(12));
-        int size = ui.dp(42);
-        content.addView(paper, new FrameLayout.LayoutParams(size, size, Gravity.TOP | Gravity.LEFT));
-        int[] origin = new int[2];
-        int[] target = new int[2];
-        content.getLocationOnScreen(origin);
-        toolbar.getLocationOnScreen(target);
-        float startX = (tap == null ? target[0] + toolbar.getWidth() * .72f : tap.x) - origin[0] - size / 2f;
-        float startY = (tap == null ? target[1] + toolbar.getHeight() * .5f : tap.y) - origin[1] - size / 2f;
-        float lift = tap == null && startY < content.getHeight() / 2f ? ui.dp(55) : -ui.dp(55);
-        paper.setTranslationX(startX);
-        paper.setTranslationY(startY);
-        var flight = ValueAnimator.ofFloat(0f, 1f);
-        flight.setDuration(550);
-        flight.setInterpolator(new PathInterpolator(.42f, 0f, .52f, 1f));
-        flight.addUpdateListener(animation -> {
-            if (!foreground || !downloadIndicator.isShown()) {
-                animation.cancel();
-                return;
-            }
-            float t = (float) animation.getAnimatedValue();
-            content.getLocationOnScreen(origin);
-            downloadIndicator.getLocationOnScreen(target);
-            float arc = (float) Math.sin(Math.PI * t);
-            float x = target[0] - origin[0] + (downloadIndicator.getWidth() - size) * .5f;
-            float y = target[1] - origin[1] + (downloadIndicator.getHeight() - size) * .5f;
-            paper.setTranslationX(startX + t * (x - startX) + ui.dp(45) * arc);
-            paper.setTranslationY(startY + t * (y - startY) + lift * arc);
-            paper.setRotation(-18 * arc);
-            paper.setScaleX(1 - .52f * t);
-            paper.setScaleY(1 - .52f * t);
-            paper.setAlpha(Math.min(1, (1 - t) * 4));
-        });
-        flight.addListener(new AnimatorListenerAdapter() {
-            @Override public void onAnimationEnd(Animator animation) {
-                content.removeView(paper);
-            }
-        });
-        flight.start();
+        DownloadMotion.fly(content, toolbar, downloadShortcut, paper, ui.dp(42), tap, ui, this::landDownloadIcon);
+    }
+
+    private void landDownloadIcon() {
+        if (downloadAbsorption != null || !downloadShortcut.isShown()) return;
+        downloadShortcut.animate().cancel();
+        downloadShortcut.animate().scaleX(1.13f).scaleY(.88f).setDuration(90)
+                .setInterpolator(new DecelerateInterpolator())
+                .withEndAction(() -> downloadShortcut.animate().scaleX(1).scaleY(1).setDuration(180)
+                        .setInterpolator(new OvershootInterpolator(.8f)).start())
+                .start();
     }
 
     private void showRecentlyClosed(Space space) {
@@ -7836,6 +7847,7 @@ public final class BrowserActivity extends ComponentActivity {
         routingPorts.clear();
         root.removeCallbacks(saveTabState);
         root.removeCallbacks(hideDownload);
+        cancelDownloadAbsorption();
         downloadShortcut.animate().cancel();
         browser.removeCallbacks(sampleSiteColor);
         updates.close();
