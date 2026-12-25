@@ -2,10 +2,16 @@ package org.serene.android;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.PointF;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.text.format.Formatter;
 import android.webkit.URLUtil;
 import androidx.activity.ComponentActivity;
@@ -14,6 +20,7 @@ import androidx.activity.result.contract.ActivityResultContracts;
 
 import org.json.JSONArray;
 import org.json.JSONException;
+import org.json.JSONObject;
 import org.mozilla.geckoview.GeckoRuntime;
 import org.mozilla.geckoview.GeckoWebExecutor;
 import org.mozilla.geckoview.WebRequest;
@@ -25,6 +32,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -38,27 +46,44 @@ final class WebsiteDownloads {
         boolean complete() { return SAVED.equals(status); }
     }
 
-    private record Request(InputStream body, String name, String mime, long size, String privateSession) {}
+    enum TransferState { ACTIVE, SAVED, FAILED }
+
+    record Transfer(String id, String privateSession, long bytes, long total, TransferState state) {
+        float fraction() {
+            if (state == TransferState.SAVED) return 1f;
+            return total > 0 ? Math.min(1f, (float) bytes / total) : -1f;
+        }
+    }
+
+    interface Changes {
+        void update(boolean rebuild, boolean downloadStarted, PointF origin);
+    }
+
+    private record Request(InputStream body, String name, String mime, long size, String privateSession,
+                           PointF origin) {}
 
     private final ComponentActivity activity;
     private final Consumer<String> message;
-    private final Consumer<Boolean> changed;
+    private final Changes changed;
     private final SharedPreferences history;
     private final ActivityResultLauncher<Intent> saveAs;
     private final ArrayDeque<Request> waiting = new ArrayDeque<>();
     private final HashMap<String, String> progress = new HashMap<>();
     private final HashMap<String, Entry> privateEntries = new HashMap<>();
+    private final LinkedHashMap<String, Transfer> transfers = new LinkedHashMap<>();
+    private Transfer lastFinished;
     private String privateSession;
     private Request pending;
     private boolean resumed;
     private boolean closed;
 
-    WebsiteDownloads(ComponentActivity activity, Consumer<String> message, Consumer<Boolean> changed) {
+    WebsiteDownloads(ComponentActivity activity, Consumer<String> message, Changes changed) {
         this.activity = activity;
         this.message = message;
         this.changed = changed;
         history = activity.getSharedPreferences("websiteDownloads", Activity.MODE_PRIVATE);
-        saveAs = activity.registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+        saveAs = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? null
+                : activity.registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
             Request download = pending;
             pending = null;
             if (download != null) {
@@ -82,6 +107,9 @@ final class WebsiteDownloads {
     void endPrivateSession() {
         privateSession = null;
         privateEntries.clear();
+        transfers.values().removeIf(transfer -> transfer.privateSession() != null);
+        if (lastFinished != null && lastFinished.privateSession() != null) lastFinished = null;
+        if (!closed) changed.update(false, false, null);
         if (pending != null && pending.privateSession() != null) discard(pending.body());
         waiting.removeIf(request -> {
             if (request.privateSession() == null) return false;
@@ -94,16 +122,16 @@ final class WebsiteDownloads {
         return !closed && (id == null || Objects.equals(id, privateSession));
     }
 
-    void resume() {
+    void resumePicker() {
         resumed = true;
         showNextPicker();
     }
 
-    void pause() {
+    void pausePicker() {
         resumed = false;
     }
 
-    void save(WebResponse response, String privateSession) {
+    void save(WebResponse response, String privateSession, PointF origin) {
         if (response.body == null) return;
         String mime = response.headers.get("Content-Type");
         mime = mime == null ? "application/octet-stream" : mime.split(";", 2)[0].trim();
@@ -114,7 +142,7 @@ final class WebsiteDownloads {
             String length = response.headers.get("Content-Length");
             if (length != null && response.headers.get("Content-Encoding") == null) size = Long.parseLong(length);
         } catch (NumberFormatException ignored) {}
-        enqueue(new Request(response.body, filename, mime, size, privateSession));
+        enqueue(new Request(response.body, filename, mime, size, privateSession, origin));
     }
 
     static boolean canSaveImage(String url) {
@@ -131,7 +159,7 @@ final class WebsiteDownloads {
             String type = response.headers.get("Content-Type");
             if (response.statusCode >= 200 && response.statusCode < 300 && type != null
                     && type.toLowerCase(java.util.Locale.ROOT).startsWith("image/")) {
-                save(response, privateSession);
+                save(response, privateSession, null);
             } else {
                 discard(response);
                 if (sessionActive(privateSession)) message.accept("Could not save this image");
@@ -146,8 +174,12 @@ final class WebsiteDownloads {
             discard(request.body());
             return;
         }
-        waiting.addLast(request);
-        showNextPicker();
+        if (saveAs == null) {
+            start(request, null, 0);
+        } else {
+            waiting.addLast(request);
+            showNextPicker();
+        }
     }
 
     private void showNextPicker() {
@@ -170,17 +202,18 @@ final class WebsiteDownloads {
                 request.name(), request.mime(), target, DOWNLOADING);
         if (request.privateSession() == null) {
             int access = grants & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-            if (access != 0) {
+            if (target != null && access != 0) {
                 try {
                     activity.getContentResolver().takePersistableUriPermission(target, access);
                 } catch (SecurityException ignored) {}
             }
             progress.put(entry.id(), DOWNLOADING);
-            store(entry, DOWNLOADING);
+            store(entry);
         } else privateEntries.put(entry.id(), entry);
-        changed.accept(true);
-        message.accept("Downloading " + entry.name());
-        new Thread(() -> write(request, entry), "Zen website download").start();
+        transfers.put(entry.id(), new Transfer(entry.id(), request.privateSession(), 0, request.size(),
+                TransferState.ACTIVE));
+        changed.update(true, true, request.origin());
+        new Thread(() -> write(request, entry), "Serene website download").start();
     }
 
     List<Entry> entries() {
@@ -192,11 +225,17 @@ final class WebsiteDownloads {
                 String status = row.getString(4);
                 if (DOWNLOADING.equals(status)) status = progress.getOrDefault(id, "Download interrupted");
                 entries.add(new Entry(id, row.getLong(0), row.getString(1), row.getString(2),
-                        Uri.parse(row.getString(3)), status));
+                        row.isNull(3) ? null : Uri.parse(row.getString(3)), status));
             } catch (JSONException ignored) {}
         });
         entries.sort(Comparator.comparingLong(Entry::started).reversed());
         return entries;
+    }
+
+    Transfer transfer() {
+        Transfer visible = lastFinished;
+        for (Transfer active : transfers.values()) visible = active;
+        return visible;
     }
 
     void open(Entry entry) {
@@ -209,11 +248,14 @@ final class WebsiteDownloads {
     }
 
     void viewInFiles(Entry entry) {
+        Uri location = MediaStore.AUTHORITY.equals(entry.uri().getAuthority())
+                ? DocumentsContract.buildRootUri("com.android.providers.downloads.documents", "downloads")
+                : entry.uri();
         try {
             activity.startActivity(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                     .addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("*/*")
-                    .putExtra(DocumentsContract.EXTRA_INITIAL_URI, entry.uri()));
+                    .putExtra(DocumentsContract.EXTRA_INITIAL_URI, location));
         } catch (ActivityNotFoundException | SecurityException unavailable) {
             message.accept("Could not open Files");
         }
@@ -223,7 +265,10 @@ final class WebsiteDownloads {
         new Thread(() -> {
             boolean deleted;
             try {
-                deleted = DocumentsContract.deleteDocument(activity.getContentResolver(), entry.uri());
+                var resolver = activity.getContentResolver();
+                deleted = MediaStore.AUTHORITY.equals(entry.uri().getAuthority())
+                        ? resolver.delete(entry.uri(), null, null) > 0
+                        : DocumentsContract.deleteDocument(resolver, entry.uri());
             } catch (IOException | SecurityException | IllegalArgumentException | UnsupportedOperationException failure) {
                 deleted = false;
             }
@@ -234,15 +279,15 @@ final class WebsiteDownloads {
                     history.edit().remove(entry.id()).apply();
                 }
                 if (closed) return;
-                if (success) changed.accept(true);
+                if (success) changed.update(true, false, null);
                 message.accept(success ? "Download deleted" : "Could not delete file. Try deleting it in Files.");
             });
-        }, "Zen delete download").start();
+        }, "Serene delete download").start();
     }
 
     void close() {
         closed = true;
-        pause();
+        pausePicker();
         if (pending != null) discard(pending.body());
         pending = null;
         while (!waiting.isEmpty()) discard(waiting.removeFirst().body());
@@ -257,47 +302,85 @@ final class WebsiteDownloads {
         try { body.close(); } catch (IOException ignored) {}
     }
 
-    private void store(Entry entry, String status) {
+    private void store(Entry entry) {
         JSONArray row = new JSONArray().put(entry.started()).put(entry.name()).put(entry.mime())
-                .put(entry.uri().toString()).put(status);
+                .put(entry.uri() == null ? JSONObject.NULL : entry.uri().toString()).put(entry.status());
         history.edit().putString(entry.id(), row.toString()).apply();
     }
 
     private void write(Request request, Entry entry) {
-        String status;
-        try (InputStream input = request.body();
-             var output = activity.getContentResolver().openOutputStream(entry.uri(), "wt")) {
-            if (output == null) throw new IOException("Unable to open destination");
-            byte[] buffer = new byte[16384];
-            long downloaded = 0;
-            long updated = android.os.SystemClock.elapsedRealtime();
-            int count;
-            while ((count = input.read(buffer)) != -1) {
-                output.write(buffer, 0, count);
-                downloaded += count;
-                long now = android.os.SystemClock.elapsedRealtime();
-                if (now - updated >= 500) {
-                    reportProgress(request, entry, downloaded);
-                    updated = now;
+        var resolver = activity.getContentResolver();
+        Uri target = entry.uri();
+        boolean automatic = target == null;
+        String name = entry.name();
+        String status = FAILED;
+        try {
+            try (InputStream input = request.body()) {
+                if (target == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    var values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                    values.put(MediaStore.Downloads.MIME_TYPE, entry.mime());
+                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/");
+                    values.put(MediaStore.Downloads.IS_PENDING, 1);
+                    target = resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
+                    if (target == null) throw new IOException("Unable to create download");
+                }
+                try (var output = resolver.openOutputStream(target, "wt")) {
+                    if (output == null) throw new IOException("Unable to open destination");
+                    byte[] buffer = new byte[16384];
+                    long downloaded = 0;
+                    long updated = android.os.SystemClock.elapsedRealtime();
+                    int count;
+                    while ((count = input.read(buffer)) != -1) {
+                        output.write(buffer, 0, count);
+                        downloaded += count;
+                        long now = android.os.SystemClock.elapsedRealtime();
+                        if (now - updated >= 500) {
+                            reportProgress(request, entry, downloaded);
+                            updated = now;
+                        }
+                    }
                 }
             }
+            if (automatic) {
+                var values = new ContentValues();
+                values.put(MediaStore.Downloads.IS_PENDING, 0);
+                if (resolver.update(target, values, null, null) == 0) throw new IOException("Unable to publish download");
+                name = savedName(target, name);
+            }
             status = SAVED;
-        } catch (IOException | SecurityException failure) {
-            status = FAILED;
+        } catch (IOException | SecurityException | IllegalArgumentException | UnsupportedOperationException failure) {
+            if (automatic && target != null) {
+                try {
+                    resolver.delete(target, null, null);
+                } catch (SecurityException | IllegalArgumentException | UnsupportedOperationException ignored) {}
+                target = null;
+            }
         }
-        String result = status;
+        Entry result = new Entry(entry.id(), entry.started(), name, entry.mime(), target, status);
         activity.runOnUiThread(() -> {
             if (request.privateSession() == null) {
                 progress.remove(entry.id());
-                store(entry, result);
+                store(result);
             } else if (sessionActive(request.privateSession())) {
-                updatePrivateEntry(entry, result);
+                privateEntries.put(result.id(), result);
             }
             if (sessionActive(request.privateSession())) {
-                changed.accept(true);
-                message.accept(SAVED.equals(result) ? "Download saved" : "Could not save download");
+                transfers.remove(result.id());
+                lastFinished = new Transfer(result.id(), request.privateSession(), 0, request.size(),
+                        result.complete() ? TransferState.SAVED : TransferState.FAILED);
+                changed.update(true, false, null);
+                message.accept(result.complete() ? "Download saved" : "Could not save download");
             }
         });
+    }
+
+    private String savedName(Uri target, String fallback) {
+        try (var row = activity.getContentResolver().query(target,
+                new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (row != null && row.moveToFirst() && !row.isNull(0)) return row.getString(0);
+        } catch (SecurityException | IllegalArgumentException | UnsupportedOperationException ignored) {}
+        return fallback;
     }
 
     private void reportProgress(Request request, Entry entry, long downloaded) {
@@ -308,7 +391,9 @@ final class WebsiteDownloads {
             String status = DOWNLOADING + " · " + bytes + total;
             if (request.privateSession() == null) progress.put(entry.id(), status);
             else updatePrivateEntry(entry, status);
-            changed.accept(false);
+            transfers.put(entry.id(), new Transfer(entry.id(), request.privateSession(), downloaded, request.size(),
+                    TransferState.ACTIVE));
+            changed.update(false, false, null);
         });
     }
 

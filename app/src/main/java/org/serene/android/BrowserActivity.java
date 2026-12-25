@@ -23,6 +23,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PointF;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.hardware.biometrics.BiometricManager;
@@ -101,6 +102,8 @@ import java.util.function.Consumer;
 public final class BrowserActivity extends ComponentActivity {
     private static final String BLANK = "about:blank";
     private static final String VISIBLE_TAB_STATE = "visibleTab";
+    private static final String EXTERNAL_TAB_STATE = "externalTab";
+    private static final String COMPACT_PAGE_STATE = "compactPage";
     private static final int TABLET_REFRESH_TRAVEL_DP = 44;
     private static final int SEARCH_FIELD_HEIGHT = 46;
     private static GeckoRuntime runtime;
@@ -157,6 +160,7 @@ public final class BrowserActivity extends ComponentActivity {
         Integer siteColor;
         boolean canGoBack;
         boolean canGoForward;
+        PointF downloadOrigin;
         TabOpener opener;
         GeckoSession.SessionState sessionState;
         WebsiteApp installableApp;
@@ -228,6 +232,10 @@ public final class BrowserActivity extends ComponentActivity {
     private FrameLayout browserFrame;
     private LinearLayout root;
     private PageToolbar toolbar;
+    private LinearLayout compactControls;
+    private ImageView compactGlobe;
+    private TextView compactSite;
+    private TextView compactOpen;
     private LinearLayout chromePage;
     private boolean homeSyncRefreshing;
     private FrameLayout updateArea;
@@ -281,6 +289,12 @@ public final class BrowserActivity extends ComponentActivity {
     private LoginPrompts formPrompts;
     private WebsitePermissions websitePermissions;
     private WebsiteDownloads websiteDownloads;
+    private DownloadIndicator downloadIndicator;
+    private FrameLayout downloadShortcut;
+    private WebsiteDownloads.Transfer displayedDownload;
+    private final Runnable hideDownload = () -> setDownloadVisible(false, false);
+    private String externalTabId;
+    private boolean compactExternal;
     private Screen libraryBack;
     private Consumer<Boolean> pendingPasswordUnlock;
     private int passwordRevealGeneration;
@@ -416,6 +430,20 @@ public final class BrowserActivity extends ComponentActivity {
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         refreshParams.topMargin = ui.dp(4);
         content.addView(hiddenSidebarRefresh, refreshParams);
+        downloadShortcut = new FrameLayout(this);
+        downloadShortcut.setVisibility(View.GONE);
+        downloadShortcut.setElevation(ui.dp(10));
+        downloadShortcut.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View view, android.graphics.Outline outline) {
+                outline.setOval(0, 0, view.getWidth(), view.getHeight());
+            }
+        });
+        downloadShortcut.setClipToOutline(true);
+        content.addView(downloadShortcut, new FrameLayout.LayoutParams(ui.dp(46), ui.dp(46),
+                Gravity.BOTTOM | Gravity.END));
+        downloadIndicator = new DownloadIndicator(this, ui, this::openDownloads);
+        downloadIndicator.setVisibility(View.GONE);
+        downloadShortcut.addView(downloadIndicator, new FrameLayout.LayoutParams(-1, -1));
         updateArea = new FrameLayout(this);
         updates = new AppUpdates(this, ui, updateArea);
         browserFrame = new FrameLayout(this);
@@ -443,7 +471,9 @@ public final class BrowserActivity extends ComponentActivity {
         }, error -> android.util.Log.w("SereneBrowser", "Could not enable routing for page links", error));
         restoreSpace();
         Tab tab = current();
+        if (state != null) externalTabId = state.getString(EXTERNAL_TAB_STATE);
         boolean returnToPage = state != null && tab.id.equals(state.getString(VISIBLE_TAB_STATE));
+        compactExternal = returnToPage && state.getBoolean(COMPACT_PAGE_STATE);
         show((returnToPage || prefs.choice("startup") == 1) && !BLANK.equals(tab.url)
                 ? Screen.PAGE : Screen.SPACE);
         if (state == null) openExternal(getIntent());
@@ -632,6 +662,39 @@ public final class BrowserActivity extends ComponentActivity {
         pageMenu = ui.icon(R.drawable.ic_menu, TEXT, "Page menu", this::showPageMenu);
         toolbar.addView(pageMenu, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
 
+        compactControls = ui.row();
+        compactControls.setVisibility(View.GONE);
+        toolbar.addView(compactControls, new LinearLayout.LayoutParams(0, -1, 1));
+        compactControls.addView(ui.icon(R.drawable.ic_close, TEXT, "Close", this::leaveBrowserTask),
+                square(48));
+        compactGlobe = ui.icon(R.drawable.ic_globe, MUTED, null, null);
+        compactControls.addView(compactGlobe, square(25));
+        compactSite = ui.title("", 14);
+        compactSite.setSingleLine(true);
+        compactSite.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        compactSite.setTextDirection(View.TEXT_DIRECTION_LTR);
+        compactSite.setPaddingRelative(ui.dp(3), 0, ui.dp(9), 0);
+        compactControls.addView(compactSite, new LinearLayout.LayoutParams(0, -2, 1));
+
+        compactOpen = ui.title("Open in Serene", 13);
+        compactOpen.setGravity(Gravity.CENTER);
+        compactOpen.setSingleLine(true);
+        compactOpen.setEllipsize(TextUtils.TruncateAt.END);
+        compactOpen.setMaxWidth(ui.dp(152));
+        compactOpen.setPaddingRelative(ui.dp(10), 0, ui.dp(14), 0);
+        compactOpen.setTooltipText("Open in Serene");
+        ui.action(compactOpen, Color.TRANSPARENT, 22, this::expandExternalPage);
+        compactControls.addView(compactOpen, new LinearLayout.LayoutParams(-2, ui.dp(44)));
+    }
+
+    private boolean compactPage() {
+        return screen == Screen.PAGE && compactExternal;
+    }
+
+    private void expandExternalPage() {
+        compactExternal = false;
+        externalTabId = current().id;
+        show(Screen.PAGE);
     }
 
     private void positionBar(Screen next) {
@@ -642,6 +705,8 @@ public final class BrowserActivity extends ComponentActivity {
         barDismissed = false;
         toolbarScroll.startTouch(current() == null ? 0 : current().scrollY);
         boolean page = next == Screen.PAGE;
+        boolean compact = page && compactExternal;
+        if (!compact) reserveCompactToolbar(false, 0);
         boolean inSidebar = workspaceSidebarWidth() > 0;
         if ((!inSidebar || toolbar.getParent() != sidebarAddress) && toolbar.getParent() instanceof ViewGroup parent) {
             parent.removeView(toolbar);
@@ -652,10 +717,20 @@ public final class BrowserActivity extends ComponentActivity {
                 && !standalone && (page || next == Screen.SPACE);
         toolbar.setVisibility(!showToolbar ? View.GONE : findBar == null ? View.VISIBLE
                 : inSidebar ? View.INVISIBLE : View.GONE);
-        pageMenu.setVisibility(page ? View.VISIBLE : View.GONE);
+        field.setVisibility(compact ? View.GONE : View.VISIBLE);
+        compactControls.setVisibility(compact ? View.VISIBLE : View.GONE);
+        pageMenu.setVisibility(page && !compact ? View.VISIBLE : View.GONE);
+        if (compact) {
+            compactGlobe.setColorFilter(ui.resolve(MUTED));
+            compactSite.setTextColor(ui.resolve(TEXT));
+            compactOpen.setTextColor(accent());
+        }
+        downloadShortcut.setBackground(backdrop());
+        placeDownloadIndicator();
+        updateArea.setVisibility(fullscreenSession == null && !compact ? View.VISIBLE : View.GONE);
         toolbar.setElevation(page && !inSidebar ? ui.dp(9) : 0);
         toolbar.setClickable(page && !inSidebar);
-        toolbar.setSwipeEnabled(page && !inSidebar);
+        toolbar.setSwipeEnabled(page && !inSidebar && !compact);
         searchLoadOutline.setSyncPullProgress(inSidebar && homeSyncRefreshing ? 1 : 0);
         if (inSidebar) {
             toolbar.setPill(null, searchLoadOutline, Color.TRANSPARENT, 0);
@@ -665,11 +740,12 @@ public final class BrowserActivity extends ComponentActivity {
                 sidebarAddress.addView(toolbar, new FrameLayout.LayoutParams(-1, ui.dp(48)));
             }
             positionUpdateBubble(0);
+            positionDownloadShortcut(true, ui.dp(12));
             return;
         }
         if (page) {
             toolbar.setPill(null, searchLoadOutline, ui.resolve(LINE), ui.dp(1));
-            toolbar.setPadding(ui.dp(10), 0, ui.dp(3), 0);
+            toolbar.setPadding(ui.dp(compact ? 1 : 10), 0, ui.dp(compact ? 6 : 3), 0);
             toolbar.setBackground(backdrop());
             FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-1, ui.dp(56),
                     (top ? Gravity.TOP : Gravity.BOTTOM) | Gravity.CENTER_HORIZONTAL);
@@ -696,12 +772,25 @@ public final class BrowserActivity extends ComponentActivity {
         int available = content.getWidth() - 2 * margin;
         int width = landscape && available > 0 ? Math.min(ui.dp(520), available) : -1;
         boolean bottom = (params.gravity & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.BOTTOM;
+        reserveCompactToolbar(bottom, compactPage() && toolbar.getVisibility() == View.VISIBLE
+                ? height + 2 * margin : 0);
+        positionDownloadShortcut(bottom, height + 2 * margin);
         positionUpdateBubble(bottom ? height + margin : 0);
         if (params.width == width && params.height == height && params.topMargin == margin) return;
         params.width = width;
         params.height = height;
         params.setMargins(margin, margin, margin, margin);
         toolbar.setLayoutParams(params);
+    }
+
+    private void reserveCompactToolbar(boolean bottom, int height) {
+        var viewport = (FrameLayout.LayoutParams) panes.getLayoutParams();
+        int top = bottom ? 0 : height;
+        int bottomMargin = bottom ? height : 0;
+        if (viewport.topMargin == top && viewport.bottomMargin == bottomMargin) return;
+        viewport.topMargin = top;
+        viewport.bottomMargin = bottomMargin;
+        panes.setLayoutParams(viewport);
     }
 
     private void positionUpdateBubble(int toolbarClearance) {
@@ -756,7 +845,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void setBarHidden(boolean hidden, boolean animate) {
-        if (screen != Screen.PAGE || toolbar.getParent() == sidebarAddress
+        if (screen != Screen.PAGE || compactPage() || toolbar.getParent() == sidebarAddress
                 || fullscreenSession != null || findBar != null || current().standalone()
                 || hidden == barHidden) return;
         boolean top = prefs.choice("toolbar") == 1;
@@ -805,7 +894,9 @@ public final class BrowserActivity extends ComponentActivity {
         }
         toolbar.setVisibility(fullscreen || (screen == Screen.PAGE && current() != null && current().standalone())
                 ? View.GONE : barDismissed ? View.INVISIBLE : View.VISIBLE);
-        updateArea.setVisibility(fullscreen ? View.GONE : View.VISIBLE);
+        updateArea.setVisibility(fullscreen || compactPage() ? View.GONE : View.VISIBLE);
+        placeDownloadIndicator();
+        sizePageBar();
         root.requestApplyInsets();
         updateWorkspaceSidebar();
         scheduleSiteColor();
@@ -859,6 +950,13 @@ public final class BrowserActivity extends ComponentActivity {
 
     @Override protected void onNewIntent(android.content.Intent intent) {
         super.onNewIntent(intent);
+        if (Intent.ACTION_MAIN.equals(intent.getAction())) {
+            externalTabId = null;
+            if (compactExternal) {
+                compactExternal = false;
+                show(screen);
+            }
+        }
         openExternal(intent);
     }
 
@@ -869,17 +967,20 @@ public final class BrowserActivity extends ComponentActivity {
         hideKeyboard();
         WebsiteApp launched = view && privateSpace == null ? WebsiteApp.fromShortcut(this, intent) : null;
         Space route = launched == null ? routingTarget(link, true) : null;
+        Space destination = route == null ? currentSpace() : route;
+        if (spaceLocks.requiresUnlock(destination)) {
+            unlockSpace(destination, () -> openExternal(intent));
+            return;
+        }
+        compactExternal = view && launched == null;
         if (route != null) {
             openRoutedTab(route, link, route.containerId);
-            return;
+        } else {
+            openTab(link, destination.containerId);
+            current().launchedApp = launched;
+            show(Screen.PAGE);
         }
-        if (spaceLocks.requiresUnlock(currentSpace())) {
-            unlockSpace(currentSpace(), () -> openExternal(intent));
-            return;
-        }
-        openTab(link, currentSpace().containerId);
-        current().launchedApp = launched;
-        show(Screen.PAGE);
+        externalTabId = compactExternal ? current().id : null;
     }
 
     static String sharedWebLink(Intent intent) {
@@ -1035,8 +1136,12 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private void openRoutedTab(Space space, String url, String container) {
+        openRoutedTab(space, url, container, null);
+    }
+
+    private void openRoutedTab(Space space, String url, String container, PointF downloadOrigin) {
         if (spaceLocks.requiresUnlock(space)) {
-            unlockSpace(space, () -> openRoutedTab(space, url, container));
+            unlockSpace(space, () -> openRoutedTab(space, url, container, downloadOrigin));
             return;
         }
         boolean switched = space != store.active;
@@ -1045,6 +1150,7 @@ public final class BrowserActivity extends ComponentActivity {
             store.active = space;
         }
         openTab(url, container);
+        current().downloadOrigin = downloadOrigin;
         snapshotTabs();
         show(Screen.PAGE);
         if (switched) toast("New tab opened in " + space.name);
@@ -1112,7 +1218,8 @@ public final class BrowserActivity extends ComponentActivity {
                             throw new IllegalStateException(failure);
                         }
                         if (glance) showLinkPreview(tab, url);
-                        else if (routed) openRoutedTab(target, url, routeContainer(target, tab.containerId));
+                        else if (routed) openRoutedTab(target, url, routeContainer(target, tab.containerId),
+                                browser.takeRecentTap(session));
                     }
                 });
                 updateRoutingPort(port, connection);
@@ -1187,8 +1294,11 @@ public final class BrowserActivity extends ComponentActivity {
         session.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
             @Override public GeckoResult<AllowOrDeny> onLoadRequest(
                     GeckoSession session, LoadRequest request) {
-                if (activeWebsiteSession() != session || linkPreview != null || request.isDirectNavigation
-                        || (!request.hasUserGesture && !request.isRedirect)) return null;
+                if (activeWebsiteSession() != session || linkPreview != null || request.isDirectNavigation) return null;
+                if (!request.isRedirect) {
+                    tab.downloadOrigin = request.hasUserGesture ? browser.takeRecentTap(session) : null;
+                }
+                if (!request.hasUserGesture && !request.isRedirect) return null;
                 ExternalAppLink link = ExternalAppLink.parse(request.uri);
                 if (link == null) return null;
                 if (link.webLink()) {
@@ -1254,6 +1364,7 @@ public final class BrowserActivity extends ComponentActivity {
                 SpaceTabs destinationTabs = restoreRoutingDestination(destination);
                 Tab child = createTab(destination, startsBlank ? BLANK : uri, context);
                 child.opener = new TabOpener(space.id, tab.id);
+                if (foregroundTab) child.downloadOrigin = browser.takeRecentTap(session);
                 destinationTabs.tabs.add(child);
                 if (foregroundTab) {
                     closeFinder();
@@ -1316,6 +1427,7 @@ public final class BrowserActivity extends ComponentActivity {
                 }
                 if (current() == tab) updateSearchLoadOutline();
                 if (success) {
+                    tab.downloadOrigin = null;
                     tab.hasPainted = true;
                     if (current() == tab) scheduleSiteColor();
                 }
@@ -1334,7 +1446,11 @@ public final class BrowserActivity extends ComponentActivity {
 
             @Override public void onExternalResponse(GeckoSession session, org.mozilla.geckoview.WebResponse response) {
                 if (owner.tabs.contains(tab) && sessions.get(space.id) == owner) {
-                    websiteDownloads.save(response, session.getSettings().getUsePrivateMode() ? tab.containerId : null);
+                    PointF origin = tab.downloadOrigin;
+                    tab.downloadOrigin = null;
+                    if (origin == null) origin = browser.takeRecentTap(session);
+                    websiteDownloads.save(response, session.getSettings().getUsePrivateMode() ? tab.containerId : null,
+                            origin);
                 } else WebsiteDownloads.discard(response);
             }
 
@@ -1606,7 +1722,7 @@ public final class BrowserActivity extends ComponentActivity {
             return;
         }
         Tab active = current();
-        TabSplit split = showSplit && fullscreenSession == null ? splitFor(active) : null;
+        TabSplit split = showSplit && fullscreenSession == null && !compactPage() ? splitFor(active) : null;
         Tab first = split == null ? active : findTab(split.first());
         Tab second = split == null ? null : findTab(split.second());
         if (first == null || second == null || !first.session.isOpen() && first == active
@@ -1791,7 +1907,13 @@ public final class BrowserActivity extends ComponentActivity {
         Tab tab = current();
         if (tab == null) return;
         String value = screen == Screen.SPACE || BLANK.equals(tab.url) ? "" : tab.url;
-        String host = Uri.parse(value).getHost();
+        Uri uri = Uri.parse(value);
+        String host = uri.getHost();
+        if (compactPage()) {
+            String scheme = "http".equalsIgnoreCase(uri.getScheme()) ? "http://" : "";
+            String port = uri.getPort() < 0 ? "" : ":" + uri.getPort();
+            compactSite.setText(host == null ? compactDownloadStatus() : scheme + host + port);
+        }
         address.setText(prefs.enabled("fullUrl", false) || address.hasFocus() || host == null || value.startsWith("http://") ? value : host);
         if (address.hasFocus()) address.selectAll();
     }
@@ -1935,7 +2057,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     @Override protected void onPause() {
         resumed = false;
-        websiteDownloads.pause();
+        websiteDownloads.pausePicker();
         passwordRevealGeneration++;
         if (screen == Screen.PASSWORDS) dismissSheet();
         super.onPause();
@@ -1944,7 +2066,8 @@ public final class BrowserActivity extends ComponentActivity {
     @Override protected void onPostResume() {
         super.onPostResume();
         resumed = true;
-        websiteDownloads.resume();
+        websiteDownloads.resumePicker();
+        if (!compactExternal && compactControls.getVisibility() == View.VISIBLE) show(screen);
         restoreVisiblePage();
         checkResumedSurface(firstPane);
         checkResumedSurface(secondPane);
@@ -1969,9 +2092,11 @@ public final class BrowserActivity extends ComponentActivity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        if (privateSpace == null) state.putString(EXTERNAL_TAB_STATE, externalTabId);
         Tab tab = current();
         if (screen == Screen.PAGE && privateSpace == null && tab != null && isWebUrl(tab.url)) {
             state.putString(VISIBLE_TAB_STATE, tab.id);
+            state.putBoolean(COMPACT_PAGE_STATE, compactExternal);
         }
     }
 
@@ -2088,7 +2213,7 @@ public final class BrowserActivity extends ComponentActivity {
         if (tabDrag != null) finishTabDrag(null);
         if (pageMorph != null) pageMorph.cancel();
         if (searchBarMorph != null) searchBarMorph.cancel();
-        boolean morphSearchBar = (screen == Screen.PAGE && next == Screen.SPACE
+        boolean morphSearchBar = !compactExternal && (screen == Screen.PAGE && next == Screen.SPACE
                 || screen == Screen.SPACE && next == Screen.PAGE) && workspaceSidebarWidth() == 0
                 && ValueAnimator.areAnimatorsEnabled();
         SearchBarFrame searchStart = morphSearchBar ? captureSearchBar() : null;
@@ -2234,7 +2359,7 @@ public final class BrowserActivity extends ComponentActivity {
     }
 
     private int workspaceSidebarWidth() {
-        if (screen != Screen.SPACE && screen != Screen.PAGE || fullscreenSession != null
+        if (screen != Screen.SPACE && screen != Screen.PAGE || compactPage() || fullscreenSession != null
                 || spaceLocks.requiresUnlock(currentSpace())
                 || screen == Screen.PAGE && (current() == null || current().standalone())) return 0;
         Configuration config = getResources().getConfiguration();
@@ -2476,7 +2601,7 @@ public final class BrowserActivity extends ComponentActivity {
         }
         boolean docked = presentation == WorkspaceSidebar.Presentation.DOCKED;
         boolean floating = presentation == WorkspaceSidebar.Presentation.FLOATING;
-        spaceButton.setVisibility(screen == Screen.PAGE && width == 0 ? View.VISIBLE : View.GONE);
+        spaceButton.setVisibility(screen == Screen.PAGE && !compactPage() && width == 0 ? View.VISIBLE : View.GONE);
         liveFolderViews.clear();
         if (screen == Screen.SPACE) chromePage.removeAllViews();
         if (width == 0 || presentation == WorkspaceSidebar.Presentation.HIDDEN) {
@@ -5481,7 +5606,7 @@ public final class BrowserActivity extends ComponentActivity {
             consumedShortcut = KeyEvent.KEYCODE_UNKNOWN;
             return true;
         }
-        if (event.getAction() == KeyEvent.ACTION_DOWN && (screen == Screen.PAGE || screen == Screen.SPACE)
+        if (event.getAction() == KeyEvent.ACTION_DOWN && !compactPage() && (screen == Screen.PAGE || screen == Screen.SPACE)
                 && foreground && fullscreenSession == null && linkPreview == null && sheet == null) {
             var action = hardwareShortcuts.action(HardwareShortcuts.Chord.from(event));
             if (action != null && (event.getRepeatCount() == 0 ? runHardwareShortcut(action)
@@ -5709,13 +5834,123 @@ public final class BrowserActivity extends ComponentActivity {
                 }).cancelButton("Cancel").show();
     }
 
-    private void updateDownloads(boolean rebuild) {
+    private void updateDownloads(boolean rebuild, boolean downloadStarted, PointF origin) {
+        updateDownloadIndicator(downloadStarted, origin);
         if (screen != Screen.DOWNLOADS || isDestroyed()) return;
         if (rebuild) show(Screen.DOWNLOADS);
         else for (WebsiteDownloads.Entry entry : websiteDownloads.entries()) {
             TextView status = downloadStatuses.get(entry.id());
             if (status != null) status.setText(entry.status());
         }
+    }
+
+    private CharSequence compactDownloadStatus() {
+        if (displayedDownload == null || downloadIndicator.getVisibility() != View.VISIBLE) return "";
+        return switch (displayedDownload.state()) {
+            case ACTIVE -> "Downloading";
+            case SAVED -> "Download saved";
+            case FAILED -> "Download failed";
+        };
+    }
+
+    private void updateDownloadIndicator(boolean started, PointF origin) {
+        if (downloadIndicator == null || isDestroyed()) return;
+        var transfer = websiteDownloads.transfer();
+        if (java.util.Objects.equals(transfer, displayedDownload)) return;
+        displayedDownload = transfer;
+        root.removeCallbacks(hideDownload);
+        if (transfer == null) {
+            setDownloadVisible(false, false);
+            return;
+        }
+        downloadIndicator.showTransfer(transfer);
+        setDownloadVisible(true, started);
+        if (started && foreground && screen == Screen.PAGE && ValueAnimator.areAnimatorsEnabled()) {
+            OneShotPreDrawListener.add(content, () -> animateDownloadToIndicator(origin));
+        }
+        if (transfer.state() != WebsiteDownloads.TransferState.ACTIVE) root.postDelayed(hideDownload, 3200);
+    }
+
+    private void setDownloadVisible(boolean visible, boolean animate) {
+        boolean changed = (downloadIndicator.getVisibility() == View.VISIBLE) != visible;
+        downloadIndicator.setVisibility(visible ? View.VISIBLE : View.GONE);
+        placeDownloadIndicator();
+        if (changed && visible && animate && foreground && downloadShortcut.isShown()
+                && ValueAnimator.areAnimatorsEnabled()) {
+            downloadShortcut.setScaleX(.7f);
+            downloadShortcut.setScaleY(.7f);
+            downloadShortcut.setAlpha(.5f);
+            downloadShortcut.animate().scaleX(1).scaleY(1).alpha(1).setDuration(240).start();
+        }
+        if (compactPage()) updateToolbar();
+    }
+
+    private void placeDownloadIndicator() {
+        boolean visible = downloadIndicator.getVisibility() == View.VISIBLE;
+        downloadIndicator.theme(accent());
+        downloadShortcut.setVisibility(screen == Screen.PAGE && fullscreenSession == null && visible
+                ? View.VISIBLE : View.GONE);
+    }
+
+    private void positionDownloadShortcut(boolean bottom, int clearance) {
+        var params = (FrameLayout.LayoutParams) downloadShortcut.getLayoutParams();
+        int gravity = (bottom ? Gravity.BOTTOM : Gravity.TOP) | Gravity.END;
+        int top = bottom ? 0 : clearance;
+        int bottomMargin = bottom ? clearance : 0;
+        if (params.gravity == gravity && params.topMargin == top && params.bottomMargin == bottomMargin
+                && params.getMarginEnd() == ui.dp(16)) return;
+        params.gravity = gravity;
+        params.topMargin = top;
+        params.bottomMargin = bottomMargin;
+        params.setMarginEnd(ui.dp(16));
+        downloadShortcut.setLayoutParams(params);
+    }
+
+    private void animateDownloadToIndicator(PointF tap) {
+        if (!foreground || screen != Screen.PAGE || !downloadIndicator.isShown()) return;
+        var paper = ui.icon(R.drawable.ic_downloads, accent(), null, null);
+        paper.setBackground(backdrop());
+        paper.setOutlineProvider(downloadShortcut.getOutlineProvider());
+        paper.setClipToOutline(true);
+        paper.setElevation(ui.dp(12));
+        int size = ui.dp(42);
+        content.addView(paper, new FrameLayout.LayoutParams(size, size, Gravity.TOP | Gravity.LEFT));
+        int[] origin = new int[2];
+        int[] target = new int[2];
+        content.getLocationOnScreen(origin);
+        toolbar.getLocationOnScreen(target);
+        float startX = (tap == null ? target[0] + toolbar.getWidth() * .72f : tap.x) - origin[0] - size / 2f;
+        float startY = (tap == null ? target[1] + toolbar.getHeight() * .5f : tap.y) - origin[1] - size / 2f;
+        float lift = tap == null && startY < content.getHeight() / 2f ? ui.dp(55) : -ui.dp(55);
+        paper.setTranslationX(startX);
+        paper.setTranslationY(startY);
+        var flight = ValueAnimator.ofFloat(0f, 1f);
+        flight.setDuration(550);
+        flight.setInterpolator(new PathInterpolator(.42f, 0f, .52f, 1f));
+        flight.addUpdateListener(animation -> {
+            if (!foreground || !downloadIndicator.isShown()) {
+                animation.cancel();
+                return;
+            }
+            float t = (float) animation.getAnimatedValue();
+            content.getLocationOnScreen(origin);
+            downloadIndicator.getLocationOnScreen(target);
+            float arc = (float) Math.sin(Math.PI * t);
+            float x = target[0] - origin[0] + (downloadIndicator.getWidth() - size) * .5f;
+            float y = target[1] - origin[1] + (downloadIndicator.getHeight() - size) * .5f;
+            paper.setTranslationX(startX + t * (x - startX) + ui.dp(45) * arc);
+            paper.setTranslationY(startY + t * (y - startY) + lift * arc);
+            paper.setRotation(-18 * arc);
+            paper.setScaleX(1 - .52f * t);
+            paper.setScaleY(1 - .52f * t);
+            paper.setAlpha(Math.min(1, (1 - t) * 4));
+        });
+        flight.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                content.removeView(paper);
+            }
+        });
+        flight.start();
     }
 
     private void showRecentlyClosed(Space space) {
@@ -7574,14 +7809,22 @@ public final class BrowserActivity extends ComponentActivity {
                 if (privateSpace != null) {
                     ui.haptics.play(root);
                     leavePrivate();
-                } else if (!spaceLocks.requiresUnlock(currentSpace()) && !BLANK.equals(current().url)) show(Screen.PAGE);
-                else finish();
+                } else leaveBrowserTask();
             }
             case PAGE -> {
-                if (current().canGoBack) current().session.goBack();
-                else if (!returnToTabOpener(current())) show(Screen.SPACE);
+                Tab tab = current();
+                if (compactPage()) leaveBrowserTask();
+                else if (tab.canGoBack) tab.session.goBack();
+                else if (tab.id.equals(externalTabId)) leaveBrowserTask();
+                else if (!returnToTabOpener(tab)) show(Screen.SPACE);
             }
         }
+    }
+
+    private void leaveBrowserTask() {
+        compactExternal = false;
+        externalTabId = null;
+        if (!moveTaskToBack(false)) finish();
     }
 
     @Override protected void onDestroy() {
@@ -7592,6 +7835,8 @@ public final class BrowserActivity extends ComponentActivity {
         for (WebExtension.Port port : new ArrayList<>(routingPorts.keySet())) port.disconnect();
         routingPorts.clear();
         root.removeCallbacks(saveTabState);
+        root.removeCallbacks(hideDownload);
+        downloadShortcut.animate().cancel();
         browser.removeCallbacks(sampleSiteColor);
         updates.close();
         dismissLinkPreview();

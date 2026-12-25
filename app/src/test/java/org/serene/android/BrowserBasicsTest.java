@@ -13,7 +13,9 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Looper;
+import android.provider.MediaStore;
 import androidx.activity.ComponentActivity;
 
 import java.io.ByteArrayInputStream;
@@ -85,7 +87,13 @@ public class BrowserBasicsTest {
         assertEquals(state, restored.active.tabStates.get(open.id()));
     }
 
-    @Test public void deferredDownloadWritesAndOpensSavedDocument() throws Exception {
+    @Test
+    @Config(sdk = 28)
+    public void deferredDownloadWritesAndOpensSavedDocument() throws Exception {
+        checkDownload(null);
+    }
+
+    @Test public void downloadPublishesFileWithoutOpeningPicker() throws Exception {
         checkDownload(null);
     }
 
@@ -200,27 +208,32 @@ public class BrowserBasicsTest {
     private void checkDownload(String privateSession) throws Exception {
         try (var controller = Robolectric.buildActivity(ComponentActivity.class).create()) {
             var activity = controller.get();
-            var downloads = new WebsiteDownloads(activity, message -> {}, rebuild -> {});
+            var downloads = new WebsiteDownloads(activity, message -> {}, (rebuild, started, origin) -> {});
             controller.start().resume().visible();
             if (privateSession != null) downloads.beginPrivateSession(privateSession);
             var shadow = shadowOf(activity);
+            var resolver = shadowOf(activity.getContentResolver());
+            boolean direct = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
+            Uri target = direct ? Uri.withAppendedPath(
+                    MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), "1")
+                    : Uri.parse("content://example.test/document/1");
             byte[] content = {42, 43};
-            downloads.save(new WebResponse.Builder("https://example.test/document.txt")
-                    .header("Content-Type", "text/plain").body(new ByteArrayInputStream(content)).build(), privateSession);
-            assertNull(shadow.peekNextStartedActivityForResult());
-            downloads.resume();
-            var picker = shadow.getNextStartedActivityForResult();
-            assertNotNull(picker);
-            assertEquals(Intent.ACTION_CREATE_DOCUMENT, picker.intent.getAction());
-
-            Uri target = Uri.parse("content://example.test/document/1");
             var close = new CountDownLatch(1);
             var output = new ByteArrayOutputStream() {
                 @Override public void close() { close.countDown(); }
             };
-            shadowOf(activity.getContentResolver()).registerOutputStream(target, output);
-            activity.getActivityResultRegistry().dispatchResult(picker.requestCode, Activity.RESULT_OK,
-                    new Intent().setData(target));
+            resolver.registerOutputStream(target, output);
+            downloads.save(new WebResponse.Builder("https://example.test/document.txt")
+                    .header("Content-Type", "text/plain").body(new ByteArrayInputStream(content)).build(), privateSession, null);
+            assertNull(shadow.peekNextStartedActivityForResult());
+            if (!direct) {
+                downloads.resumePicker();
+                var picker = shadow.getNextStartedActivityForResult();
+                assertNotNull(picker);
+                assertEquals(Intent.ACTION_CREATE_DOCUMENT, picker.intent.getAction());
+                activity.getActivityResultRegistry().dispatchResult(picker.requestCode, Activity.RESULT_OK,
+                        new Intent().setData(target));
+            }
             assertTrue(close.await(3, TimeUnit.SECONDS));
             assertArrayEquals(content, output.toByteArray());
             for (int attempt = 0; attempt < 100 && !downloads.entries().get(0).complete(); attempt++) {
@@ -229,6 +242,14 @@ public class BrowserBasicsTest {
             }
             var saved = downloads.entries().get(0);
             assertTrue(saved.complete());
+            if (direct) {
+                var inserted = resolver.getInsertStatements().get(0).getContentValues();
+                assertEquals("Download/", inserted.getAsString(MediaStore.Downloads.RELATIVE_PATH));
+                assertEquals(Integer.valueOf(1), inserted.getAsInteger(MediaStore.Downloads.IS_PENDING));
+                var published = resolver.getUpdateStatements().get(0).getContentValues();
+                assertEquals(Integer.valueOf(0), published.getAsInteger(MediaStore.Downloads.IS_PENDING));
+                assertNull(shadow.peekNextStartedActivityForResult());
+            }
             downloads.open(saved);
             Intent opened = shadow.getNextStartedActivity();
             assertEquals(Intent.ACTION_VIEW, opened.getAction());

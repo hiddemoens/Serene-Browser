@@ -3,10 +3,13 @@ package org.serene.android;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.PointF;
+import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.TextureView;
 import android.view.ViewConfiguration;
 
+import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.GeckoView;
 import org.mozilla.geckoview.PanZoomController;
 
@@ -27,6 +30,11 @@ final class PageView extends GeckoView {
     private int gesture;
     private boolean eligible, pulling, waitingForToolbar, refreshTickPlayed;
     private boolean fullscreen;
+    private boolean trackingTap;
+    private float tapX, tapY;
+    private PointF lastTap;
+    private long lastTapTime;
+    private GeckoSession lastTapSession;
 
     PageView(Context context, SereneChrome ui, DoubleConsumer pullProgress,
              BooleanSupplier showToolbarForRefresh, BooleanSupplier canRefresh, Runnable refresh) {
@@ -121,6 +129,7 @@ final class PageView extends GeckoView {
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) {
+        trackTap(event);
         if (fullscreen) return super.onTouchEvent(event);
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
@@ -173,5 +182,39 @@ final class PageView extends GeckoView {
         }
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) resetPull();
         return super.onTouchEvent(event);
+    }
+
+    private void trackTap(MotionEvent event) {
+        float x = event.getRawX();
+        float y = event.getRawY();
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN -> {
+                trackingTap = true;
+                lastTap = null;
+                tapX = x;
+                tapY = y;
+            }
+            case MotionEvent.ACTION_MOVE -> {
+                if (Math.hypot(x - tapX, y - tapY) > slop) trackingTap = false;
+            }
+            case MotionEvent.ACTION_UP -> {
+                if (trackingTap && Math.hypot(x - tapX, y - tapY) <= slop
+                        && event.getEventTime() - event.getDownTime() < ViewConfiguration.getLongPressTimeout()) {
+                    lastTap = new PointF(x, y);
+                    lastTapTime = event.getEventTime();
+                    lastTapSession = getSession();
+                }
+                trackingTap = false;
+            }
+            default -> trackingTap = false;
+        }
+    }
+
+    PointF takeRecentTap(GeckoSession session) {
+        if (lastTapSession != session) return null;
+        PointF tap = SystemClock.uptimeMillis() - lastTapTime <= 1000 ? lastTap : null;
+        lastTap = null;
+        lastTapSession = null;
+        return tap;
     }
 }
