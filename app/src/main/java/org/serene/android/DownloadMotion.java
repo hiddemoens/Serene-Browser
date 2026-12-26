@@ -13,7 +13,7 @@ import android.widget.FrameLayout;
 final class DownloadMotion {
     private DownloadMotion() {}
 
-    static void fly(FrameLayout page, PageToolbar toolbar, View bubble, View icon, int size,
+    static void fly(FrameLayout page, PageToolbar toolbar, View target, View icon, int size,
                     PointF tap, SereneChrome ui, Runnable onLanding) {
         int[] pagePosition = new int[2];
         int[] destination = new int[2];
@@ -23,7 +23,9 @@ final class DownloadMotion {
                 - pagePosition[0] - size / 2f;
         float startY = (tap == null ? destination[1] + toolbar.getHeight() * .5f : tap.y)
                 - pagePosition[1] - size / 2f;
-        float direction = bubble.getX() + (bubble.getWidth() - size) / 2f < startX ? -1f : 1f;
+        target.getLocationOnScreen(destination);
+        float targetX = destination[0] - pagePosition[0] + (target.getWidth() - size) / 2f;
+        float direction = targetX < startX ? -1f : 1f;
         float lift = startY < ui.dp(92) ? 1f : -1f;
         float firstX = clamp(startX - direction * ui.dp(32), 0, page.getWidth() - size);
         float firstY = clamp(startY + lift * ui.dp(128), 0, page.getHeight() - size);
@@ -37,13 +39,15 @@ final class DownloadMotion {
         flight.setDuration(690);
         flight.setInterpolator(new PathInterpolator(.42f, .02f, .33f, 1f));
         flight.addUpdateListener(animation -> {
-            if (!bubble.isShown() || bubble.getWindowVisibility() != View.VISIBLE) {
+            if (!target.isShown() || target.getWindowVisibility() != View.VISIBLE) {
                 animation.cancel();
                 return;
             }
             float t = (float) animation.getAnimatedValue();
-            float endX = bubble.getX() + (bubble.getWidth() - size) / 2f;
-            float endY = bubble.getY() + (bubble.getHeight() - size) / 2f;
+            page.getLocationOnScreen(pagePosition);
+            target.getLocationOnScreen(destination);
+            float endX = destination[0] - pagePosition[0] + (target.getWidth() - size) / 2f;
+            float endY = destination[1] - pagePosition[1] + (target.getHeight() - size) / 2f;
             float secondX = clamp(endX + direction * ui.dp(78), 0, page.getWidth() - size);
             float secondY = clamp(endY + (endY >= startY ? -1f : 1f) * ui.dp(144),
                     0, page.getHeight() - size);
@@ -76,7 +80,9 @@ final class DownloadMotion {
         float radius = PillShape.radius(pill.width(), pill.height());
         float sinkX = toolbar.getX() + clamp(bubbleX - toolbar.getX(), pill.left + radius, pill.right - radius);
         float sinkY = toolbar.getY() + pill.exactCenterY();
-        float bounceDistance = Math.copySign(bubble.getHeight() * .14f, sinkY - bubbleY);
+        float distanceX = sinkX - bubbleX;
+        float distanceY = sinkY - bubbleY;
+        float bounce = bubble.getHeight() * .14f / Math.max(1f, (float) Math.hypot(distanceX, distanceY));
         float bounceEnd = .28f;
         var glide = new PathInterpolator(.32f, 0f, .22f, 1f);
 
@@ -99,8 +105,8 @@ final class DownloadMotion {
             float travel = glide.getInterpolation(Math.max(0f, (time - bounceEnd) / (1f - bounceEnd)));
             float lift = (.5f - .5f * (float) Math.cos(Math.PI * rise)) * (1f - travel);
             float scale = 1f + .05f * lift - .22f * travel;
-            bubble.setTranslationX(startX + (sinkX - bubbleX) * travel);
-            bubble.setTranslationY(startY + (sinkY - bubbleY) * travel - bounceDistance * lift);
+            bubble.setTranslationX(startX + distanceX * (travel - bounce * lift));
+            bubble.setTranslationY(startY + distanceY * (travel - bounce * lift));
             bubble.setScaleX(scale);
             bubble.setScaleY(scale);
         });

@@ -10,23 +10,30 @@ import android.view.Gravity;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 
+import java.util.Objects;
+
 final class DownloadIndicator extends FrameLayout {
     private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final ImageView icon;
     private final float inset;
+    private final float maximumRadius;
+    private final float transferIconScale;
     private WebsiteDownloads.Transfer transfer;
     private ValueAnimator progress;
     private float fraction;
     private int accent;
 
-    DownloadIndicator(Context context, SereneChrome ui, Runnable openDownloads) {
+    DownloadIndicator(Context context, SereneChrome ui, boolean inSidebar, Runnable openDownloads) {
         super(context);
         inset = ui.dp(3);
-        ring.setStrokeWidth(ui.dp(2));
+        ring.setStrokeWidth(ui.dp(inSidebar ? 1.5f : 2f));
+        maximumRadius = inSidebar ? (ui.dp(21) - ring.getStrokeWidth()) / 2f : Float.MAX_VALUE;
+        transferIconScale = inSidebar ? .7f : 1f;
         ring.setStrokeCap(Paint.Cap.ROUND);
         ring.setStyle(Paint.Style.STROKE);
         icon = ui.icon(R.drawable.ic_downloads, SereneChrome.TEXT, null, null);
         addView(icon, new LayoutParams(ui.dp(24), ui.dp(24), Gravity.CENTER));
+        setContentDescription("Downloads");
         ui.action(this, Color.TRANSPARENT, 24, openDownloads);
     }
 
@@ -37,9 +44,19 @@ final class DownloadIndicator extends FrameLayout {
     }
 
     void showTransfer(WebsiteDownloads.Transfer next) {
-        boolean sameFile = transfer != null && transfer.id().equals(next.id());
-        transfer = next;
+        if (Objects.equals(transfer, next)) return;
         if (progress != null) progress.cancel();
+        boolean sameFile = next != null && transfer != null && transfer.id().equals(next.id());
+        transfer = next;
+        float iconScale = next == null ? 1f : transferIconScale;
+        icon.setScaleX(iconScale);
+        icon.setScaleY(iconScale);
+        if (next == null) {
+            icon.setImageResource(R.drawable.ic_downloads);
+            setContentDescription("Downloads");
+            invalidate();
+            return;
+        }
         float target = next.fraction();
         if (sameFile && fraction >= 0 && target > fraction && ValueAnimator.areAnimatorsEnabled()) {
             progress = ValueAnimator.ofFloat(fraction, target);
@@ -72,7 +89,11 @@ final class DownloadIndicator extends FrameLayout {
         int color = transfer.state() == WebsiteDownloads.TransferState.FAILED ? 0xffe06c75 : accent;
         ring.setColor(color);
         ring.setAlpha(42);
-        canvas.drawOval(inset, inset, getWidth() - inset, getHeight() - inset, ring);
+        float x = getWidth() / 2f;
+        float y = getHeight() / 2f;
+        float radius = Math.min(maximumRadius, Math.min(x, y) - inset);
+        if (radius <= 0f) return;
+        canvas.drawCircle(x, y, radius, ring);
         ring.setColor(color);
         float start = -90f;
         float length = transfer.state() == WebsiteDownloads.TransferState.FAILED
@@ -86,6 +107,6 @@ final class DownloadIndicator extends FrameLayout {
             }
             length = 100f;
         }
-        canvas.drawArc(inset, inset, getWidth() - inset, getHeight() - inset, start, length, false, ring);
+        canvas.drawArc(x - radius, y - radius, x + radius, y + radius, start, length, false, ring);
     }
 }

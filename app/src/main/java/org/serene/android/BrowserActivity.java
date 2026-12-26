@@ -252,6 +252,7 @@ public final class BrowserActivity extends ComponentActivity {
     private static final int SIDEBAR_SWIPE_START = 12;
     private static final int SIDEBAR_SWIPE_COMMIT = 48;
     private static final int SIDEBAR_MORPH_TRAVEL = 68;
+    private static final int DOWNLOAD_BUBBLE_SIZE = 46;
     private record SidebarSwipeStart(WorkspaceSidebar.Presentation presentation, int firstId, int secondId,
                                      float firstX, float firstY, float secondX, float secondY) {}
     private SidebarSwipeStart sidebarSwipeStart;
@@ -291,6 +292,7 @@ public final class BrowserActivity extends ComponentActivity {
     private WebsitePermissions websitePermissions;
     private WebsiteDownloads websiteDownloads;
     private DownloadIndicator downloadIndicator;
+    private DownloadIndicator sidebarDownloads;
     private FrameLayout downloadShortcut;
     private WebsiteDownloads.Transfer displayedDownload;
     private ValueAnimator downloadAbsorption;
@@ -441,11 +443,13 @@ public final class BrowserActivity extends ComponentActivity {
             }
         });
         downloadShortcut.setClipToOutline(true);
-        content.addView(downloadShortcut, new FrameLayout.LayoutParams(ui.dp(46), ui.dp(46),
+        int downloadSize = ui.dp(DOWNLOAD_BUBBLE_SIZE);
+        content.addView(downloadShortcut, new FrameLayout.LayoutParams(downloadSize, downloadSize,
                 Gravity.BOTTOM | Gravity.END));
-        downloadIndicator = new DownloadIndicator(this, ui, this::openDownloads);
+        downloadIndicator = new DownloadIndicator(this, ui, false, this::openDownloads);
         downloadIndicator.setVisibility(View.GONE);
         downloadShortcut.addView(downloadIndicator, new FrameLayout.LayoutParams(-1, -1));
+        sidebarDownloads = new DownloadIndicator(this, ui, true, this::openDownloads);
         updateArea = new FrameLayout(this);
         updates = new AppUpdates(this, ui, updateArea);
         browserFrame = new FrameLayout(this);
@@ -743,7 +747,7 @@ public final class BrowserActivity extends ComponentActivity {
                 sidebarAddress.addView(toolbar, new FrameLayout.LayoutParams(-1, ui.dp(48)));
             }
             positionUpdateBubble(0);
-            positionDownloadShortcut(true, ui.dp(12));
+            positionDownloadShortcut(Gravity.TOP | Gravity.LEFT, ui.dp(12), ui.dp(16));
             return;
         }
         if (page) {
@@ -768,16 +772,32 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void sizePageBar() {
         if (toolbar == null || toolbar.getParent() != content) return;
-        boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        var config = getResources().getConfiguration();
+        boolean landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE;
         var params = (FrameLayout.LayoutParams) toolbar.getLayoutParams();
         int margin = ui.dp(landscape ? 8 : 12);
         int height = ui.dp(landscape ? 48 : 56);
         int available = content.getWidth() - 2 * margin;
-        int width = landscape && available > 0 ? Math.min(ui.dp(520), available) : -1;
+        int downloadSize = ui.dp(DOWNLOAD_BUBBLE_SIZE);
+        int sideGap = ui.dp(8);
+        int edgeMargin = ui.dp(16);
+        int sideSpace = downloadSize + sideGap + edgeMargin;
+        boolean downloadBesidePill = compactPage() && WorkspaceSidebar.isTablet(config.smallestScreenWidthDp)
+                && WorkspaceSidebar.isTablet(config.screenWidthDp) && content.getWidth() > 2 * sideSpace;
+        int width = -1;
+        if (downloadBesidePill) {
+            width = Math.min(ui.dp(520), content.getWidth() - 2 * sideSpace);
+        } else if (landscape && available > 0) {
+            width = Math.min(ui.dp(520), available);
+        }
         boolean bottom = (params.gravity & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.BOTTOM;
         reserveCompactToolbar(bottom, compactPage() && toolbar.getVisibility() == View.VISIBLE
                 ? height + 2 * margin : 0);
-        positionDownloadShortcut(bottom, height + 2 * margin);
+        int downloadMargin = downloadBesidePill
+                ? (content.getWidth() - width) / 2 - downloadSize - sideGap : edgeMargin;
+        int downloadClearance = downloadBesidePill ? margin + (height - downloadSize) / 2 : height + 2 * margin;
+        positionDownloadShortcut((bottom ? Gravity.BOTTOM : Gravity.TOP) | Gravity.END,
+                downloadClearance, downloadMargin);
         positionUpdateBubble(bottom ? height + margin : 0);
         if (params.width == width && params.height == height && params.topMargin == margin) return;
         params.width = width;
@@ -2620,6 +2640,7 @@ public final class BrowserActivity extends ComponentActivity {
             }
             updateWorkspaceFrame(false);
             if (screen == Screen.SPACE) renderWorkspace(chromePage, pageReturn);
+            placeDownloadIndicator();
             return;
         }
         Space space = currentSpace();
@@ -2629,6 +2650,7 @@ public final class BrowserActivity extends ComponentActivity {
         updateWorkspaceFrame(screen == Screen.PAGE && docked);
         clearWorkspaceSidebar();
         sidebarScroll = renderWorkspace(workspaceSidebar, null);
+        placeDownloadIndicator();
         sidebarSpaceId = space.id;
         ScrollView scroll = sidebarScroll;
         if (offset > 0) scroll.post(() -> scroll.scrollTo(0, offset));
@@ -2664,6 +2686,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     private ScrollView renderWorkspace(LinearLayout host, PageReturn pageReturn) {
         Space space = currentSpace();
+        boolean inSidebar = host == workspaceSidebar;
         LinearLayout header = ui.row();
         header.setPadding(ui.dp(20), ui.dp(8), ui.dp(12), ui.dp(6));
         LinearLayout brand = ui.row();
@@ -2677,11 +2700,15 @@ public final class BrowserActivity extends ComponentActivity {
             header.addView(ui.icon(R.drawable.ic_search, TEXT, "Search tabs", this::openTabSearch), square(48));
         if (privateSpace == null)
             header.addView(ui.icon(R.drawable.ic_history, TEXT, "History", () -> openLibrary(Screen.HISTORY)), square(48));
-        header.addView(ui.icon(R.drawable.ic_downloads, TEXT, "Downloads", this::openDownloads), square(48));
+        if (inSidebar) {
+            if (sidebarDownloads.getParent() instanceof ViewGroup parent) parent.removeView(sidebarDownloads);
+            header.addView(sidebarDownloads, square(48));
+        } else {
+            header.addView(ui.icon(R.drawable.ic_downloads, TEXT, "Downloads", this::openDownloads), square(48));
+        }
         header.addView(ui.icon(R.drawable.ic_settings, TEXT, "Settings", this::openSettings), square(48));
         host.addView(header, 0);
 
-        boolean inSidebar = host == workspaceSidebar;
         SpaceGestureFrame swipe = new SpaceGestureFrame(inSidebar);
         swipe.content = scrollBody(swipe, 17);
         ScrollView scroll = (ScrollView) swipe.content.getParent();
@@ -5925,33 +5952,42 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void placeDownloadIndicator() {
         boolean visible = downloadIndicator.getVisibility() == View.VISIBLE;
-        downloadIndicator.theme(accent());
-        downloadShortcut.setVisibility(screen == Screen.PAGE && fullscreenSession == null && visible
+        boolean inSidebar = workspaceSidebar.getVisibility() == View.VISIBLE && sidebarDownloads.getParent() != null;
+        int color = accent();
+        sidebarDownloads.showTransfer(visible ? displayedDownload : null);
+        sidebarDownloads.theme(visible ? color : ui.resolve(TEXT));
+        downloadIndicator.theme(color);
+        downloadShortcut.setVisibility(screen == Screen.PAGE && fullscreenSession == null && visible && !inSidebar
                 ? View.VISIBLE : View.GONE);
     }
 
-    private void positionDownloadShortcut(boolean bottom, int clearance) {
+    private void positionDownloadShortcut(int gravity, int clearance, int sideMargin) {
         var params = (FrameLayout.LayoutParams) downloadShortcut.getLayoutParams();
-        int gravity = (bottom ? Gravity.BOTTOM : Gravity.TOP) | Gravity.END;
+        boolean bottom = (gravity & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.BOTTOM;
         int top = bottom ? 0 : clearance;
         int bottomMargin = bottom ? clearance : 0;
         if (params.gravity == gravity && params.topMargin == top && params.bottomMargin == bottomMargin
-                && params.getMarginEnd() == ui.dp(16)) return;
+                && params.getMarginEnd() == sideMargin && params.getMarginStart() == sideMargin) return;
         params.gravity = gravity;
         params.topMargin = top;
         params.bottomMargin = bottomMargin;
-        params.setMarginEnd(ui.dp(16));
+        params.setMarginStart(sideMargin);
+        params.setMarginEnd(sideMargin);
         downloadShortcut.setLayoutParams(params);
     }
 
     private void animateDownloadToIndicator(PointF tap) {
-        if (!foreground || screen != Screen.PAGE || !downloadIndicator.isShown()) return;
+        if (!foreground || screen != Screen.PAGE || downloadIndicator.getVisibility() != View.VISIBLE) return;
+        boolean inSidebar = sidebarDownloads.isShown();
+        View destination = inSidebar ? sidebarDownloads : downloadShortcut;
+        if (!destination.isShown()) return;
         var paper = ui.icon(R.drawable.ic_downloads, accent(), null, null);
         paper.setBackground(backdrop());
         paper.setOutlineProvider(downloadShortcut.getOutlineProvider());
         paper.setClipToOutline(true);
-        paper.setElevation(ui.dp(12));
-        DownloadMotion.fly(content, toolbar, downloadShortcut, paper, ui.dp(42), tap, ui, this::landDownloadIcon);
+        paper.setElevation(ui.dp(inSidebar ? 16 : 12));
+        DownloadMotion.fly(inSidebar ? workspaceViewport : content, toolbar, destination, paper,
+                ui.dp(inSidebar ? 32 : 42), tap, ui, this::landDownloadIcon);
     }
 
     private void landDownloadIcon() {
