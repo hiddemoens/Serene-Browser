@@ -111,7 +111,7 @@ public final class BrowserActivity extends ComponentActivity {
     private static GeckoRuntime runtime;
     private ReaderView readerView;
 
-    private enum Screen { PAGE, SPACE, SETTINGS, APPEARANCE, BROWSING, SEARCH_SHORTCUTS, HARDWARE_SHORTCUTS, PRIVACY, SITES, SYNC, SPACES, ROUTING, APP_LINK_CHOICES, CONTAINERS, BOOKMARKS, HISTORY, PASSWORDS, DOWNLOADS, INTEGRATIONS }
+    private enum Screen { PAGE, SPACE, SETTINGS, APPEARANCE, BROWSING, SEARCH_SHORTCUTS, HARDWARE_SHORTCUTS, PRIVACY, SITES, SYNC, SPACES, SPACE_SETTINGS, ROUTING, APP_LINK_CHOICES, CONTAINERS, BOOKMARKS, HISTORY, PASSWORDS, DOWNLOADS, INTEGRATIONS }
 
     static final class SpaceTabs {
         final ArrayList<Tab> tabs = new ArrayList<>();
@@ -302,7 +302,7 @@ public final class BrowserActivity extends ComponentActivity {
     private String externalTabId;
     private boolean compactExternal;
     private SereneDialog appLinkPrompt;
-    private Space appLinkSettingsSpace;
+    private Space settingsSpace;
     private Screen libraryBack;
     private Consumer<Boolean> pendingPasswordUnlock;
     private int passwordRevealGeneration;
@@ -2157,7 +2157,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void updateSpaceCaptureProtection(Screen destination) {
         int flag = android.view.WindowManager.LayoutParams.FLAG_SECURE;
-        boolean lockedChoices = destination == Screen.APP_LINK_CHOICES && appLinkSettingsSpace.locked;
+        boolean lockedChoices = destination == Screen.APP_LINK_CHOICES && settingsSpace.locked;
         if (privateSpace != null || currentSpace().locked || lockedChoices) getWindow().addFlags(flag);
         else getWindow().clearFlags(flag);
     }
@@ -2166,8 +2166,8 @@ public final class BrowserActivity extends ComponentActivity {
         root.removeCallbacks(idleSpaceLock);
         if (!spaceLocks.lockAll()) return;
         if (!spaceLocks.requiresUnlock(currentSpace())) {
-            if (screen == Screen.APP_LINK_CHOICES && spaceLocks.requiresUnlock(appLinkSettingsSpace)) {
-                show(Screen.SPACES);
+            if (screen == Screen.APP_LINK_CHOICES && spaceLocks.requiresUnlock(settingsSpace)) {
+                show(Screen.SPACE_SETTINGS);
             }
             return;
         }
@@ -2243,9 +2243,13 @@ public final class BrowserActivity extends ComponentActivity {
             show(Screen.SPACE);
             return;
         }
-        if (next == Screen.APP_LINK_CHOICES
-                && (!store.spaces.contains(appLinkSettingsSpace) || spaceLocks.requiresUnlock(appLinkSettingsSpace))) {
+        if ((next == Screen.SPACE_SETTINGS || next == Screen.APP_LINK_CHOICES)
+                && !store.spaces.contains(settingsSpace)) {
             show(Screen.SPACES);
+            return;
+        }
+        if (next == Screen.APP_LINK_CHOICES && spaceLocks.requiresUnlock(settingsSpace)) {
+            show(Screen.SPACE_SETTINGS);
             return;
         }
         updateSpaceCaptureProtection(next);
@@ -2309,8 +2313,9 @@ public final class BrowserActivity extends ComponentActivity {
             case INTEGRATIONS -> renderIntegrations();
             case SYNC -> renderSync();
             case SPACES -> renderSpaceSettings();
+            case SPACE_SETTINGS -> renderSpaceDetails(settingsSpace);
             case ROUTING -> renderSpaceRouting();
-            case APP_LINK_CHOICES -> renderAppLinkChoices(appLinkSettingsSpace);
+            case APP_LINK_CHOICES -> renderAppLinkChoices(settingsSpace);
             case CONTAINERS -> renderContainers();
             case HISTORY, BOOKMARKS -> renderLibrary(screen == Screen.HISTORY);
             case PASSWORDS -> renderSavedPasswords();
@@ -2974,10 +2979,6 @@ public final class BrowserActivity extends ComponentActivity {
 
     private LinearLayout.LayoutParams square(int size) {
         return new LinearLayout.LayoutParams(ui.dp(size), ui.dp(size));
-    }
-
-    private int spaceIcon(Space space) {
-        return spaceIcon(space.icon, space == privateSpace);
     }
 
     private int spaceIcon(String icon, boolean privateMode) {
@@ -6858,7 +6859,7 @@ public final class BrowserActivity extends ComponentActivity {
             String detail = store.containerName(space.containerId) + " container";
             if (space.locked) detail += " · Screen lock";
             body.addView(settingRow(spaceImage(space, accent()), space.name, detail,
-                    () -> editSpace(space), ui.icon(R.drawable.ic_next, MUTED, null, null)));
+                    () -> openSpaceSettings(space), ui.icon(R.drawable.ic_next, MUTED, null, null)));
         }
         if (spaceLocks.hasUnlocked())
             body.addView(settingRow(R.drawable.ic_lock, "Lock Spaces now", null, () -> {
@@ -6868,13 +6869,41 @@ public final class BrowserActivity extends ComponentActivity {
         body.addView(settingRow(R.drawable.ic_plus, "New Space", null, this::createSpace));
     }
 
-    private void openAppLinkChoices(Space space) {
-        appLinkSettingsSpace = space;
-        show(Screen.APP_LINK_CHOICES);
+    private void openSpaceSettings(Space space) {
+        settingsSpace = space;
+        show(Screen.SPACE_SETTINGS);
+    }
+
+    private void renderSpaceDetails(Space space) {
+        LinearLayout body = settingsPage(space.name, Screen.SPACES);
+        body.addView(settingRow(R.drawable.ic_type, "Rename Space", null,
+                () -> askName("Rename Space", space.name, name -> {
+                    if (!store.spaces.contains(space)) return;
+                    space.name = name;
+                    saveAndRefresh();
+                })));
+        body.addView(settingRow(R.drawable.ic_space, "Change icon", null,
+                () -> chooseSpaceIcon(space.icon, icon -> {
+                    if (!store.spaces.contains(space)) return;
+                    space.icon = icon;
+                    saveAndRefresh();
+                }, () -> {})));
+        body.addView(settingRow(R.drawable.ic_palette, "Edit Space theme", null, () -> editSpaceTheme(space)));
+        body.addView(settingRow(R.drawable.ic_container, "Default Container", store.containerName(space.containerId),
+                () -> chooseDefault(space)));
+        body.addView(settingRow(R.drawable.ic_open_in_new, "App link choices", null, () -> {
+            if (spaceLocks.requiresUnlock(space)) unlockSpace(space, () -> show(Screen.APP_LINK_CHOICES));
+            else show(Screen.APP_LINK_CHOICES);
+        }));
+        body.addView(settingRow(R.drawable.ic_lock, "Screen lock", space.locked ? "On" : "Off",
+                () -> changeSpaceLock(space)));
+        addDivider(body, 8);
+        body.addView(settingRow(R.drawable.ic_close, "Unload Space", null, () -> confirmUnload(space, null)));
+        body.addView(settingRow(R.drawable.ic_trash, "Delete Space", null, () -> confirmDeleteSpace(space)));
     }
 
     private void renderAppLinkChoices(Space space) {
-        LinearLayout body = settingsPage("App link choices", Screen.SPACES);
+        LinearLayout body = settingsPage("App link choices", Screen.SPACE_SETTINGS);
         body.addView(section(space.name));
         var choices = prefs.appLinkChoices(space.id);
         if (choices.isEmpty()) {
@@ -6995,37 +7024,6 @@ public final class BrowserActivity extends ComponentActivity {
         form.show();
     }
 
-    private void editSpace(Space space) {
-        popup(spaceIcon(space), space.name)
-                .icons(R.drawable.ic_type, R.drawable.ic_space, R.drawable.ic_palette, R.drawable.ic_container,
-                        R.drawable.ic_close, R.drawable.ic_trash, R.drawable.ic_lock, R.drawable.ic_open_in_new)
-                .setItems(new String[]{"Rename Space", "Change icon", "Edit Space theme", "Default Container", "Unload Space",
-                                "Delete Space", space.locked ? "Turn off Space lock" : "Protect with screen lock",
-                                "App link choices"},
-                        (dialog, index) -> {
-                            switch (index) {
-                                case 0 -> askName("Rename Space", space.name, name -> {
-                                    space.name = name;
-                                    saveAndRefresh();
-                                });
-                                case 1 -> chooseSpaceIcon(space.icon, icon -> {
-                                    if (!store.spaces.contains(space)) return;
-                                    space.icon = icon;
-                                    saveAndRefresh();
-                                }, () -> {});
-                                case 2 -> editSpaceTheme(space);
-                                case 3 -> chooseDefault(space);
-                                case 4 -> confirmUnload(space, null);
-                                case 5 -> confirmDeleteSpace(space);
-                                case 6 -> changeSpaceLock(space);
-                                case 7 -> {
-                                    if (spaceLocks.requiresUnlock(space)) unlockSpace(space, () -> openAppLinkChoices(space));
-                                    else openAppLinkChoices(space);
-                                }
-                            }
-                        }).show();
-    }
-
     private void changeSpaceLock(Space space) {
         if (space.locked) {
             authenticateSpace("Turn off Space lock", () -> {
@@ -7033,7 +7031,7 @@ public final class BrowserActivity extends ComponentActivity {
                 space.locked = false;
                 spaceLocks.forget(space);
                 store.save();
-                show(Screen.SPACES);
+                openSpaceSettings(space);
             });
         } else {
             KeyguardManager keyguard = getSystemService(KeyguardManager.class);
@@ -7050,7 +7048,7 @@ public final class BrowserActivity extends ComponentActivity {
                         spaceLocks.markUnlocked(space);
                         armSpaceLock();
                         store.save();
-                        show(Screen.SPACES);
+                        openSpaceSettings(space);
                     }).show();
         }
     }
@@ -7766,7 +7764,7 @@ public final class BrowserActivity extends ComponentActivity {
                         if (page != null) space.unloadedTabs.add(unloaded.id);
                     }
                     snapshotTabs();
-                    show(currentSpace() == space ? Screen.SPACE : screen);
+                    show(tab != null && currentSpace() == space ? Screen.SPACE : screen);
                 }).show();
     }
 
@@ -7973,7 +7971,8 @@ public final class BrowserActivity extends ComponentActivity {
         if (address.hasFocus()) { hideKeyboard(); return; }
         switch (screen) {
             case SYNC, SPACES, CONTAINERS, APPEARANCE, BROWSING, PRIVACY, SITES, INTEGRATIONS -> show(Screen.SETTINGS);
-            case ROUTING, APP_LINK_CHOICES -> show(Screen.SPACES);
+            case ROUTING, SPACE_SETTINGS -> show(Screen.SPACES);
+            case APP_LINK_CHOICES -> show(Screen.SPACE_SETTINGS);
             case SEARCH_SHORTCUTS, HARDWARE_SHORTCUTS -> show(Screen.BROWSING);
             case SETTINGS -> show(returnFromSettings);
             case HISTORY, BOOKMARKS, PASSWORDS, DOWNLOADS -> show(libraryBack);
