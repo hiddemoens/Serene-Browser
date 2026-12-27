@@ -15,6 +15,8 @@ import org.mozilla.geckoview.GeckoRuntime
 class SereneApplication : Application() {
     internal var websitePush: WebsitePush? = null
         private set
+    var websitePushAvailable: Boolean = false
+        private set
 
     private val browserRuntime = lazy(LazyThreadSafetyMode.NONE) {
         GeckoRuntime.create(this).also {
@@ -57,13 +59,15 @@ class SereneApplication : Application() {
             if (browserRuntime.isInitialized()) {
                 runtime.webPushController.setDelegate(websitePush?.takeIf { it.isEnabled })
             }
-            return available && websitePush != null
+            websitePushAvailable = available && websitePush != null
+            return websitePushAvailable
         } catch (failure: RuntimeException) {
             Log.w("SereneWebPush", failure.javaClass.simpleName)
         } catch (failure: LinkageError) {
             Log.w("SereneWebPush", failure.javaClass.simpleName)
         }
         websitePush = null
+        websitePushAvailable = false
         if (browserRuntime.isInitialized()) runtime.webPushController.setDelegate(null)
         return false
     }

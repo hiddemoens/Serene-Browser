@@ -1,0 +1,19 @@
+buildscript {
+    repositories { google(); mavenCentral() }
+    dependencies { classpath 'com.android.tools.build:gradle:9.1.0' }
+}
+apply plugin: 'com.android.application'
+
+android {
+    namespace 'org.serene.qa'
+    compileSdk 37
+    defaultConfig {
+        applicationId 'org.serene.qa.externalcaller'
+        minSdk 26
+        targetSdk 36
+    }
+}
+
+dependencies {
+    implementation 'androidx.browser:browser:1.8.0'
+}

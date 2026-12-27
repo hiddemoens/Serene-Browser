@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Exercise Serene's popup and Android Back behavior on an unlocked portrait device."""
+"""Exercise popup and Android Back behavior on an unlocked portrait device.
+
+For external-link cases, build and install tools/external-link-caller first.
+"""
 
 import argparse
 import html
@@ -9,6 +12,11 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
+from xml.etree import ElementTree
+
+
+CALLER = "org.serene.qa.externalcaller"
+EXTERNAL_CASES = ("view-back", "view-expand", "custom-tab-back", "custom-tab-expand")
 
 
 STYLE = """
@@ -26,6 +34,12 @@ def fixture(path, case):
       case: params.get('case'), event
     }), {keepalive: true});
     """
+    if path == "/external":
+        return (STYLE + "<button>Test page state</button><script>" + marker + """
+        addEventListener('pageshow', () => mark('external-visible'));
+        let clicks = 0;
+        document.querySelector('button').onclick = () => mark('external-click-' + ++clicks);
+        </script>""").encode()
     if path == "/start":
         if case in {"padding", "redirect", "normal"}:
             body = f'<a href="/{case}?case={case}">Start history test</a>'
@@ -36,6 +50,7 @@ def fixture(path, case):
         script = """
         let backgroundPopup;
         let backgroundClosed = false;
+        let historyPopup;
         addEventListener('focus', () => mark('opener-focus'));
         addEventListener('pageshow', () => mark('opener-visible'));
         addEventListener('message', event => {
@@ -45,7 +60,14 @@ def fixture(path, case):
           mark('opener-click');
           const test = params.get('case');
           const target = '/child?case=' + test;
-          if (test === 'direct' || test === 'popup-history') window.open(target, '_blank');
+          if (test === 'direct') window.open(target, '_blank');
+          if (test === 'popup-history') {
+            if (!historyPopup) {
+              historyPopup = window.open(target, '_blank');
+            } else if (historyPopup.closed) {
+              mark('history-popup-closed');
+            }
+          }
           if (test === 'background-close') {
             if (backgroundClosed) {
               mark('opener-still-active');
@@ -229,6 +251,7 @@ def handler_for(events):
 class Phone:
     def __init__(self, adb, serial, package):
         self.command = [adb, "-s", serial]
+        self.package = package
         self.component = f"{package}/org.serene.android.BrowserActivity"
         size = self.run("shell", "wm", "size")
         self.width, self.height = map(int, re.findall(r"(\d+)x(\d+)", size)[-1])
@@ -240,11 +263,33 @@ class Phone:
                                        stderr=subprocess.STDOUT, text=True, timeout=15)
 
     def launch(self, port, case):
-        output = self.run("shell", "am", "start", "-a", "android.intent.action.VIEW",
-                          "-d", f"http://127.0.0.1:{port}/start?case={case}",
+        output = self.run("shell", "am", "start", "-a", "android.intent.action.SEND",
+                          "-t", "text/plain", "--es", "android.intent.extra.TEXT",
+                          f"http://127.0.0.1:{port}/start?case={case}",
                           "-n", self.component)
         if "Error" in output:
             raise RuntimeError(output.strip())
+
+    def wait_for_control(self, label, package):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            xml = self.run("exec-out", "uiautomator", "dump", "/dev/tty")
+            start = xml.find("<?xml")
+            end = xml.find("</hierarchy>")
+            if start != -1 and end != -1:
+                tree = ElementTree.fromstring(xml[start:end + len("</hierarchy>")])
+                for node in tree.iter("node"):
+                    if (node.get("package") == package and node.get("enabled") == "true"
+                            and label in (node.get("text"), node.get("content-desc"))):
+                        left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
+                        return (left + right) // 2, (top + bottom) // 2
+        raise AssertionError(f"Missing enabled control {label!r} in {package}")
+
+    def open_from_caller(self, url, custom):
+        self.run("shell", "am", "start", "-S", "-n", f"{CALLER}/org.serene.qa.LinkCaller",
+                 "--es", "url", url, "--es", "browser", self.package)
+        label = "Launch Custom Tab" if custom else "Launch ACTION_VIEW"
+        self.run("shell", "input", "tap", *self.wait_for_control(label, CALLER))
 
     def tap(self):
         # A document can report readiness before GeckoView presents it after a tab switch.
@@ -254,6 +299,23 @@ class Phone:
     def back(self):
         y = self.height // 2
         self.run("shell", "input", "swipe", 1, y, self.width // 3, y, 280)
+
+
+def run_external_case(phone, events, port, case):
+    start = events.position()
+    custom = case.startswith("custom-tab")
+    phone.open_from_caller(f"http://127.0.0.1:{port}/external?case={case}", custom)
+    events.wait(case, "external-visible", start)
+    expand = phone.wait_for_control("Open in Serene", phone.package)
+    if case.endswith("-expand"):
+        phone.run("shell", "input", "tap", *phone.wait_for_control("Test page state", phone.package))
+        events.wait(case, "external-click-1", start)
+        phone.run("shell", "input", "tap", *expand)
+        phone.wait_for_control("Page menu", phone.package)
+        phone.run("shell", "input", "tap", *phone.wait_for_control("Test page state", phone.package))
+        events.wait(case, "external-click-2", start)
+    phone.run("shell", "input", "keyevent", "KEYCODE_BACK")
+    phone.wait_for_control("Custom Tab closed" if custom else "External link caller", CALLER)
 
 
 def run_case(phone, events, port, case):
@@ -320,7 +382,7 @@ def run_case(phone, events, port, case):
         events.wait(case, "child-visible", before_back)
         phone.back()
         phone.tap()
-        events.wait(case, "opener-click", before_back)
+        events.wait(case, "history-popup-closed", before_back)
         return
     if case == "burst":
         events.wait(case, "burst-limited", start)
@@ -350,7 +412,7 @@ def main():
              "automatic-blank", "automatic-link",
              "burst", "padding", "redirect", "normal", "fullscreen", "viewport",
              "blank-write", "background-close", "popup-history")
-    parser.add_argument("--case", choices=cases, action="append", dest="cases")
+    parser.add_argument("--case", choices=cases + EXTERNAL_CASES, action="append", dest="cases")
     args = parser.parse_args()
     phone = Phone(args.adb, args.serial, args.package)
     events = Events()
@@ -363,7 +425,10 @@ def main():
             phone.run("shell", "input", "keyevent", "KEYCODE_WAKEUP")
             for case in args.cases or cases:
                 try:
-                    run_case(phone, events, port, case)
+                    if case in EXTERNAL_CASES:
+                        run_external_case(phone, events, port, case)
+                    else:
+                        run_case(phone, events, port, case)
                     print(f"PASS {case}", flush=True)
                 except AssertionError as error:
                     failures.append(error)
