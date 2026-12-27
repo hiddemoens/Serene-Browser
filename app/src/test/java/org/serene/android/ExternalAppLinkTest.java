@@ -1,6 +1,7 @@
 package org.serene.android;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -38,9 +39,35 @@ public class ExternalAppLinkTest {
     }
 
     @Test public void githubWebLinksStayInGecko() {
-        assertNull(ExternalAppLink.parse("https://github.com/example/project/pull/42"));
-        assertNull(ExternalAppLink.parse("https://www.GitHub.com/example/project"));
-        assertTrue(ExternalAppLink.parse("https://github.com.example.test/project").webLink());
+        ExternalAppLink github = ExternalAppLink.parse("https://github.com/example/project/pull/42");
+        assertTrue(github.webLink());
+        assertFalse(github.offerForWebNavigation("https://example.test", false));
+        assertFalse(github.offerForWebNavigation("https://example.test", true));
+        assertFalse(ExternalAppLink.parse("https://www.GitHub.com/example/project")
+                .offerForWebNavigation("https://example.test", false));
+        assertTrue(ExternalAppLink.parse("https://github.com.example.test/project")
+                .offerForWebNavigation("https://example.test", false));
+    }
+
+    @Test public void appLinksAreOfferedOnCrossSiteNavigationAndRedirects() {
+        ExternalAppLink link = ExternalAppLink.parse("https://example.test/authorize");
+        assertTrue(link.offerForWebNavigation("https://issuer.example/", false));
+        assertTrue(link.offerForWebNavigation("https://example.test/sign-in", true));
+        assertFalse(link.offerForWebNavigation("https://example.test/home", false));
+    }
+
+    @Test public void intentWithWebDestinationCanContinueInBrowser() {
+        ExternalAppLink link = ExternalAppLink.parse("intent://example.test/authorize#Intent;scheme=https;"
+                + "package=org.example.app;end");
+        assertFalse(link.webLink());
+        assertEquals("https://example.test/authorize", link.fallback().toString());
+        assertNull(link.rememberHost());
+    }
+
+    @Test public void rememberedChoiceUsesOnlyTheHttpsHost() {
+        assertEquals("app.example.test", ExternalAppLink.parse("https://App.Example.test/login?token=sample")
+                .rememberHost());
+        assertNull(ExternalAppLink.parse("http://app.example.test/login").rememberHost());
     }
 
     @Test public void internalTargetsAndNonWebFallbacksAreRejected() {

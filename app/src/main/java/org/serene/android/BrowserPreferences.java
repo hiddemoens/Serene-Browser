@@ -3,6 +3,7 @@ package org.serene.android;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.net.Uri;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -12,9 +13,14 @@ import org.mozilla.geckoview.GeckoRuntimeSettings;
 import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.GeckoSessionSettings;
 
+import java.util.Map;
+import java.util.TreeMap;
+
 /** Device-local preferences. Desktop changes never overwrite phone display choices. */
 final class BrowserPreferences {
     static final String MOBILE_VIEW = "mobileView";
+    static final String APP_LINK_BROWSER = "";
+    private static final String APP_LINK_CHOICE = "appLinkChoice.";
     private final SharedPreferences prefs;
 
     BrowserPreferences(Context context) {
@@ -25,6 +31,29 @@ final class BrowserPreferences {
     boolean enabled(String key, boolean fallback) { return prefs.getBoolean(key, fallback); }
     void choose(String key, int index) { prefs.edit().putInt(key, index).apply(); }
     void enable(String key, boolean value) { prefs.edit().putBoolean(key, value).apply(); }
+
+    private static String appLinkPrefix(String spaceId) {
+        return APP_LINK_CHOICE + Uri.encode(spaceId) + "/";
+    }
+
+    String appLinkChoice(String spaceId, String host) {
+        return prefs.getString(appLinkPrefix(spaceId) + host, null);
+    }
+
+    void setAppLinkChoice(String spaceId, String host, String choice) {
+        prefs.edit().putString(appLinkPrefix(spaceId) + host, choice).apply();
+    }
+
+    Map<String, String> appLinkChoices(String spaceId) {
+        String prefix = appLinkPrefix(spaceId);
+        Map<String, String> choices = new TreeMap<>();
+        prefs.getAll().forEach((key, value) -> {
+            if (key.startsWith(prefix) && value instanceof String choice) {
+                choices.put(key.substring(prefix.length()), choice);
+            }
+        });
+        return choices;
+    }
 
     boolean mobileView() {
         return enabled(MOBILE_VIEW, choice("workspaceSidebar") == 2);
@@ -56,8 +85,10 @@ final class BrowserPreferences {
     }
 
     void removeSpaceOverrides(WorkspaceStore.Space space) {
-        prefs.edit().remove("palette." + space.id).remove("texture." + space.id)
-                .remove("art." + space.id).apply();
+        var editor = prefs.edit().remove("palette." + space.id).remove("texture." + space.id)
+                .remove("art." + space.id);
+        for (String host : appLinkChoices(space.id).keySet()) editor.remove(appLinkPrefix(space.id) + host);
+        editor.apply();
     }
 
     boolean light(Context context) {

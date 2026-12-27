@@ -1,10 +1,15 @@
 package org.serene.android;
 
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Build;
 
 import java.net.URISyntaxException;
+import java.util.Locale;
 
 record ExternalAppLink(Intent intent, Uri fallback, boolean webLink) {
     static ExternalAppLink parse(String url) {
@@ -12,8 +17,6 @@ record ExternalAppLink(Intent intent, Uri fallback, boolean webLink) {
         String scheme = target.getScheme();
         if (scheme == null) return null;
         boolean webLink = isWebScheme(scheme);
-        if (webLink && ("github.com".equalsIgnoreCase(target.getHost())
-                || "www.github.com".equalsIgnoreCase(target.getHost()))) return null;
         String packageName = null;
         Uri fallback = null;
         if ("intent".equals(scheme)) {
@@ -48,13 +51,35 @@ record ExternalAppLink(Intent intent, Uri fallback, boolean webLink) {
                 .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(packageName);
         if (isWebScheme(scheme)) {
             if (!validWebUri(target)) return null;
+            if (!webLink && fallback == null) fallback = target;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 intent.addFlags(Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER | Intent.FLAG_ACTIVITY_REQUIRE_DEFAULT);
-            } else if (packageName == null) {
-                return null;
             }
         }
         return new ExternalAppLink(intent, fallback, webLink);
+    }
+
+    boolean offerForWebNavigation(String source, boolean redirect) {
+        String host = intent.getData().getHost();
+        return webLink && !"github.com".equalsIgnoreCase(host) && !"www.github.com".equalsIgnoreCase(host)
+                && (redirect || !host.equalsIgnoreCase(Uri.parse(source).getHost()));
+    }
+
+    String rememberHost() {
+        return webLink && "https".equals(intent.getScheme())
+                ? intent.getData().getHost().toLowerCase(Locale.ROOT) : null;
+    }
+
+    ActivityInfo webApp(Context context) {
+        if (!isWebScheme(intent.getScheme())) return null;
+        PackageManager packages = context.getPackageManager();
+        ResolveInfo resolved = packages.resolveActivity(intent,
+                PackageManager.MATCH_DEFAULT_ONLY | PackageManager.GET_RESOLVED_FILTER);
+        // A site-specific filter distinguishes a deep link from a general-purpose browser or chooser.
+        if (resolved == null || resolved.activityInfo == null || resolved.filter == null
+                || resolved.filter.countDataAuthorities() == 0
+                || context.getPackageName().equals(resolved.activityInfo.packageName)) return null;
+        return resolved.activityInfo;
     }
 
     private static boolean isWebScheme(String scheme) {

@@ -47,4 +47,25 @@ public class BrowserPreferencesTest {
         prefs.enable(BrowserPreferences.MOBILE_VIEW, false);
         assertFalse(new BrowserPreferences(context).mobileView());
     }
+
+    @Test public void appLinkChoicesAreIndependentPerSpaceAndCanBeForgotten() {
+        var context = RuntimeEnvironment.getApplication();
+        var prefs = new BrowserPreferences(context);
+        var personal = new WorkspaceStore.Space("Personal", "shared-container", 0);
+        var work = new WorkspaceStore.Space("Work", "shared-container", 1);
+        String site = "app.example.test";
+
+        assertNull(prefs.appLinkChoice(personal.id, site));
+        prefs.setAppLinkChoice(personal.id, site, "org.example.app");
+        prefs.setAppLinkChoice(work.id, site, BrowserPreferences.APP_LINK_BROWSER);
+
+        var restored = new BrowserPreferences(context);
+        assertEquals("org.example.app", restored.appLinkChoices(personal.id).get(site));
+        assertEquals(BrowserPreferences.APP_LINK_BROWSER, restored.appLinkChoice(work.id, site));
+        restored.setAppLinkChoice(work.id, site, null);
+        assertTrue(restored.appLinkChoices(work.id).isEmpty());
+        assertEquals("org.example.app", restored.appLinkChoice(personal.id, site));
+        restored.removeSpaceOverrides(personal);
+        assertTrue(restored.appLinkChoices(personal.id).isEmpty());
+    }
 }

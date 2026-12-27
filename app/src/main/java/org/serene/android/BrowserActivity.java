@@ -15,6 +15,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
@@ -110,7 +111,7 @@ public final class BrowserActivity extends ComponentActivity {
     private static GeckoRuntime runtime;
     private ReaderView readerView;
 
-    private enum Screen { PAGE, SPACE, SETTINGS, APPEARANCE, BROWSING, SEARCH_SHORTCUTS, HARDWARE_SHORTCUTS, PRIVACY, SITES, SYNC, SPACES, ROUTING, CONTAINERS, BOOKMARKS, HISTORY, PASSWORDS, DOWNLOADS, INTEGRATIONS }
+    private enum Screen { PAGE, SPACE, SETTINGS, APPEARANCE, BROWSING, SEARCH_SHORTCUTS, HARDWARE_SHORTCUTS, PRIVACY, SITES, SYNC, SPACES, ROUTING, APP_LINK_CHOICES, CONTAINERS, BOOKMARKS, HISTORY, PASSWORDS, DOWNLOADS, INTEGRATIONS }
 
     static final class SpaceTabs {
         final ArrayList<Tab> tabs = new ArrayList<>();
@@ -162,6 +163,7 @@ public final class BrowserActivity extends ComponentActivity {
         boolean canGoBack;
         boolean canGoForward;
         PointF downloadOrigin;
+        boolean userStartedAppLinkNavigation;
         TabOpener opener;
         GeckoSession.SessionState sessionState;
         WebsiteApp installableApp;
@@ -299,6 +301,8 @@ public final class BrowserActivity extends ComponentActivity {
     private final Runnable hideDownload = this::dismissDownloadBubble;
     private String externalTabId;
     private boolean compactExternal;
+    private SereneDialog appLinkPrompt;
+    private Space appLinkSettingsSpace;
     private Screen libraryBack;
     private Consumer<Boolean> pendingPasswordUnlock;
     private int passwordRevealGeneration;
@@ -971,7 +975,7 @@ public final class BrowserActivity extends ComponentActivity {
         discardPrivate();
         restoreSpace();
         show(Screen.SPACE);
-        updateSpaceCaptureProtection();
+        updateSpaceCaptureProtection(screen);
     }
 
     @Override protected void onNewIntent(android.content.Intent intent) {
@@ -1320,6 +1324,9 @@ public final class BrowserActivity extends ComponentActivity {
         session.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
             @Override public GeckoResult<AllowOrDeny> onLoadRequest(
                     GeckoSession session, LoadRequest request) {
+                if (!request.isRedirect || request.isDirectNavigation) {
+                    tab.userStartedAppLinkNavigation = request.hasUserGesture && !request.isDirectNavigation;
+                }
                 if (activeWebsiteSession() != session || linkPreview != null || request.isDirectNavigation) return null;
                 if (!request.isRedirect) {
                     tab.downloadOrigin = request.hasUserGesture ? browser.takeRecentTap(session) : null;
@@ -1327,22 +1334,12 @@ public final class BrowserActivity extends ComponentActivity {
                 if (!request.hasUserGesture && !request.isRedirect) return null;
                 ExternalAppLink link = ExternalAppLink.parse(request.uri);
                 if (link == null) return null;
-                if (link.webLink()) {
-                    if (!request.hasUserGesture || !startExternalApp(link.intent())) return null;
-                } else if (request.hasUserGesture) {
+                if (link.webLink()) return handleWebAppLink(tab, link, request.isRedirect);
+                if (request.hasUserGesture && !request.isRedirect && link.fallback() == null) {
                     if (!startExternalApp(link.intent())) showAppLinkFallback(session, link);
-                } else {
-                    root.post(() -> {
-                        if (activeWebsiteSession() != session || linkPreview != null) return;
-                        popup(R.drawable.ic_globe, "Open external app?")
-                                .cancelButton("Cancel").confirm("Open app", false, () -> {
-                                    if (activeWebsiteSession() == session && !startExternalApp(link.intent())) {
-                                        showAppLinkFallback(session, link);
-                                    }
-                                }).show();
-                    });
+                    return GeckoResult.deny();
                 }
-                return GeckoResult.fromValue(AllowOrDeny.DENY);
+                return askToOpenApp(tab, link, link.webApp(BrowserActivity.this));
             }
 
             @Override public void onLocationChange(GeckoSession session, String url,
@@ -1443,6 +1440,7 @@ public final class BrowserActivity extends ComponentActivity {
             }
 
             @Override public void onPageStop(GeckoSession session, boolean success) {
+                tab.userStartedAppLinkNavigation = false;
                 tab.loadSucceeded = success;
                 tab.loading = false;
                 tab.loadProgress = 100;
@@ -1585,6 +1583,11 @@ public final class BrowserActivity extends ComponentActivity {
         String link = element.linkUri;
         boolean webLink = link != null && isWebUrl(link);
         if (webLink) {
+            ExternalAppLink appLink = ExternalAppLink.parse(link);
+            if (appLink != null && appLink.webApp(this) != null) {
+                actions.add(new PageContextMenu.Item(R.drawable.ic_open_in_new, "Open in app",
+                        () -> openAppFromMenu(tab, appLink)));
+            }
             if (!privateMode) {
                 actions.add(new PageContextMenu.Item(R.drawable.ic_eye, "Preview link", () -> showLinkPreview(tab, link)));
             }
@@ -2083,6 +2086,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     @Override protected void onPause() {
         resumed = false;
+        if (appLinkPrompt != null) appLinkPrompt.dismiss();
         websiteDownloads.pausePicker();
         passwordRevealGeneration++;
         if (screen == Screen.PASSWORDS) dismissSheet();
@@ -2151,15 +2155,22 @@ public final class BrowserActivity extends ComponentActivity {
         if (foreground && spaceLocks.hasUnlocked()) root.postDelayed(idleSpaceLock, SpaceLocks.IDLE_TIMEOUT_MS);
     }
 
-    private void updateSpaceCaptureProtection() {
+    private void updateSpaceCaptureProtection(Screen destination) {
         int flag = android.view.WindowManager.LayoutParams.FLAG_SECURE;
-        if (privateSpace != null || currentSpace().locked) getWindow().addFlags(flag);
+        boolean lockedChoices = destination == Screen.APP_LINK_CHOICES && appLinkSettingsSpace.locked;
+        if (privateSpace != null || currentSpace().locked || lockedChoices) getWindow().addFlags(flag);
         else getWindow().clearFlags(flag);
     }
 
     private void lockSpacesNow() {
         root.removeCallbacks(idleSpaceLock);
-        if (!spaceLocks.lockAll() || !spaceLocks.requiresUnlock(currentSpace())) return;
+        if (!spaceLocks.lockAll()) return;
+        if (!spaceLocks.requiresUnlock(currentSpace())) {
+            if (screen == Screen.APP_LINK_CHOICES && spaceLocks.requiresUnlock(appLinkSettingsSpace)) {
+                show(Screen.SPACES);
+            }
+            return;
+        }
         if (readerView != null) readerView.dismiss();
         hideKeyboard();
         dismissPageContextMenu();
@@ -2232,7 +2243,12 @@ public final class BrowserActivity extends ComponentActivity {
             show(Screen.SPACE);
             return;
         }
-        updateSpaceCaptureProtection();
+        if (next == Screen.APP_LINK_CHOICES
+                && (!store.spaces.contains(appLinkSettingsSpace) || spaceLocks.requiresUnlock(appLinkSettingsSpace))) {
+            show(Screen.SPACES);
+            return;
+        }
+        updateSpaceCaptureProtection(next);
         if (next == Screen.PAGE && current() != null && !current().session.isOpen()) select(current());
         if ((tabDrag != null || splitEssentialDrag != null) && (next == Screen.SPACE || next == screen)) return;
         clearSidebarSwipe();
@@ -2294,6 +2310,7 @@ public final class BrowserActivity extends ComponentActivity {
             case SYNC -> renderSync();
             case SPACES -> renderSpaceSettings();
             case ROUTING -> renderSpaceRouting();
+            case APP_LINK_CHOICES -> renderAppLinkChoices(appLinkSettingsSpace);
             case CONTAINERS -> renderContainers();
             case HISTORY, BOOKMARKS -> renderLibrary(screen == Screen.HISTORY);
             case PASSWORDS -> renderSavedPasswords();
@@ -5507,6 +5524,80 @@ public final class BrowserActivity extends ComponentActivity {
         }
     }
 
+    private GeckoResult<AllowOrDeny> handleWebAppLink(Tab tab, ExternalAppLink link, boolean redirect) {
+        String host = appLinkChoiceHost(tab, link);
+        String choice = host == null ? null : prefs.appLinkChoice(currentSpace().id, host);
+        if (BrowserPreferences.APP_LINK_BROWSER.equals(choice)) return null;
+        boolean offer = link.offerForWebNavigation(tab.url, redirect);
+        if (choice == null && !offer) return null;
+        ActivityInfo app = link.webApp(this);
+        if (app == null) return null;
+        if (appLinkPrompt == null && resumed && app.packageName.equals(choice)
+                && tab.userStartedAppLinkNavigation && startExternalApp(link.intent())) {
+            return GeckoResult.deny();
+        }
+        return offer ? askToOpenApp(tab, link, app) : null;
+    }
+
+    private String appLinkChoiceHost(Tab tab, ExternalAppLink link) {
+        return tab.session.getSettings().getUsePrivateMode() ? null : link.rememberHost();
+    }
+
+    private GeckoResult<AllowOrDeny> askToOpenApp(Tab tab, ExternalAppLink link, ActivityInfo app) {
+        if (appLinkPrompt != null) return GeckoResult.deny();
+        GeckoResult<AllowOrDeny> decision = new GeckoResult<>();
+        Uri target = link.intent().getData();
+        CharSequence appLabel = app == null ? null : app.applicationInfo.loadLabel(getPackageManager());
+        SereneDialog dialog = popup(R.drawable.ic_open_in_new,
+                appLabel == null ? "Open external app?" : "Open " + appLabel + "?");
+        dialog.setMessage(isWebUrl(target.toString()) ? target.getHost() : target.getScheme() + ":");
+        String host = appLinkChoiceHost(tab, link);
+        String spaceId = currentSpace().id;
+        boolean[] remember = {false};
+        if (host != null) dialog.addOptionalCheckbox("Remember in this Space", remember);
+        if (link.webLink() || link.fallback() != null) {
+            dialog.secondaryButton("Continue in Serene", () -> {
+                if (remember[0]) prefs.setAppLinkChoice(spaceId, host, BrowserPreferences.APP_LINK_BROWSER);
+            });
+        } else {
+            dialog.cancelButton("Cancel");
+        }
+        dialog.submitButton("Open app", () -> {
+            if (activeWebsiteSession() == tab.session && linkPreview == null) {
+                if (startExternalApp(link.intent())) {
+                    if (remember[0]) prefs.setAppLinkChoice(spaceId, host, app.packageName);
+                    appLinkPrompt = null;
+                    decision.complete(AllowOrDeny.DENY);
+                } else {
+                    toast("No app can open this link");
+                }
+            }
+            dialog.dismiss();
+        });
+        dialog.setOnDismissListener(ignored -> {
+            if (appLinkPrompt != dialog) return;
+            appLinkPrompt = null;
+            // Continue the original web request so redirects, form submissions and new tabs retain their context.
+            decision.complete(link.webLink() ? AllowOrDeny.ALLOW : AllowOrDeny.DENY);
+            if (resumed && link.fallback() != null) showAppLinkFallback(tab.session, link);
+        });
+        appLinkPrompt = dialog;
+        dialog.show();
+        return link.webLink() ? decision : GeckoResult.deny();
+    }
+
+    private void openAppFromMenu(Tab tab, ExternalAppLink link) {
+        ActivityInfo app = link.webApp(this);
+        if (app == null) {
+            toast("No app can open this link");
+            return;
+        }
+        String host = appLinkChoiceHost(tab, link);
+        if (host != null && !app.packageName.equals(prefs.appLinkChoice(currentSpace().id, host))) {
+            askToOpenApp(tab, link, app);
+        } else if (!startExternalApp(link.intent())) toast("No app can open this link");
+    }
+
     private void showAppLinkFallback(GeckoSession session, ExternalAppLink link) {
         if (link.fallback() == null) {
             toast("No app can open this link");
@@ -6777,6 +6868,31 @@ public final class BrowserActivity extends ComponentActivity {
         body.addView(settingRow(R.drawable.ic_plus, "New Space", null, this::createSpace));
     }
 
+    private void openAppLinkChoices(Space space) {
+        appLinkSettingsSpace = space;
+        show(Screen.APP_LINK_CHOICES);
+    }
+
+    private void renderAppLinkChoices(Space space) {
+        LinearLayout body = settingsPage("App link choices", Screen.SPACES);
+        body.addView(section(space.name));
+        var choices = prefs.appLinkChoices(space.id);
+        if (choices.isEmpty()) {
+            TextView empty = ui.text("No saved app link choices", 15, MUTED);
+            empty.setPadding(ui.dp(5), ui.dp(8), ui.dp(5), 0);
+            body.addView(empty);
+        }
+        choices.forEach((host, choice) -> {
+            boolean browser = BrowserPreferences.APP_LINK_BROWSER.equals(choice);
+            ImageView forget = ui.icon(R.drawable.ic_close, MUTED, "Forget choice for " + host, () -> {
+                prefs.setAppLinkChoice(space.id, host, null);
+                show(Screen.APP_LINK_CHOICES);
+            });
+            body.addView(settingRow(browser ? R.drawable.ic_globe : R.drawable.ic_open_in_new, host,
+                    browser ? "Continue in Serene" : "Open app", null, forget));
+        });
+    }
+
     private void renderContainers() {
         LinearLayout body = settingsPage("Containers", Screen.SETTINGS);
         TextView description = ui.text("Tabs in each Container keep their own cookies and site logins. "
@@ -6829,7 +6945,7 @@ public final class BrowserActivity extends ComponentActivity {
         row.addView(rowText(title, subtitle), new LinearLayout.LayoutParams(0, -2, 1));
         if (trailing != null) row.addView(trailing, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(44)));
         row.setContentDescription(subtitle == null ? title : title + ", " + subtitle);
-        ui.action(row, Color.TRANSPARENT, 13, action);
+        if (action != null) ui.action(row, Color.TRANSPARENT, 13, action);
         return row;
     }
 
@@ -6882,9 +6998,10 @@ public final class BrowserActivity extends ComponentActivity {
     private void editSpace(Space space) {
         popup(spaceIcon(space), space.name)
                 .icons(R.drawable.ic_type, R.drawable.ic_space, R.drawable.ic_palette, R.drawable.ic_container,
-                        R.drawable.ic_close, R.drawable.ic_trash, R.drawable.ic_lock)
+                        R.drawable.ic_close, R.drawable.ic_trash, R.drawable.ic_lock, R.drawable.ic_open_in_new)
                 .setItems(new String[]{"Rename Space", "Change icon", "Edit Space theme", "Default Container", "Unload Space",
-                                "Delete Space", space.locked ? "Turn off Space lock" : "Protect with screen lock"},
+                                "Delete Space", space.locked ? "Turn off Space lock" : "Protect with screen lock",
+                                "App link choices"},
                         (dialog, index) -> {
                             switch (index) {
                                 case 0 -> askName("Rename Space", space.name, name -> {
@@ -6901,6 +7018,10 @@ public final class BrowserActivity extends ComponentActivity {
                                 case 4 -> confirmUnload(space, null);
                                 case 5 -> confirmDeleteSpace(space);
                                 case 6 -> changeSpaceLock(space);
+                                case 7 -> {
+                                    if (spaceLocks.requiresUnlock(space)) unlockSpace(space, () -> openAppLinkChoices(space));
+                                    else openAppLinkChoices(space);
+                                }
                             }
                         }).show();
     }
@@ -7401,6 +7522,10 @@ public final class BrowserActivity extends ComponentActivity {
         }
         if (page) {
             if (web) {
+                ExternalAppLink appLink = ExternalAppLink.parse(tab.url);
+                if (appLink != null && appLink.webApp(this) != null) {
+                    menu.row(R.drawable.ic_open_in_new, "Open in app", true, () -> openAppFromMenu(tab, appLink));
+                }
                 menu.row(R.drawable.ic_type, "Reader View", true, () -> openReader(tab));
                 var state = tab.translation;
                 if (state != null && Boolean.TRUE.equals(state.hasVisibleChange)) {
@@ -7848,7 +7973,7 @@ public final class BrowserActivity extends ComponentActivity {
         if (address.hasFocus()) { hideKeyboard(); return; }
         switch (screen) {
             case SYNC, SPACES, CONTAINERS, APPEARANCE, BROWSING, PRIVACY, SITES, INTEGRATIONS -> show(Screen.SETTINGS);
-            case ROUTING -> show(Screen.SPACES);
+            case ROUTING, APP_LINK_CHOICES -> show(Screen.SPACES);
             case SEARCH_SHORTCUTS, HARDWARE_SHORTCUTS -> show(Screen.BROWSING);
             case SETTINGS -> show(returnFromSettings);
             case HISTORY, BOOKMARKS, PASSWORDS, DOWNLOADS -> show(libraryBack);

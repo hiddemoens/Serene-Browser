@@ -279,6 +279,10 @@ final class SereneDialog extends SerenePanel {
         return setMultiChoiceItems(labels, selected, index -> true);
     }
 
+    void addOptionalCheckbox(String label, boolean[] checked) {
+        setMultiChoiceItems(new String[]{label}, checked, index -> true);
+    }
+
     SereneDialog setMultiChoiceItems(String[] labels, boolean[] selected, IntPredicate enabled) {
         for (int i = 0; i < labels.length; i++) {
             int index = i;
