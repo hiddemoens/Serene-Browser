@@ -116,7 +116,7 @@ public final class BrowserActivity extends ComponentActivity {
     private ReaderView readerView;
 
     private enum Screen {
-        PAGE, SPACE, SETTINGS, APPEARANCE, BROWSING, SEARCH_SHORTCUTS, SEARCH_SHORTCUT, HARDWARE_SHORTCUTS,
+        PAGE, SPACE, SETTINGS, GESTURE_TUTORIALS, APPEARANCE, BROWSING, SEARCH_SHORTCUTS, SEARCH_SHORTCUT, HARDWARE_SHORTCUTS,
         PRIVACY, PAYMENT_CARDS, SITES, SYNC, SPACES, SPACE_SETTINGS, ROUTING, ROUTING_RULE, APP_LINK_CHOICES,
         CONTAINERS, CONTAINER_SETTINGS, LAYOUT_BACKUP, BOOKMARKS, HISTORY, RECENTLY_CLOSED, PASSWORDS, DOWNLOADS,
         INTEGRATIONS, LIVE_FOLDER_SETTINGS
@@ -2409,6 +2409,7 @@ public final class BrowserActivity extends ComponentActivity {
         switch (next) {
             case PAGE, SPACE -> { }
             case SETTINGS -> renderSettings();
+            case GESTURE_TUTORIALS -> settingsRows(next, null);
             case APPEARANCE, BROWSING, SEARCH_SHORTCUTS, HARDWARE_SHORTCUTS, PRIVACY, SITES,
                     INTEGRATIONS, SYNC, SPACES, ROUTING, CONTAINERS, LAYOUT_BACKUP, PAYMENT_CARDS ->
                     settingsRows(next, null);
@@ -5186,7 +5187,7 @@ public final class BrowserActivity extends ComponentActivity {
             if (!searching) return;
             if (index.isEmpty()) {
                 mainSettings(new SettingsRows(Screen.SETTINGS, "Settings", null, index));
-                for (Screen page : List.of(Screen.APPEARANCE, Screen.BROWSING, Screen.PRIVACY, Screen.SITES,
+                for (Screen page : List.of(Screen.GESTURE_TUTORIALS, Screen.APPEARANCE, Screen.BROWSING, Screen.PRIVACY, Screen.SITES,
                         Screen.INTEGRATIONS, Screen.SYNC, Screen.SPACES, Screen.ROUTING, Screen.CONTAINERS,
                         Screen.SEARCH_SHORTCUTS, Screen.HARDWARE_SHORTCUTS, Screen.LAYOUT_BACKUP, Screen.PAYMENT_CARDS)) {
                     settingsRows(page, index);
@@ -5253,6 +5254,8 @@ public final class BrowserActivity extends ComponentActivity {
         rows.link(R.drawable.zen_picker_extension_puzzle, "Integrations", "Previews for supported pinned tabs",
                 () -> show(Screen.INTEGRATIONS));
         rows.link(R.drawable.ic_downloads, "Layout and settings backup", null, () -> show(Screen.LAYOUT_BACKUP));
+        rows.link(R.drawable.ic_gesture, "Gesture tutorials", null,
+                () -> show(Screen.GESTURE_TUTORIALS));
         rows.divider(10);
         rows.section("Workspace");
         rows.link(R.drawable.ic_space, "Spaces", null, () -> show(Screen.SPACES));
@@ -5296,6 +5299,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     private void settingsRows(Screen page, List<SettingsSearch.Result> index) {
         String title = switch (page) {
+            case GESTURE_TUTORIALS -> "Gesture tutorials";
             case APPEARANCE -> "Look and feel";
             case BROWSING -> "Browsing and search";
             case PRIVACY -> "Privacy and security";
@@ -5319,6 +5323,7 @@ public final class BrowserActivity extends ComponentActivity {
         };
         SettingsRows rows = new SettingsRows(page, title, index == null ? settingsPage(title, parent) : null, index);
         switch (page) {
+            case GESTURE_TUTORIALS -> renderGestureTutorials(rows);
             case APPEARANCE -> renderAppearance(rows);
             case BROWSING -> renderBrowsing(rows);
             case PRIVACY -> renderPrivacy(rows);
@@ -5332,6 +5337,41 @@ public final class BrowserActivity extends ComponentActivity {
             case HARDWARE_SHORTCUTS -> renderHardwareShortcuts(rows);
             case LAYOUT_BACKUP -> renderBackupSettings(rows);
             case PAYMENT_CARDS -> renderPaymentCards(rows);
+        }
+    }
+
+    private void renderGestureTutorials(SettingsRows rows) {
+        Configuration config = getResources().getConfiguration();
+        boolean tablet = WorkspaceSidebar.widthDp(config.screenWidthDp,
+                config.smallestScreenWidthDp, prefs.mobileView()) > 0;
+        rows.section(tablet ? "Tablet mode" : "Phone");
+        for (GestureTutorial lesson : GestureTutorial.values()) {
+            if (lesson.isTabletOnly() && !tablet) continue;
+            rows.add(R.drawable.ic_gesture, lesson.title, lesson.instruction, () -> {
+                LinearLayout card = ui.column();
+                card.setBackground(ui.surface(TILE, 17));
+                card.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14));
+                TextView title = ui.title(lesson.title, 17);
+                title.setPadding(0, 0, 0, ui.dp(6));
+                card.addView(title);
+                card.addView(ui.text(lesson.instruction, 14, TEXT));
+
+                FrameLayout preview = new FrameLayout(this);
+                GestureTutorial.Sketch sketch = new GestureTutorial.Sketch(this, lesson, tablet,
+                        ui.resolve(MUTED), accent(), ui.resolve(PANEL));
+                preview.addView(sketch, new FrameLayout.LayoutParams(-1, -1));
+                ImageView play = ui.icon(R.drawable.ic_play, TEXT, "Play " + lesson.title, null);
+                ui.action(play, PANEL, 24, () -> {
+                    play.setVisibility(View.INVISIBLE);
+                    sketch.replay(() -> play.setVisibility(View.VISIBLE));
+                });
+                preview.addView(play, new FrameLayout.LayoutParams(ui.dp(48), ui.dp(48), Gravity.CENTER));
+                card.addView(preview, new LinearLayout.LayoutParams(-1, ui.dp(152)));
+                LinearLayout slot = ui.column();
+                slot.addView(card);
+                slot.setPadding(0, 0, 0, ui.dp(10));
+                return slot;
+            });
         }
     }
 
@@ -8499,7 +8539,7 @@ public final class BrowserActivity extends ComponentActivity {
             return;
         }
         switch (screen) {
-            case SYNC, SPACES, CONTAINERS, APPEARANCE, BROWSING, PRIVACY, SITES, INTEGRATIONS,
+            case GESTURE_TUTORIALS, SYNC, SPACES, CONTAINERS, APPEARANCE, BROWSING, PRIVACY, SITES, INTEGRATIONS,
                     LAYOUT_BACKUP -> show(Screen.SETTINGS);
             case ROUTING, SPACE_SETTINGS -> show(Screen.SPACES);
             case APP_LINK_CHOICES -> show(Screen.SPACE_SETTINGS);
