@@ -4,6 +4,7 @@ package org.serene.android;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.Shader;
@@ -76,43 +77,41 @@ final class SpaceGradient {
     }
 
     void resize(Rect bounds) {
-        float width = bounds.width(), height = bounds.height();
-        float centerX = bounds.exactCenterX(), centerY = bounds.exactCenterY();
         if (colors.length == 1) {
             if (!custom) solid = painted(rgb(colors[0]));
             return;
         }
+
+        // Fit both axes independently so the gradient reaches the corners at any aspect ratio.
+        Matrix fit = new Matrix();
+        fit.setScale(bounds.width(), bounds.height());
+        fit.postTranslate(bounds.left, bounds.top);
         if (custom) {
-            float dx = -.5f, dy = -(float) Math.sqrt(.75);
-            float halfSpan = (Math.abs(dx) * width + Math.abs(dy) * height) / 2;
-            base = new LinearGradient(centerX - dx * halfSpan, centerY - dy * halfSpan,
-                    centerX + dx * halfSpan, centerY + dy * halfSpan, colors, null, Shader.TileMode.CLAMP);
+            base = new LinearGradient(0, 1, 1, 0, colors, null, Shader.TileMode.CLAMP);
+            base.setLocalMatrix(fit);
             return;
         }
 
-        float aspect = height / width;
-        float dx = Math.min(width, width / aspect);
-        float dy = Math.min(height, height * aspect);
         double[] first = toOklab(colors[0]);
         double[] second = toOklab(colors[1]);
         int[] samples = new int[STOP_COUNT];
         for (int i = 0; i < samples.length; i++) {
             samples[i] = painted(baseAt(first, second, i / (double) (samples.length - 1)));
         }
-        base = new LinearGradient(centerX - dx / 2, centerY - dy / 2,
-                centerX + dx / 2, centerY + dy / 2, samples, null, Shader.TileMode.CLAMP);
+        base = new LinearGradient(0, 0, 1, 1, samples, null, Shader.TileMode.CLAMP);
+        base.setLocalMatrix(fit);
         if (colors.length > 2) {
             overlays = new Shader[OVERLAY_STRIPS];
             double[] accent = rgb(colors[2]);
             for (int strip = 0; strip < overlays.length; strip++) {
                 double x = (strip + .5) / overlays.length;
                 int[] stops = new int[STOP_COUNT];
-                for (int i = 1; i < stops.length; i++) {
+                for (int i = 0; i < stops.length - 1; i++) {
                     double y = i / (double) (stops.length - 1);
-                    stops[i] = overlayStop(baseAt(first, second, referencePosition(x, y)), accent,
-                            y * OVERLAY_ALPHA);
+                    stops[i] = overlayStop(baseAt(first, second, (x + y) / 2), accent,
+                            x * (1 - y) * OVERLAY_ALPHA);
                 }
-                stops[0] = stops[1] & 0x00ffffff;
+                stops[stops.length - 1] = stops[stops.length - 2] & 0x00ffffff;
                 overlays[strip] = new LinearGradient(0, bounds.top, 0, bounds.bottom,
                         stops, null, Shader.TileMode.CLAMP);
             }
@@ -124,19 +123,13 @@ final class SpaceGradient {
         paint.setShader(base);
         canvas.drawRect(bounds, paint);
         if (overlays == null) return;
-        int stripWidth = (bounds.width() + overlays.length - 1) / overlays.length;
         for (int i = 0; i < overlays.length; i++) {
-            int left = bounds.left + i * stripWidth;
-            if (left >= bounds.right) break;
+            int left = bounds.left + i * bounds.width() / overlays.length;
+            int right = bounds.left + (i + 1) * bounds.width() / overlays.length;
             paint.setShader(overlays[i]);
-            canvas.drawRect(left, bounds.top, Math.min(left + stripWidth, bounds.right), bounds.bottom, paint);
+            canvas.drawRect(left, bounds.top, right, bounds.bottom, paint);
         }
         paint.setShader(null);
-    }
-
-    private static double referencePosition(double x, double y) {
-        double dy = 1 / 1.6;
-        return clamp((x + (y - (1 - dy) / 2) * dy) / (1 + dy * dy));
     }
 
     private static double[] baseAt(double[] first, double[] second, double position) {
