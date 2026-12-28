@@ -481,7 +481,7 @@ public final class BrowserActivity extends ComponentActivity {
         downloadShortcut.addView(downloadIndicator, new FrameLayout.LayoutParams(-1, -1));
         sidebarDownloads = new DownloadIndicator(this, ui, true, this::openDownloads);
         updateArea = new FrameLayout(this);
-        updates = new AppUpdates(this, ui, updateArea);
+        if (BuildConfig.GITHUB_UPDATES) updates = new AppUpdates(this, ui, updateArea);
         browserFrame = new FrameLayout(this);
         browserFrame.addView(root, new FrameLayout.LayoutParams(-1, -1));
         // Keep the bubble aligned with content while giving its elevation shadow the full window.
@@ -2137,7 +2137,7 @@ public final class BrowserActivity extends ComponentActivity {
         super.onStart();
         if (screen == Screen.PRIVACY) show(Screen.PRIVACY);
         else ((SereneApplication) getApplication()).refreshWebsitePush();
-        if (privateSpace == null) updates.start(prefs.enabled("updateChecks", true));
+        if (updates != null && privateSpace == null) updates.start(prefs.enabled("updateChecks", true));
         foreground = true;
         liveFolders.setActive(privateSpace == null && !spaceLocks.requiresUnlock(store.active));
         if (firstStart || changesPending || System.currentTimeMillis() - sync.getLastSync() >= 300000L)
@@ -2396,7 +2396,7 @@ public final class BrowserActivity extends ComponentActivity {
         updateWorkspaceSidebar(pageReturn);
         positionBar(next);
         updateSearchLoadOutline();
-        updates.theme(color, backdrop());
+        if (updates != null) updates.theme(color, backdrop());
         addressIcon.setImageResource(privateSpace == null ? R.drawable.ic_search : R.drawable.ic_private);
         addressIcon.setColorFilter(next == Screen.PAGE || privateSpace != null ? color : ui.resolve(MUTED));
         address.setImportantForAutofill(privateSpace == null ? View.IMPORTANT_FOR_AUTOFILL_AUTO : View.IMPORTANT_FOR_AUTOFILL_NO);
@@ -5262,10 +5262,12 @@ public final class BrowserActivity extends ComponentActivity {
         rows.link(R.drawable.ic_history, "History", null, () -> openLibrary(Screen.HISTORY));
         rows.link(R.drawable.ic_downloads, "Downloads", null, this::openDownloads);
         rows.link(R.drawable.ic_lock, "Saved passwords", null, this::openSavedPasswords);
-        rows.section("App updates");
-        rows.row(R.drawable.ic_refresh, "Check for updates", "GitHub Releases", updates::check);
-        if (!BuildConfig.DEBUG) rows.toggle(R.drawable.ic_history, "Automatic checks",
-                "Check GitHub once a day when you open the browser", "updateChecks", true);
+        if (updates != null) {
+            rows.section("App updates");
+            rows.row(R.drawable.ic_refresh, "Check for updates", "GitHub Releases", updates::check);
+            if (!BuildConfig.DEBUG) rows.toggle(R.drawable.ic_history, "Automatic checks",
+                    "Check GitHub once a day when you open the browser", "updateChecks", true);
+        }
         rows.divider(20);
         rows.add(R.drawable.ic_space, "Licenses and source", "About", this::settingsAbout);
     }
@@ -8542,7 +8544,7 @@ public final class BrowserActivity extends ComponentActivity {
         cancelDownloadAbsorption();
         downloadShortcut.animate().cancel();
         browser.removeCallbacks(sampleSiteColor);
-        updates.close();
+        if (updates != null) updates.close();
         dismissLinkPreview();
         dismissSheet();
         if (miniBrowser != null) discardMiniBrowser();
