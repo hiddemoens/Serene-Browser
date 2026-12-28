@@ -13,6 +13,10 @@ Use Zen on desktop and have an Android phone? Help test Serene’s Spaces, Conta
 
 [Request a tester invite](mailto:hiddelmoens@gmail.com?subject=Serene%20Browser%20closed%20test) with the email address you use for Google Play. After receiving the opt-in link, install Serene, try it in everyday use, and reply with feedback. If you can, stay opted in for at least 14 days.
 
+## Known issues
+
+**Passkeys on Android.** Creating or using website passkeys stored in Google Password Manager can fail in Serene, including when signing in to a Mozilla account for Sync. Google Password Manager requires [browser approval](https://developer.android.com/identity/sign-in/privileged-apps) before Serene can use Android Credential Manager to handle passkeys on behalf of websites. We’ve requested approval and are awaiting confirmation from Google. Use another sign-in method if the site offers one.
+
 ## Screenshots
 
 <img src="docs/screenshots/studio.webp" width="185" alt="Studio Space with Essentials, pinned reference pages, and open tabs"> <img src="docs/screenshots/explore.webp" width="185" alt="Explore Space with its own Essentials and theme"> <img src="docs/screenshots/reading.webp" width="185" alt="Reading Space with book and library shortcuts"> <img src="docs/screenshots/browsing.webp" width="185" alt="Serene displaying a Project Gutenberg book page">
