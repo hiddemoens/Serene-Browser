@@ -131,6 +131,10 @@ final class SiteIcons {
             display(view, icon);
             return;
         }
+        // A Space swipe rebuilds the destination views. Keep an already decoded
+        // origin icon visible while checking for a tile-specific icon on disk.
+        Bitmap fallback = tileId == null ? null : icons.get(site);
+        if (fallback != null) display(view, fallback);
         var listeners = waiting.computeIfAbsent(key, ignored -> new java.util.ArrayList<>());
         listeners.removeIf(ref -> ref.get() == null);
         listeners.add(new java.lang.ref.WeakReference<>(view));
@@ -147,8 +151,8 @@ final class SiteIcons {
             }
             Bitmap result = saved;
             ui.post(() -> {
-                if (icons.get(key) == null) display(view, result);
-                else display(view, icons.get(key));
+                Bitmap current = icons.get(key);
+                display(view, current == null ? result : current);
             });
         });
     }

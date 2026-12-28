@@ -2847,13 +2847,13 @@ public final class BrowserActivity extends ComponentActivity {
         scroll.setFillViewport(true);
         swipe.outgoing = scroll;
         host.addView(swipe, new LinearLayout.LayoutParams(-1, 0, 1));
-        openTabsStart = populateSpace(swipe.content, space, tabs(), privateSpace != null, pageReturn, inSidebar);
+        openTabsStart = populateSpace(swipe.content, space, tabs(), privateSpace != null, pageReturn, inSidebar, null);
         addSpaceSwitcher(host, space, swipe);
         return (ScrollView) swipe.content.getParent();
     }
 
     private View populateSpace(LinearLayout list, Space space, SpaceTabs owner, boolean privateMode,
-                               PageReturn pageReturn, boolean inSidebar) {
+                               PageReturn pageReturn, boolean inSidebar, Map<Shortcut, View> previewIcons) {
         ArrayList<Shortcut> tiles = privateMode ? new ArrayList<>()
                 : store.essentials.getOrDefault(space.containerId, new ArrayList<>());
         LinearLayout heading = ui.row();
@@ -2878,7 +2878,9 @@ public final class BrowserActivity extends ComponentActivity {
             ui.bindLongClick(list, () -> createTabFolder(space, TabFolders.ROOT));
             dropTarget(heading, drag -> placeDragged(drag, true, null));
         }
-        if (!tiles.isEmpty() || !privateMode && !space.splitEssentials.isEmpty()) addEssentials(list, space, tiles, owner, pageReturn);
+        if (!tiles.isEmpty() || !privateMode && !space.splitEssentials.isEmpty()) {
+            addEssentials(list, space, tiles, owner, pageReturn, previewIcons);
+        }
         addDivider(list, 12);
         boolean hasPinnedTabs = !space.pins.isEmpty() || !space.folders.folders.isEmpty();
         if (!privateMode) {
@@ -3039,7 +3041,7 @@ public final class BrowserActivity extends ComponentActivity {
         private final int activeColor;
         private final int buttonWidth;
         private final int inactiveColor = ui.resolve(MUTED);
-        private final boolean fullColor;
+        private final android.graphics.ColorMatrix saturation;
         private float selection = -1f;
 
         SpaceButton(View icon, String iconValue, String name, boolean selected, int activeColor,
@@ -3048,7 +3050,8 @@ public final class BrowserActivity extends ComponentActivity {
             this.icon = icon;
             this.activeColor = activeColor;
             this.buttonWidth = buttonWidth;
-            fullColor = iconValue.startsWith("data:image/") || SpaceIcons.isEmoji(iconValue);
+            saturation = iconValue.startsWith("data:image/") || SpaceIcons.isEmoji(iconValue)
+                    ? new android.graphics.ColorMatrix() : null;
             if (icon instanceof ImageView image) image.setScaleType(ImageView.ScaleType.FIT_CENTER);
             addView(icon, new FrameLayout.LayoutParams(ui.dp(20), ui.dp(20), Gravity.CENTER));
             setContentDescription(name);
@@ -3069,19 +3072,17 @@ public final class BrowserActivity extends ComponentActivity {
             float scale = .60f + .40f * amount;
             icon.setScaleX(scale);
             icon.setScaleY(scale);
-            int color = ColorUtils.blendARGB(inactiveColor, activeColor, amount);
             if (icon instanceof ImageView image) {
-                if (fullColor) {
-                    android.graphics.ColorMatrix saturation = new android.graphics.ColorMatrix();
+                if (saturation != null) {
                     saturation.setSaturation(amount);
                     image.setColorFilter(new android.graphics.ColorMatrixColorFilter(saturation));
                 } else {
-                    image.setColorFilter(color);
+                    image.setColorFilter(ColorUtils.blendARGB(inactiveColor, activeColor, amount));
                 }
             } else if (icon instanceof FrameLayout marker) {
                 GradientDrawable dot = (GradientDrawable) marker.getChildAt(0).getBackground();
                 dot.mutate();
-                dot.setColor(color);
+                dot.setColor(ColorUtils.blendARGB(inactiveColor, activeColor, amount));
             }
         }
     }
@@ -3127,17 +3128,20 @@ public final class BrowserActivity extends ComponentActivity {
 
     private View siteIcon(String url, String title, int size, String id, String customIcon, boolean essential) {
         FrameLayout icon = new FrameLayout(this);
-        TextView label = ui.title(monogram(url, title), size * 2 / 3);
-        label.setGravity(Gravity.CENTER);
-        label.setBackground(ui.surface(tint(ui.resolve(PANEL), COLORS[Math.floorMod(url.hashCode(), COLORS.length)], .35f), 8));
-        icon.addView(label, new FrameLayout.LayoutParams(-1, -1));
         ImageView image = new ImageView(this);
-        image.setTag(label);
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);
         image.setBackground(ui.surface(Color.TRANSPARENT, 6));
         image.setClipToOutline(true);
-        icon.addView(image, new FrameLayout.LayoutParams(-1, -1));
         if (!siteIcons.bindCustom(image, customIcon, ui.resolve(TEXT))) siteIcons.bind(image, url, id, essential);
+        if (image.getDrawable() == null) {
+            TextView label = ui.title(monogram(url, title), size * 2 / 3);
+            label.setGravity(Gravity.CENTER);
+            label.setBackground(ui.surface(tint(ui.resolve(PANEL),
+                    COLORS[Math.floorMod(url.hashCode(), COLORS.length)], .35f), 8));
+            icon.addView(label, new FrameLayout.LayoutParams(-1, -1));
+            image.setTag(label);
+        }
+        icon.addView(image, new FrameLayout.LayoutParams(-1, -1));
         return icon;
     }
 
@@ -3165,8 +3169,13 @@ public final class BrowserActivity extends ComponentActivity {
         }
     }
 
+    private record EssentialIconHandoff(Space space, Map<Shortcut, View> icons) {}
+    private EssentialIconHandoff essentialIconHandoff;
+
     private void addEssentials(LinearLayout list, Space space, ArrayList<Shortcut> tiles, SpaceTabs owner,
-                               PageReturn pageReturn) {
+                               PageReturn pageReturn, Map<Shortcut, View> previewIcons) {
+        EssentialIconHandoff handoff = essentialIconHandoff;
+        Map<Shortcut, View> handoffIcons = handoff != null && handoff.space() == space ? handoff.icons() : null;
         int columns = prefs.columns();
         EssentialGrid grid = new EssentialGrid(this, columns);
         for (int i = 0; i < tiles.size(); i++) {
@@ -3186,8 +3195,14 @@ public final class BrowserActivity extends ComponentActivity {
                     super.onMeasure(widthSpec, heightSpec);
                 }
             };
-            tile.addView(siteIcon(item.url(), item.title(), 29, item.id(), item.customIcon(), true),
-                    new FrameLayout.LayoutParams(ui.dp(29), ui.dp(29), Gravity.CENTER));
+            View icon = handoffIcons == null ? null : handoffIcons.remove(item);
+            if (icon == null) {
+                icon = siteIcon(item.url(), item.title(), 29, item.id(), item.customIcon(), true);
+            } else {
+                ((ViewGroup) icon.getParent()).removeView(icon);
+            }
+            if (previewIcons != null) previewIcons.put(item, icon);
+            tile.addView(icon, new FrameLayout.LayoutParams(ui.dp(29), ui.dp(29), Gravity.CENTER));
             tile.setContentDescription(item.title() + (selected ? ", current tab" : ""));
             tile.setTooltipText(item.title());
             ui.action(tile, selected ? SELECTED : TILE, 15,
@@ -4694,6 +4709,7 @@ public final class BrowserActivity extends ComponentActivity {
         private LinearLayout content;
         private View outgoing;
         private LinearLayout preview;
+        private Map<Shortcut, View> previewEssentialIcons;
         private Space target;
         private SpaceBackdrop.Morph backdropMorph;
         private android.view.VelocityTracker velocity;
@@ -4755,8 +4771,9 @@ public final class BrowserActivity extends ComponentActivity {
             overlay.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             overlay.setAlpha(0f);
             Space destination = target == null ? prefs.privateSpace("") : target;
+            previewEssentialIcons = new HashMap<>();
             populateSpace(preview, destination, target == null ? null : sessions.get(target.id),
-                    target == null, null, inSidebar);
+                    target == null, null, inSidebar, previewEssentialIcons);
             if (root.getBackground() instanceof SpaceBackdrop source) {
                 backdropMorph = new SpaceBackdrop.Morph(source, backdrop(destination));
                 root.setBackground(backdropMorph);
@@ -4768,6 +4785,7 @@ public final class BrowserActivity extends ComponentActivity {
             if (preview != null) {
                 removeView((View) preview.getParent());
                 preview = null;
+                previewEssentialIcons = null;
             }
             outgoing.setTranslationX(0f);
             outgoing.setAlpha(1f);
@@ -4811,26 +4829,25 @@ public final class BrowserActivity extends ComponentActivity {
             outgoing.setAlpha(1f - progress);
 
             float viewportRange = Math.max(1f, getHeight() * .42f);
-            float backgroundProgress = Math.min(clamp((progress - .88f) / .12f), clamp((release - .70f) / .30f));
-            drawRows(preview, -overlay.getScrollY(), viewportRange, backgroundProgress);
+            drawRows(preview, -overlay.getScrollY(), viewportRange);
         }
 
-        private void drawRows(LinearLayout column, float columnTop, float viewportRange, float backgroundProgress) {
+        private void drawRows(LinearLayout column, float columnTop, float viewportRange) {
             if (column.getClipChildren()) column.setClipChildren(false);
             for (int i = 0; i < column.getChildCount(); i++) {
                 View row = column.getChildAt(i);
                 float top = columnTop + row.getTop();
                 if (row instanceof LinearLayout group && group.getOrientation() == LinearLayout.VERTICAL) {
-                    drawRows(group, top, viewportRange, backgroundProgress);
+                    drawRows(group, top, viewportRange);
                 } else if (row instanceof EssentialGrid tiles) {
-                    drawEssentialRows(tiles, top, viewportRange, backgroundProgress);
+                    drawEssentialRows(tiles, top, viewportRange);
                 } else {
                     drawRow(row, rowProgress(top, row.getHeight(), viewportRange), 0f);
                 }
             }
         }
 
-        private void drawEssentialRows(EssentialGrid tiles, float top, float viewportRange, float backgroundProgress) {
+        private void drawEssentialRows(EssentialGrid tiles, float top, float viewportRange) {
             if (tiles.getClipChildren()) tiles.setClipChildren(false);
             float halfWidth = tiles.getWidth() / 2f;
             for (int i = 0; i < tiles.getChildCount(); i++) {
@@ -4840,7 +4857,6 @@ public final class BrowserActivity extends ComponentActivity {
                 float spread = ui.dp(8) * (1f - rowProgress);
                 float fromCenter = (tile.getLeft() + tile.getWidth() / 2f - halfWidth) / Math.max(1f, halfWidth);
                 drawRow(tile, rowProgress, fromCenter * spread);
-                tile.getBackground().mutate().setAlpha(Math.round(255 * backgroundProgress));
             }
         }
 
@@ -4877,6 +4893,7 @@ public final class BrowserActivity extends ComponentActivity {
                 @Override public void onAnimationEnd(android.animation.Animator animator) {
                     settling = null;
                     if (!isAttachedToWindow()) return;
+                    var icons = previewEssentialIcons;
                     removePreview();
                     progress = release = 0f;
                     if (commit) {
@@ -4887,7 +4904,12 @@ public final class BrowserActivity extends ComponentActivity {
                         } else if (store.spaces.contains(target)) {
                             ui.haptics.play(SpaceGestureFrame.this);
                             previousSpaceButton = target.id;
-                            switchSpace(target);
+                            essentialIconHandoff = new EssentialIconHandoff(target, icons);
+                            try {
+                                switchSpace(target);
+                            } finally {
+                                essentialIconHandoff = null;
+                            }
                         }
                     }
                     clearBackdropMorph();

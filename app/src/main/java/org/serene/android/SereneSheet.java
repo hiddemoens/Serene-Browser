@@ -10,7 +10,6 @@ import android.graphics.Color;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
-import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -20,8 +19,8 @@ import java.util.ArrayDeque;
 
 /** Floating action sheet using the active Space's backdrop and toolbar position. */
 final class SereneSheet extends SerenePanel {
-    private final LinearLayout tiles;
-    private final LinearLayout navigation;
+    private LinearLayout tiles;
+    private LinearLayout navigation;
     private final LinearLayout mainMenu;
     private final FrameLayout menuPages;
     private final int pageGravity;
@@ -40,9 +39,6 @@ final class SereneSheet extends SerenePanel {
         menuPages = new FrameLayout(getContext());
         menuPages.addView(mainMenu, new FrameLayout.LayoutParams(-1, -2, pageGravity));
         body.addView(menuPages, new LinearLayout.LayoutParams(-1, -2));
-        tiles = ui.row();
-        navigation = ui.row();
-        navigation.setBackground(ui.surface(TILE, 17));
     }
 
     private LinearLayout header(View icon, String title, boolean back) {
@@ -98,7 +94,7 @@ final class SereneSheet extends SerenePanel {
         float nextAlpha = nextMenu.getAlpha();
         menuAnimation = ValueAnimator.ofFloat(0f, 1f);
         menuAnimation.setDuration(260);
-        menuAnimation.setInterpolator(new PathInterpolator(.25f, .1f, .25f, 1f));
+        menuAnimation.setInterpolator(OPEN_EASING);
         menuAnimation.addUpdateListener(animation -> {
             float t = (float) animation.getAnimatedValue();
             setMenuHeight(Math.round(startHeight + (endHeight - startHeight) * t));
@@ -161,6 +157,11 @@ final class SereneSheet extends SerenePanel {
         animateMenuChange(parent.view(), parent.scroll());
     }
 
+    @Override protected void onStop() {
+        if (menuAnimation != null) menuAnimation.end();
+        super.onStop();
+    }
+
     @Override public void onBackPressed() {
         if (!parents.isEmpty()) closeSubmenu();
         else super.onBackPressed();
@@ -205,7 +206,8 @@ final class SereneSheet extends SerenePanel {
     }
 
     private void addTile(int icon, String title, String description, boolean enabled, Runnable action) {
-        if (tiles.getParent() == null) {
+        if (tiles == null) {
+            tiles = ui.row();
             tiles.setPadding(0, ui.dp(5), 0, ui.dp(7));
             mainMenu.addView(tiles);
         }
@@ -263,7 +265,9 @@ final class SereneSheet extends SerenePanel {
     }
 
     void navigation(int icon, String label, boolean enabled, Runnable action) {
-        if (navigation.getParent() == null) {
+        if (navigation == null) {
+            navigation = ui.row();
+            navigation.setBackground(ui.surface(TILE, 17));
             LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, ui.dp(52));
             size.topMargin = ui.dp(8);
             mainMenu.addView(navigation, size);

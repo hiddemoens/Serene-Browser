@@ -9,7 +9,6 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.accessibility.AccessibilityEvent;
-import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -102,11 +101,7 @@ final class PageContextMenu extends FrameLayout {
         host.addView(this, new LayoutParams(-1, -1));
         panel.setPivotX(Math.max(0, Math.min(bounds.width(), x - bounds.left)));
         panel.setPivotY(bounds.bottom <= y ? bounds.height() : 0);
-        panel.setAlpha(0f);
-        panel.setScaleX(.94f);
-        panel.setScaleY(.94f);
-        panel.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(155)
-                .setInterpolator(new DecelerateInterpolator()).start();
+        SerenePanel.animateEntrance(panel, 0f, .94f);
         panel.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED);
         return true;
     }

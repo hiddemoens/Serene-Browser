@@ -2,6 +2,7 @@ package org.serene.android;
 
 import static org.serene.android.SereneChrome.*;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
 import android.graphics.Color;
@@ -12,6 +13,7 @@ import android.view.View;
 import android.view.ViewOutlineProvider;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.animation.PathInterpolator;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 
@@ -63,12 +65,32 @@ abstract class SerenePanel extends Dialog {
         window.getDecorView().setPadding(inset, ui.dp(9), inset, ui.dp(9));
     }
 
+    static final PathInterpolator OPEN_EASING = new PathInterpolator(.2f, .72f, .24f, 1f);
+
+    static void animateEntrance(View surface, float offsetY, float initialScale) {
+        surface.animate().cancel();
+        boolean animate = ValueAnimator.areAnimatorsEnabled();
+        surface.setTranslationY(animate ? offsetY : 0f);
+        surface.setScaleX(animate ? initialScale : 1f);
+        surface.setScaleY(animate ? initialScale : 1f);
+        surface.setAlpha(animate ? 0f : 1f);
+        if (animate) {
+            surface.animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                    .setDuration(155).setInterpolator(OPEN_EASING).start();
+        }
+    }
+
     @Override public void show() {
+        boolean alreadyShowing = isShowing();
         super.show();
+        if (alreadyShowing) return;
         int width = getContext().getResources().getDisplayMetrics().widthPixels;
         getWindow().setLayout(Math.min(width, ui.dp(gravity == Gravity.CENTER ? 452 : 480)), -2);
-        panel.setTranslationY(ui.dp(gravity == Gravity.TOP ? -16 : gravity == Gravity.CENTER ? 6 : 16));
-        panel.setAlpha(0f);
-        panel.animate().translationY(0).alpha(1).setDuration(155).start();
+        animateEntrance(panel, ui.dp(gravity == Gravity.TOP ? -16 : gravity == Gravity.CENTER ? 6 : 16), 1f);
+    }
+
+    @Override protected void onStop() {
+        panel.animate().cancel();
+        super.onStop();
     }
 }
