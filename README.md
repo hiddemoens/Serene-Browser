@@ -9,7 +9,7 @@ Unofficial mobile companion for Zen Browser. Browse in Spaces, keep your favorit
 
 ## Join closed testing on Google Play
 
-Use Zen on desktop and have an Android phone? Help test Serene’s Spaces, Containers, and optional Mozilla Sync. The closed test is currently available to Google Play accounts in the Netherlands.
+Use Zen on desktop and have an Android phone? Help test Serene’s Spaces, Containers, and optional Mozilla Sync. Tester invite requests are welcome from any country.
 
 [Request a tester invite](mailto:hiddelmoens@gmail.com?subject=Serene%20Browser%20closed%20test) with the email address you use for Google Play. After receiving the opt-in link, install Serene, try it in everyday use, and reply with feedback. If you can, stay opted in for at least 14 days.
 
