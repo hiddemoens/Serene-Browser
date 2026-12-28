@@ -11,9 +11,24 @@ on:
         description: Android version code higher than the last uploaded build
         required: true
         type: string
+      track:
+        description: Google Play destination
+        type: choice
+        default: bundle-only
+        options:
+          - bundle-only
+          - internal
+          - alpha
+      source_commit:
+        description: Tagged release commit on main, or leave empty for current main
+        type: string
 
 permissions:
   contents: read
+
+concurrency:
+  group: android-play-release
+  queue: max
 
 jobs:
   bundle:
@@ -26,6 +41,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check out the tagged source
+        if: inputs.source_commit != ''
+        env:
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+        run: |
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$SOURCE_COMMIT" HEAD
+          git checkout --detach "$SOURCE_COMMIT"
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
@@ -59,7 +84,7 @@ jobs:
           ZEN_FIREBASE_API_KEY: ${{ vars.ZEN_FIREBASE_API_KEY }}
           ZEN_FIREBASE_PROJECT_ID: ${{ vars.ZEN_FIREBASE_PROJECT_ID }}
           ZEN_FIREBASE_SENDER_ID: ${{ vars.ZEN_FIREBASE_SENDER_ID }}
-        run: ./gradlew --no-daemon --build-cache :app:bundlePlay
+        run: GITHUB_SHA="$(git rev-parse HEAD)" ./gradlew --no-daemon --build-cache :app:bundlePlay
 
       - name: Sign and verify bundle
         env:
@@ -86,3 +111,34 @@ jobs:
           path: Serene-Browser-Play-v${{ inputs.version_name }}-${{ inputs.version_code }}.aab
           if-no-files-found: error
           compression-level: 0
+
+  upload:
+    if: inputs.track != 'bundle-only'
+    needs: bundle
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Serene-Browser-Play-v${{ inputs.version_name }}-${{ inputs.version_code }}
+          path: play-bundle
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        id: auth
+        with:
+          workload_identity_provider: ${{ vars.PLAY_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.PLAY_PUBLISHER_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+          create_credentials_file: false
+      - name: Upload to Google Play testing
+        env:
+          PLAY_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          PLAY_TRACK: ${{ inputs.track }}
+          SERENE_VERSION_NAME: ${{ inputs.version_name }}
+          SERENE_VERSION_CODE: ${{ inputs.version_code }}
+        run: bash .github/scripts/upload-play-bundle.sh

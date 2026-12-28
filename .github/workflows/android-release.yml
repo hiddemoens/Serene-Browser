@@ -16,6 +16,9 @@ jobs:
   release:
     if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    outputs:
+      version_name: ${{ steps.version.outputs.name }}
+      version_code: ${{ steps.version.outputs.code }}
     defaults:
       run:
         shell: bash
@@ -38,6 +41,7 @@ jobs:
           echo "$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_PATH"
 
       - name: Resolve release version
+        id: version
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -80,8 +84,12 @@ jobs:
             fi
           fi
 
+          # Play's first internal release already used version code 14.
+          if (( code < 15 )); then code=15; fi
           echo "SERENE_VERSION_NAME=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
           echo "SERENE_VERSION_CODE=$code" >> "$GITHUB_ENV"
+          echo "name=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
 
       - name: Test Android app
         run: ./gradlew --no-daemon --build-cache -PsplitApks :app:testDebugUnitTest
@@ -160,3 +168,20 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --verify-tag --latest --generate-notes \
             --notes "$notes" \
             --title "Serene Browser $GITHUB_REF_NAME"
+
+  dispatch-play:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && vars.PLAY_WORKLOAD_IDENTITY_PROVIDER != '' && vars.PLAY_PUBLISHER_SERVICE_ACCOUNT != ''
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Queue Play build for closed Alpha
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SERENE_VERSION_NAME: ${{ needs.release.outputs.version_name }}
+          SERENE_VERSION_CODE: ${{ needs.release.outputs.version_code }}
+        run: |
+          gh workflow run android-play.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            --field "version_name=$SERENE_VERSION_NAME" --field "version_code=$SERENE_VERSION_CODE" \
+            --field "source_commit=$GITHUB_SHA" --field track=alpha
