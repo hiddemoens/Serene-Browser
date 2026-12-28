@@ -38,4 +38,4 @@ Serene Browser has no separate Serene account. If you connected a Mozilla accoun
 
 ## Contact and changes
 
-For privacy questions or requests concerning personal data held by the project, email Hidde Moens at [hidde.moens20@gmail.com](mailto:hidde.moens20@gmail.com). Material changes will be posted here with a revised effective date.
+For privacy questions or requests concerning personal data held by the project, email Hidde Moens at [hiddelmoens@gmail.com](mailto:hiddelmoens@gmail.com). Material changes will be posted here with a revised effective date.

@@ -6,6 +6,7 @@ Original Serene Browser source code is licensed under MPL 2.0.
 Mozilla GeckoView 162.0.20261218144139 and Android Components 162.0.2
 MPL 2.0 and third-party licenses. To read GeckoView's included notices, enter about:license in the address bar.
 [Mozilla source](https://hg.mozilla.org/releases/mozilla-release/rev/b9752a64d66f3a56ba7c6ae2811da23650f41a50)
+Serene modifies GeckoView's date-picker event handler at build time. The patch is in app/build.gradle in the matching Serene source linked above.
 
 Mozilla Application Services 162.0 (MPL 2.0) · [Application Services source](https://github.com/mozilla/application-services/tree/v162.0)
 
@@ -14,10 +15,8 @@ Firebase Cloud Messaging Android SDK 25.0.2 (Apache 2.0 and third-party licenses
 
 The Serene Browser launcher and in-app logos are original project artwork.
 
-Site icons from Zen Browser and Mozilla Firefox (MPL 2.0).
-[Zen icons](https://github.com/zen-browser/desktop/tree/dev/src/zen/images/favicons) · [Firefox icons](https://github.com/mozilla-firefox/firefox/tree/main/browser/extensions/newtab) · [MPL 2.0](https://mozilla.org/MPL/2.0/)
-
 Interface icons from Lucide. See Lucide-LICENSE.txt.
+The Downloads vector is adapted from [Lucide 0.468.0 download.svg](https://github.com/lucide-icons/lucide/blob/0.468.0/icons/download.svg).
 
 Space and Container icons converted from Firefox Proton usercontext SVGs
 as shipped in Zen Browser, MPL 2.0.
@@ -25,10 +24,8 @@ as shipped in Zen Browser, MPL 2.0.
 
 Custom picker icons converted from the Ionicons SVGs shipped with Zen Browser 1.27.1b.
 [Zen picker icons](https://github.com/zen-browser/desktop/tree/1.27.1b/src/browser/themes/shared/zen-icons/common/selectable)
-Ionicons by Ionic, MIT License. See Ionicons-LICENSE.txt.
+The converted vectors retain Zen's MPL 2.0 notices. Original Ionicons artwork is by Ionic under the MIT License. See Ionicons-LICENSE.txt.
+Existing synced GitHub icon selections use the generic Ionicons code glyph.
 
-Grain, sand, denim and tweed texture tiles from Zen Browser 1.27.1b.
-[Zen textures](https://github.com/zen-browser/desktop/tree/1.27.1b/src/zen/images) · [MPL 2.0](https://mozilla.org/MPL/2.0/)
-
-Downloads icon converted from the Zen Desktop SVG.
-[Zen Downloads icon](https://github.com/zen-browser/desktop/blob/dev/src/browser/themes/shared/zen-icons/nucleo/downloads.svg) · [MPL 2.0](https://mozilla.org/MPL/2.0/)
+Grain, sand, denim and tweed texture tiles from Zen Browser 1.27.1b, distributed under MPL 2.0. Serene ships unmodified copies of grain-bg.png, sand-bg.png, denim-bg.png and tweed-bg.png under local resource names.
+[Zen texture source](https://github.com/zen-browser/desktop/tree/1.27.1b/src/zen/images) · [Zen license](https://github.com/zen-browser/desktop/blob/1.27.1b/LICENSE)

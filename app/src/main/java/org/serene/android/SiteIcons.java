@@ -45,16 +45,6 @@ final class SiteIcons {
         cache = context.getCacheDir();
     }
 
-    private static int bundled(String host) {
-        if (host == null) return 0;
-        return switch (host) {
-            case "github.com" -> R.drawable.site_github;
-            case "mail.google.com" -> R.drawable.site_gmail;
-            case "calendar.google.com" -> R.drawable.site_calendar;
-            default -> 0;
-        };
-    }
-
     private static String origin(Uri uri) {
         return uri.getScheme() + "://" + uri.getEncodedAuthority();
     }
@@ -136,11 +126,6 @@ final class SiteIcons {
         Uri uri = Uri.parse(url);
         String site = origin(uri);
         String key = tileId == null ? site : tileId;
-        int resource = bundled(uri.getHost());
-        if (resource != 0) {
-            view.setImageResource(resource);
-            ((android.view.View) view.getTag()).setVisibility(android.view.View.INVISIBLE);
-        }
         Bitmap icon = icons.get(key);
         if (icon != null) {
             display(view, icon);
@@ -154,7 +139,7 @@ final class SiteIcons {
             Bitmap saved = cached(key);
             if (saved == null && tileId != null) saved = cached(site);
             if (saved == null) {
-                if (essential && resource == 0 && fallbackAllowed(url))
+                if (essential && fallbackAllowed(url))
                     ui.post(() -> {
                         if (icons.get(key) == null) requestIcon(uri, key);
                     });
@@ -284,7 +269,7 @@ final class SiteIcons {
     void visited(String url) {
         Uri uri = Uri.parse(url);
         if (!"https".equals(uri.getScheme()) || uri.getUserInfo() != null
-                || uri.getHost() == null || bundled(uri.getHost()) != 0) return;
+                || uri.getHost() == null) return;
         requestIcon(uri, origin(uri));
     }
 

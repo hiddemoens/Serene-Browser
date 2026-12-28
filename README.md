@@ -1,11 +1,25 @@
 # Serene Browser
 
-<img src="docs/serene-logo.webp" width="120" alt="Serene Browser logo">
+<img src="docs/serene-banner.png" width="640" alt="Serene Browser">
 
 Unofficial mobile companion for Zen Browser. Browse in Spaces, keep your favorite sites in Essentials, and pick up tabs from desktop Zen.
 
 [![Download latest APK](https://img.shields.io/badge/Download-latest_APK-2EA44F?style=for-the-badge&logo=android&logoColor=white)](https://github.com/hiddemoens/Serene-Browser/releases/latest#assets)
 [![Releases](https://img.shields.io/badge/Releases-24292F?style=for-the-badge&logo=github&logoColor=white)](https://github.com/hiddemoens/Serene-Browser/releases)
+
+## Join closed testing on Google Play
+
+Use Zen on desktop and have an Android phone? Help test Serene’s Spaces, Containers, and optional Mozilla Sync. The closed test is currently available to Google Play accounts in the Netherlands.
+
+[Request a tester invite](mailto:hiddelmoens@gmail.com?subject=Serene%20Browser%20closed%20test) with the email address you use for Google Play. After receiving the opt-in link, install Serene, try it in everyday use, and reply with feedback. If you can, stay opted in for at least 14 days.
+
+## Screenshots
+
+<img src="docs/screenshots/studio.webp" width="185" alt="Studio Space with Essentials, pinned reference pages, and open tabs"> <img src="docs/screenshots/explore.webp" width="185" alt="Explore Space with its own Essentials and theme"> <img src="docs/screenshots/reading.webp" width="185" alt="Reading Space with book and library shortcuts"> <img src="docs/screenshots/browsing.webp" width="185" alt="Serene displaying a Project Gutenberg book page">
+
+On tablets, keep the workspace attached beside the page or float it over the page. Both views below show the same sample Reading Space as the phone screenshots.
+
+<img src="docs/screenshots/tablet-docked.webp" width="380" alt="Tablet with the Reading Space attached beside a book page"> <img src="docs/screenshots/tablet-floating.webp" width="380" alt="Tablet with the Reading Space floating over the same book page">
 
 ## Install
 

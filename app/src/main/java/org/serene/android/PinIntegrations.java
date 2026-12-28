@@ -16,8 +16,8 @@ import java.util.regex.Pattern;
 final class PinIntegrations {
     enum Provider {
         GITHUB("GitHub pull requests", "githubPinPreview", R.drawable.zen_picker_logo_github, "Status and checks"),
-        GMAIL("Gmail", "gmailPinPreview", R.drawable.site_gmail, "Unread mail"),
-        CALENDAR("Google Calendar", "calendarPinPreview", R.drawable.site_calendar, "Upcoming events"),
+        GMAIL("Gmail", "gmailPinPreview", R.drawable.zen_picker_mail, "Unread mail"),
+        CALENDAR("Google Calendar", "calendarPinPreview", R.drawable.zen_picker_time, "Upcoming events"),
         NOTION("Notion", "notionPinPreview", R.drawable.ic_bookmark, "Recent pages"),
         FIGMA("Figma", "figmaPinPreview", R.drawable.ic_layout, "Recent files");
 
