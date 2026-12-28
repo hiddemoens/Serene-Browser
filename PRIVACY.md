@@ -2,7 +2,7 @@
 
 Effective 22 December 2026
 
-Serene Browser is an independent Android browser maintained by Hidde Moens. This policy covers the app distributed through the Serene-Browser repository, package `org.serene.android`, and information you send to the project for support.
+Serene Browser is an independent Android browser maintained by Hidde Moens. This policy covers Serene Browser, package `org.serene.android`, on GitHub and Google Play, and information you send to the project for support.
 
 ## Browsing and on-device storage
 
@@ -24,7 +24,7 @@ When Background Web Push is enabled under **Settings → Privacy and security**,
 
 ## Updates and support
 
-Serene Browser contacts GitHub to check for releases and to download updates you choose. You can turn off automatic checks in **Settings → App updates**. GitHub handles these requests and repository activity under its own privacy statement. [GitHub General Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
+The GitHub build contacts GitHub to check for releases and to download updates you choose. You can turn off automatic checks in **Settings → App updates**. The Google Play build receives updates through Google Play. GitHub handles release requests and repository activity under its own privacy statement. [GitHub General Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
 
 If you contact the project, the maintainer uses the information you send, such as your email address, your message and any diagnostic details you choose to share, to respond and maintain the app. The legal basis where the GDPR applies is the legitimate interest in providing support and resolving issues. Private correspondence is kept for as long as needed to resolve and follow up on the request, or as required by law. Public GitHub issues and comments can be read by others. Keep passwords, logs with personal information and account details out of public reports.
 
@@ -33,6 +33,8 @@ If you contact the project, the maintainer uses the information you send, such a
 Use **Settings → Privacy and security → Delete browsing data** to remove selected local browsing data. Android’s app settings can clear all Serene Browser data from the device. To stop sharing Sync data from this device, sign out under **Settings → Mozilla Sync**. Use your Mozilla account settings to manage copies already held by Mozilla. [Mozilla’s guide to deleting synced data](https://support.mozilla.org/en-US/kb/delete-synced-data-mozilla-servers)
 
 Where applicable, you can ask for access to, correction of or deletion of personal data the maintainer holds about you, ask to restrict its use, object to its use or request a portable copy. You can also lodge a complaint with your local data protection authority. The maintainer cannot access browsing data held only on your phone or manage data held by services you use through the browser.
+
+Serene Browser has no separate Serene account. If you connected a Mozilla account, you can delete that account through [Mozilla account settings](https://accounts.firefox.com/settings). Deleting the Mozilla account affects other products connected to that account. [Mozilla’s account deletion instructions](https://support.mozilla.org/en-US/kb/how-do-i-delete-my-firefox-account)
 
 ## Contact and changes
 

@@ -6040,6 +6040,10 @@ public final class BrowserActivity extends ComponentActivity {
                 () -> settingRow(R.drawable.ic_lock, "Payment cards", prefs.enabled("cardAutofill", false) ? "On" : "Off",
                         openCards));
         rows.row(R.drawable.ic_trash, "Delete browsing data", "Choose history, cache or site data", this::clearData);
+        rows.row(R.drawable.ic_shield, "Privacy policy", null, () -> {
+            openTab("https://github.com/hiddemoens/Serene-Browser/blob/main/PRIVACY.md", currentSpace().containerId);
+            show(Screen.PAGE);
+        });
     }
 
     private void renderPaymentCards(SettingsRows rows) {
