@@ -14,25 +14,37 @@ play_api="https://androidpublisher.googleapis.com/$application"
 play_upload="https://androidpublisher.googleapis.com/upload/$application"
 
 request() {
-  local result
-  if ! result=$(curl --fail-with-body --silent --show-error \
-      --header "Authorization: Bearer $PLAY_ACCESS_TOKEN" "$@"); then
-    printf '%s\n' "$result" >&2
+  local operation=$1
+  local method=$2
+  shift 2
+  local -a retry_options=()
+  local response
+  case "$method" in
+    GET|PATCH) retry_options=(--retry 3 --retry-max-time 60) ;;
+  esac
+  response=$(mktemp) || return 1
+  if ! curl --fail-with-body --silent --show-error --request "$method" \
+      "${retry_options[@]}" --output "$response" \
+      --header "Authorization: Bearer $PLAY_ACCESS_TOKEN" "$@"; then
+    printf 'Google Play request failed while attempting to %s.\n' "$operation" >&2
+    cat "$response" >&2
+    rm -f "$response"
     return 1
   fi
-  printf '%s\n' "$result"
+  cat "$response"
+  rm -f "$response"
 }
 
-edit_id=$(request --request POST --header 'Content-Type: application/json' \
+edit_id=$(request 'create an edit' POST --header 'Content-Type: application/json' \
   --data '{}' "$play_api/edits" | jq -er '.id')
 edit="$play_api/edits/$edit_id"
 
 discard_edit() {
-  request --request DELETE "$edit" >/dev/null || true
+  request 'discard the edit' DELETE "$edit" >/dev/null || true
 }
 trap discard_edit EXIT
 
-track=$(request "$edit/tracks/$PLAY_TRACK")
+track=$(request "read the $PLAY_TRACK track" GET "$edit/tracks/$PLAY_TRACK")
 if ! jq -e 'all(.releases[]?; .status == "completed")' <<< "$track" >/dev/null; then
   echo "Play track $PLAY_TRACK has an unfinished release. Resolve it in Play Console before uploading." >&2
   exit 1
@@ -43,7 +55,7 @@ if (( SERENE_VERSION_CODE <= current_code )); then
   exit 1
 fi
 
-uploaded_code=$(request --request POST --header 'Content-Type: application/octet-stream' \
+uploaded_code=$(request 'upload the bundle' POST --header 'Content-Type: application/octet-stream' \
   --data-binary "@$bundle" "$play_upload/edits/$edit_id/bundles?uploadType=media" | jq -er '.versionCode')
 if [[ "$uploaded_code" != "$SERENE_VERSION_CODE" ]]; then
   echo "Google Play reported version code $uploaded_code, expected $SERENE_VERSION_CODE." >&2
@@ -53,10 +65,10 @@ fi
 release=$(jq -n --arg track "$PLAY_TRACK" --arg name "$SERENE_VERSION_NAME ($SERENE_VERSION_CODE)" \
   --arg code "$uploaded_code" \
   '{track: $track, releases: [{name: $name, versionCodes: [$code], status: "completed"}]}')
-request --request PATCH --header 'Content-Type: application/json' --data "$release" \
+request "update the $PLAY_TRACK track" PATCH --header 'Content-Type: application/json' --data "$release" \
   "$edit/tracks/$PLAY_TRACK" >/dev/null
-request --request POST "$edit:validate" >/dev/null
-request --request POST "$edit:commit?changesInReviewBehavior=ERROR_IF_IN_REVIEW" >/dev/null
+request 'validate the edit' POST "$edit:validate" >/dev/null
+request 'commit the edit' POST "$edit:commit?changesInReviewBehavior=ERROR_IF_IN_REVIEW" >/dev/null
 trap - EXIT
 
 echo "Submitted Serene $SERENE_VERSION_NAME ($uploaded_code) to Google Play track $PLAY_TRACK."
