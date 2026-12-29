@@ -231,6 +231,7 @@ final class SyncScreen {
                         var imported = DesktopLayoutSync.capture(activity.store, account);
                         activity.store.acknowledgeDesktop(account, DesktopLayoutSync.baseline(imported, records), aliases.values());
                         if (!sameAccount) activity.scheduleChanges();
+                        activity.essentialTiles.clearWorkspaceTiles();
                         activity.siteIcons.importIcons(records, account, aliases);
                         activity.sessionController.reconcileSyncedSessions();
                         activity.routingBridge.refreshAll();

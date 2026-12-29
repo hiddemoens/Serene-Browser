@@ -10,6 +10,7 @@ import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.TextView;
+import androidx.recyclerview.widget.RecyclerView;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -36,32 +37,50 @@ public class SettingsSearchUiTest {
         var query = TestViews.byType(page, EditText.class);
         assertEquals("Search settings", query.getHint().toString());
         assertTrue(hasVisibleText(page, "Look and feel"));
+        query.setText("s");
+        layout(page);
+        var results = TestViews.byType(page, RecyclerView.class);
+        assertTrue(results.getChildCount() > 0);
+        assertTrue(results.getChildCount() < results.getAdapter().getItemCount());
+
         query.setText("pinch");
+        layout(page);
         assertTrue(hasVisibleText(page, "Always allow zoom"));
         assertTrue(hasVisibleText(page, "Browsing and search"));
         assertFalse(hasVisibleText(page, "Saved passwords"));
 
         query.setText("reset shortcuts");
+        layout(page);
         assertTrue(hasVisibleText(page, "Reset shortcuts"));
         assertTrue(hasVisibleText(page, "Hardware shortcuts"));
 
         query.setText("restore backup");
+        layout(page);
         assertTrue(hasVisibleText(page, "Import backup"));
         assertTrue(hasVisibleText(page, "Layout and settings backup"));
 
         query.setText("rename container");
+        layout(page);
         assertTrue(hasVisibleText(page, "Rename Container"));
 
         query.setText("theme");
+        layout(page);
         assertTrue(hasVisibleText(page, "Edit Space theme"));
         assertFalse(hasVisibleText(page, "Spaces › " + store.active.name));
 
         query.setText("zzyzz");
+        layout(page);
         assertTrue(hasVisibleText(page, "No matching settings"));
         TestViews.action(page, "Clear settings search").performClick();
         assertEquals("", query.getText().toString());
         assertTrue(hasVisibleText(page, "Saved passwords"));
         assertFalse(hasVisibleText(page, "No matching settings"));
+    }
+
+    private static void layout(View page) {
+        page.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2100, View.MeasureSpec.EXACTLY));
+        page.layout(0, 0, 1080, 2100);
     }
 
     private static boolean hasVisibleText(View view, String text) {

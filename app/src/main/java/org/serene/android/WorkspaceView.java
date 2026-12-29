@@ -43,9 +43,15 @@ final class WorkspaceView {
         this.activity = activity;
     }
 
-    ScrollView renderWorkspace(LinearLayout host, BrowserActivity.PageReturn pageReturn) {
-        Space space = activity.currentSpace();
-        boolean inSidebar = host == activity.workspaceSidebar;
+    private LinearLayout workspaceHeader;
+    private boolean headerLight;
+
+    private LinearLayout header(Space space, boolean inSidebar) {
+        boolean unlocked = !activity.spaceAccess.spaceLocks.requiresUnlock(space);
+        // Only the standard phone header has invariant actions and no movable download indicator.
+        boolean reusable = !inSidebar && unlocked && activity.privateSpace == null;
+        if (reusable && workspaceHeader != null && headerLight == activity.ui.light
+                && workspaceHeader.getParent() == null) return workspaceHeader;
         LinearLayout header = activity.ui.row();
         header.setPadding(activity.ui.dp(20), activity.ui.dp(8), activity.ui.dp(12), activity.ui.dp(6));
         LinearLayout brand = activity.ui.row();
@@ -55,7 +61,7 @@ final class WorkspaceView {
         logo.setColorFilter(activity.ui.light ? activity.ui.resolve(TEXT) : Color.WHITE);
         brand.addView(logo, activity.square(36));
         header.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
-        if (!activity.spaceAccess.spaceLocks.requiresUnlock(space))
+        if (unlocked)
             header.addView(activity.ui.icon(R.drawable.ic_search, TEXT, "Search tabs", activity::openTabSearch), activity.square(48));
         if (activity.privateSpace == null)
             header.addView(activity.ui.icon(R.drawable.ic_history, TEXT, "History", () -> activity.libraryScreen.openLibrary(Screen.HISTORY)), activity.square(48));
@@ -66,7 +72,22 @@ final class WorkspaceView {
             header.addView(activity.ui.icon(R.drawable.ic_downloads, TEXT, "Downloads", activity.downloadControls::openDownloads), activity.square(48));
         }
         header.addView(activity.ui.icon(R.drawable.ic_settings, TEXT, "Settings", activity.browserSettings::openSettings), activity.square(48));
-        host.addView(header, 0);
+        if (reusable) {
+            workspaceHeader = header;
+            headerLight = activity.ui.light;
+        }
+        return header;
+    }
+
+    void invalidateHeader() {
+        workspaceHeader = null;
+    }
+
+    ScrollView renderWorkspace(LinearLayout host, BrowserActivity.PageReturn pageReturn) {
+        Space space = activity.currentSpace();
+        boolean inSidebar = host == activity.workspaceSidebar;
+        activity.essentialTiles.beginWorkspace(space, inSidebar);
+        host.addView(header(space, inSidebar), 0);
 
         SpaceGestureFrame swipe = new SpaceGestureFrame(inSidebar);
         swipe.content = activity.browserSettings.scrollBody(swipe, 17);

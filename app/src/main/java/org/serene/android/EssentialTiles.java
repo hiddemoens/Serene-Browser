@@ -33,6 +33,7 @@ import androidx.core.view.OneShotPreDrawListener;
 import androidx.core.view.ViewCompat;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -52,24 +53,59 @@ final class EssentialTiles {
 
     record TileHandoff(Space space, Map<Shortcut, PreviewTile> tiles) {}
     TileHandoff tileHandoff;
+    private TileHandoff workspaceTiles;
+    private TileHandoff returningTiles;
+
+    void clearWorkspaceTiles() {
+        workspaceTiles = returningTiles = null;
+    }
+
+    void leaveWorkspace(Screen next) {
+        if (next != Screen.PAGE) {
+            clearWorkspaceTiles();
+            return;
+        }
+        // Keep at most one small grid for a direct page return. Detach the tiles so
+        // their parent links cannot retain the rest of the workspace and its tabs.
+        returningTiles = workspaceTiles;
+        workspaceTiles = null;
+        if (returningTiles == null) return;
+        for (PreviewTile entry : returningTiles.tiles().values()) {
+            FrameLayout tile = entry.view();
+            if (tile.getParent() instanceof ViewGroup parent) parent.removeView(tile);
+        }
+    }
+
+    void beginWorkspace(Space space, boolean sidebar) {
+        boolean reusable = !sidebar && activity.privateSpace == null && !space.locked;
+        workspaceTiles = reusable ? new TileHandoff(space, new HashMap<>()) : null;
+        if (!reusable || returningTiles != null && returningTiles.space() != space) returningTiles = null;
+    }
 
     void addEssentials(LinearLayout list, Space space, ArrayList<Shortcut> tiles, SpaceTabs owner,
                                BrowserActivity.PageReturn pageReturn, Map<Shortcut, PreviewTile> previewTiles) {
-        TileHandoff handoff = tileHandoff;
-        Map<Shortcut, PreviewTile> incoming = handoff != null && handoff.space() == space ? handoff.tiles() : null;
+        TileHandoff handoff = tileHandoff != null ? tileHandoff : returningTiles;
+        returningTiles = null;
         int columns = activity.prefs.columns();
+        boolean remember = previewTiles == null && workspaceTiles != null && workspaceTiles.space() == space
+                && tiles.size() <= 3 * columns;
+        Map<Shortcut, PreviewTile> outgoing = remember ? workspaceTiles.tiles() : previewTiles;
+        Map<Shortcut, PreviewTile> incoming = handoff != null && handoff.space() == space ? handoff.tiles() : null;
         EssentialGrid grid = new EssentialGrid(activity, columns);
         for (int i = 0; i < tiles.size(); i++) {
             Shortcut item = tiles.get(i);
             Tab attached = owner == null ? null : owner.essentialTab(item);
             boolean selected = attached != null && attached == owner.selected;
             PreviewTile cached = incoming == null ? null : incoming.remove(item);
-            if (cached != null && pageReturn == null && cached.matches(tiles, attached, selected)) {
+            boolean animate = pageReturn != null && (item.equals(pageReturn.shortcut())
+                    || (attached != null && attached == pageReturn.tab()));
+            if (cached != null && !animate && cached.matches(tiles, attached, selected)) {
                 FrameLayout tile = cached.view();
-                ((ViewGroup) tile.getParent()).removeView(tile);
+                if (tile.getParent() instanceof ViewGroup parent) parent.removeView(tile);
                 tile.setTranslationX(0f);
                 tile.setAlpha(1f);
                 grid.addView(tile, essentialTileSize(i, columns));
+                if (outgoing != null) outgoing.put(item, cached);
                 continue;
             }
             ImageView preview = activity.pinPreviews.pinPreviewButton(space, item.url(), item.containerId(), () -> activity.tabMenu.openShortcut(item, true));
@@ -93,7 +129,7 @@ final class EssentialTiles {
                 icon = cached.icon();
                 cached.view().removeView(icon);
             }
-            if (previewTiles != null) previewTiles.put(item, new PreviewTile(tile, icon, tiles, attached, selected));
+            if (outgoing != null) outgoing.put(item, new PreviewTile(tile, icon, tiles, attached, selected));
             tile.addView(icon, new FrameLayout.LayoutParams(activity.ui.dp(29), activity.ui.dp(29), Gravity.CENTER));
             tile.setContentDescription(item.title() + (selected ? ", current tab" : ""));
             tile.setTooltipText(item.title());
@@ -106,8 +142,7 @@ final class EssentialTiles {
                 tile.addView(preview, new FrameLayout.LayoutParams(activity.ui.dp(36), activity.ui.dp(36), Gravity.TOP | Gravity.END));
             }
             grid.addView(tile, essentialTileSize(i, columns));
-            if (pageReturn != null && (item.equals(pageReturn.shortcut())
-                    || (attached != null && attached == pageReturn.tab()))) {
+            if (animate) {
                 OneShotPreDrawListener.add(tile, () -> morphPageIntoSpaceItem(tile, 15, pageReturn));
             }
         }

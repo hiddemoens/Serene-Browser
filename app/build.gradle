@@ -91,6 +91,7 @@ dependencies {
     implementation 'org.mozilla.appservices:viaduct:162.0'
     implementation 'org.mozilla.components:lib-fetch-httpurlconnection:162.0.2'
     implementation 'androidx.activity:activity:1.11.0'
+    implementation 'androidx.recyclerview:recyclerview:1.2.1'
     implementation 'androidx.browser:browser:1.8.0'
     implementation 'androidx.swiperefreshlayout:swiperefreshlayout:1.0.0'
     implementation 'com.google.android.gms:play-services-code-scanner:16.1.0'

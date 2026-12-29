@@ -32,6 +32,8 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import androidx.core.view.OneShotPreDrawListener;
 import androidx.core.view.ViewCompat;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -126,18 +128,36 @@ final class BrowserSettings {
 
         LinearLayout normal = activity.ui.column();
         mainSettings(new SettingsRows(Screen.SETTINGS, "Settings", normal, null));
-        LinearLayout results = activity.ui.column();
         body.addView(normal);
-        body.addView(results);
+        ScrollView scroll = (ScrollView) body.getParent();
+        FrameLayout frame = (FrameLayout) scroll.getParent();
+        RecyclerView results = new RecyclerView(activity);
+        results.setLayoutManager(new LinearLayoutManager(activity));
+        results.setItemAnimator(null);
+        // Keep enough rows for a full screen when filtering replaces the result set.
+        int rowsPerScreen = activity.getResources().getDisplayMetrics().heightPixels / activity.ui.dp(67) + 1;
+        results.getRecycledViewPool().setMaxRecycledViews(0, rowsPerScreen);
+        results.setPadding(body.getPaddingLeft(), body.getPaddingTop(), body.getPaddingRight(), body.getPaddingBottom());
+        results.setClipToPadding(false);
+        SearchResults adapter = new SearchResults();
+        results.setAdapter(adapter);
+        frame.addView(results, new FrameLayout.LayoutParams(-1, -1));
+        TextView empty = section("No matching settings");
+        empty.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        empty.setVisibility(View.GONE);
+        body.addView(empty);
         List<SettingsSearch.Result> index = new ArrayList<>();
         Runnable filter = () -> {
             clear.setVisibility(settingsQuery.isEmpty() ? View.INVISIBLE : View.VISIBLE);
             boolean searching = !settingsQuery.trim().isEmpty();
             normal.setVisibility(searching ? View.GONE : View.VISIBLE);
-            results.setVisibility(searching ? View.VISIBLE : View.GONE);
-            results.removeAllViews();
-            ((ScrollView) body.getParent()).scrollTo(0, 0);
-            if (!searching) return;
+            scroll.scrollTo(0, 0);
+            if (!searching) {
+                results.setVisibility(View.GONE);
+                empty.setVisibility(View.GONE);
+                scroll.setVisibility(View.VISIBLE);
+                return;
+            }
             if (index.isEmpty()) {
                 mainSettings(new SettingsRows(Screen.SETTINGS, "Settings", null, index));
                 for (Screen page : List.of(Screen.GESTURE_TUTORIALS, Screen.APPEARANCE, Screen.BROWSING, Screen.PRIVACY, Screen.SITES,
@@ -158,14 +178,11 @@ final class BrowserSettings {
                 }
             }
             List<SettingsSearch.Result> matches = SettingsSearch.find(index, settingsQuery);
-            if (matches.isEmpty()) {
-                TextView empty = section("No matching settings");
-                empty.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-                results.addView(empty);
-            }
-            for (SettingsSearch.Result result : matches) {
-                results.addView(settingRow(result.icon(), result.title(), result.section(), result.open()));
-            }
+            scroll.setVisibility(matches.isEmpty() ? View.VISIBLE : View.GONE);
+            empty.setVisibility(matches.isEmpty() ? View.VISIBLE : View.GONE);
+            results.setVisibility(matches.isEmpty() ? View.GONE : View.VISIBLE);
+            adapter.submit(matches);
+            results.scrollToPosition(0);
         };
         query.setOnEditorActionListener((view, action, event) -> {
             if (action != EditorInfo.IME_ACTION_SEARCH) return false;
@@ -182,6 +199,55 @@ final class BrowserSettings {
             @Override public void afterTextChanged(android.text.Editable value) {}
         });
         filter.run();
+    }
+
+    private final class SearchResults extends RecyclerView.Adapter<SearchRow> {
+        private List<SettingsSearch.Result> matches = List.of();
+
+        void submit(List<SettingsSearch.Result> results) {
+            if (matches.equals(results)) return;
+            matches = results;
+            notifyDataSetChanged();
+        }
+
+        @Override public int getItemCount() { return matches.size(); }
+
+        @Override public SearchRow onCreateViewHolder(ViewGroup parent, int type) {
+            return new SearchRow();
+        }
+
+        @Override public void onBindViewHolder(SearchRow row, int position) {
+            row.bind(matches.get(position));
+        }
+    }
+
+    private final class SearchRow extends RecyclerView.ViewHolder {
+        private final ImageView icon = activity.ui.icon(0, activity.accent(), null, null);
+        private final TextView title = activity.ui.title("", 15);
+        private final TextView subtitle = activity.ui.text("", 13, MUTED);
+        private SettingsSearch.Result result;
+
+        SearchRow() {
+            super(activity.ui.row());
+            LinearLayout row = (LinearLayout) itemView;
+            row.setLayoutParams(new RecyclerView.LayoutParams(-1, -2));
+            LinearLayout labels = activity.ui.column();
+            BrowserActivity.singleLine(title);
+            labels.addView(title);
+            subtitle.setPadding(0, activity.ui.dp(5), 0, 0);
+            labels.addView(subtitle);
+            configureRow(row, icon, labels, activity.ui.icon(R.drawable.ic_next, MUTED, null, null),
+                    true, () -> result.open().run());
+        }
+
+        void bind(SettingsSearch.Result match) {
+            if (result == match) return;
+            result = match;
+            icon.setImageResource(match.icon());
+            title.setText(match.title());
+            subtitle.setText(match.section());
+            itemView.setContentDescription(match.title() + ", " + match.section());
+        }
     }
 
     private void mainSettings(SettingsRows rows) {
@@ -1101,13 +1167,18 @@ final class BrowserSettings {
 
     LinearLayout settingRow(View icon, String title, String subtitle, Runnable action, View trailing) {
         LinearLayout row = activity.ui.row();
-        row.setMinimumHeight(activity.ui.dp(subtitle == null ? 54 : 67));
-        row.addView(icon, new LinearLayout.LayoutParams(activity.ui.dp(43), activity.ui.dp(44)));
-        row.addView(rowText(title, subtitle), new LinearLayout.LayoutParams(0, -2, 1));
-        if (trailing != null) row.addView(trailing, new LinearLayout.LayoutParams(activity.ui.dp(48), activity.ui.dp(44)));
+        configureRow(row, icon, rowText(title, subtitle), trailing, subtitle != null, action);
         row.setContentDescription(subtitle == null ? title : title + ", " + subtitle);
-        if (action != null) activity.ui.action(row, Color.TRANSPARENT, 13, action);
         return row;
+    }
+
+    private void configureRow(LinearLayout row, View icon, View labels, View trailing,
+                              boolean hasSubtitle, Runnable action) {
+        row.setMinimumHeight(activity.ui.dp(hasSubtitle ? 67 : 54));
+        row.addView(icon, new LinearLayout.LayoutParams(activity.ui.dp(43), activity.ui.dp(44)));
+        row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+        if (trailing != null) row.addView(trailing, new LinearLayout.LayoutParams(activity.ui.dp(48), activity.ui.dp(44)));
+        if (action != null) activity.ui.action(row, Color.TRANSPARENT, 13, action);
     }
 
     LinearLayout rowText(String title, String subtitle) {

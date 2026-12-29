@@ -49,7 +49,6 @@ import androidx.core.view.WindowInsetsControllerCompat;
 
 import org.mozilla.geckoview.GeckoRuntime;
 import org.mozilla.geckoview.GeckoSession;
-import org.mozilla.geckoview.GeckoView;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -337,6 +336,8 @@ public final class BrowserActivity extends ComponentActivity {
 
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
+        workspaceView.invalidateHeader();
+        essentialTiles.clearWorkspaceTiles();
         if (downloadControls.downloadAbsorption != null) downloadControls.downloadAbsorption.end();
         pinPreviews.dismissPinPreview();
         sidebarController.clearSidebarSwipe();
@@ -464,7 +465,7 @@ public final class BrowserActivity extends ComponentActivity {
             return false;
         });
         view.setActivityContextDelegate(() -> this);
-        view.setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW);
+        GeckoTexture.configure(view);
         return view;
     }
 
@@ -564,6 +565,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     @Override protected void onStop() {
         foreground = false;
+        essentialTiles.clearWorkspaceTiles();
         if (downloadControls.downloadAbsorption != null) downloadControls.downloadAbsorption.end();
         if (readerView != null) readerView.dismiss();
         spaceAccess.lockSpacesNow();
@@ -657,6 +659,8 @@ public final class BrowserActivity extends ComponentActivity {
         browser.resetPull();
         pageActions.closeFinder();
         if (next != Screen.PAGE) sidebarController.dismissFloatingSidebar();
+        if (screen == Screen.SPACE) essentialTiles.leaveWorkspace(next);
+        else if (next != Screen.SPACE || screen != Screen.PAGE) essentialTiles.clearWorkspaceTiles();
         screen = next;
         if (next == Screen.PAGE && sessionController.current() != null) {
             routingBridge.refresh(sessionController.current());

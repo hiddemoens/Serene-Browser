@@ -18,6 +18,32 @@ import java.util.HashMap;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public class SpaceSwitchTest {
+    @Test public void onlyReusesCompatibleDetachedWorkspaceHeaders() {
+        var activity = Robolectric.buildActivity(BrowserActivity.class).get();
+        activity.ui = new SereneChrome(activity);
+        var space = new WorkspaceStore.Space("Test", WorkspaceStore.DEFAULT_CONTAINER_ID, 0);
+        var workspace = activity.workspaceView;
+        var header = header(workspace, space);
+        assertSame(header, header(workspace, space));
+        space.locked = true;
+        assertEquals(header.getChildCount() - 1, header(workspace, space).getChildCount());
+        space.locked = false;
+        activity.privateSpace = space;
+        assertEquals(header.getChildCount() - 1, header(workspace, space).getChildCount());
+        activity.privateSpace = null;
+        activity.ui.light = true;
+        var light = header(workspace, space);
+        assertNotSame(header, light);
+        workspace.invalidateHeader();
+        assertNotSame(light, header(workspace, space));
+    }
+
+    private static LinearLayout header(WorkspaceView workspace, WorkspaceStore.Space space) {
+        return org.robolectric.util.ReflectionHelpers.callInstanceMethod(workspace, "header",
+                org.robolectric.util.ReflectionHelpers.ClassParameter.from(WorkspaceStore.Space.class, space),
+                org.robolectric.util.ReflectionHelpers.ClassParameter.from(boolean.class, false));
+    }
+
     @Test public void tileHandoffResetsMotionAndPreservesCurrentActions() {
         var activity = Robolectric.buildActivity(BrowserActivity.class).get();
         activity.ui = new SereneChrome(activity);
@@ -38,6 +64,7 @@ public class SpaceSwitchTest {
         assertFalse(preview.matches(items, null, true));
         var incoming = new HashMap<Shortcut, EssentialTiles.PreviewTile>();
         incoming.put(item, preview);
+        activity.essentialTiles.beginWorkspace(space, false);
         activity.essentialTiles.tileHandoff = new EssentialTiles.TileHandoff(space, incoming);
         var list = activity.ui.column();
         activity.essentialTiles.addEssentials(list, space, items, null, null, null);
@@ -45,6 +72,14 @@ public class SpaceSwitchTest {
         assertEquals(0f, tile.getTranslationX(), 0f);
         assertEquals(1f, tile.getAlpha(), 0f);
         assertTrue(incoming.isEmpty());
+
+        activity.essentialTiles.tileHandoff = null;
+        activity.essentialTiles.leaveWorkspace(BrowserActivity.Screen.PAGE);
+        assertNull(tile.getParent());
+        var returned = activity.ui.column();
+        activity.essentialTiles.beginWorkspace(space, false);
+        activity.essentialTiles.addEssentials(returned, space, items, null, null, null);
+        assertSame(tile, ((EssentialGrid) returned.getChildAt(0)).getChildAt(0));
     }
 
     @Test public void snapshotUpdatesModelImmediatelyAndFlushesLatestStateOnStop() {

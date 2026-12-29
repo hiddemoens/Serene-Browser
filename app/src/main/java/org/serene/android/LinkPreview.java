@@ -69,7 +69,7 @@ final class LinkPreview extends Dialog {
 
         page = new GeckoView(activity);
         page.setActivityContextDelegate(() -> activity);
-        page.setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW);
+        GeckoTexture.configure(page);
         page.setSession(session);
         body.addView(page, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(body);
