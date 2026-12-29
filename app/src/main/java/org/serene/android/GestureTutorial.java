@@ -28,7 +28,7 @@ enum GestureTutorial {
             100, 79, 45, 79),
     REVEAL("Reveal the sidebar", "Start both fingers near the left edge of the page and swipe right.",
             53, 79, 111, 79),
-    SIDEBAR_WIDTH("Resize the sidebar", "Drag the inside edge of the docked sidebar with one finger.",
+    SIDEBAR_WIDTH("Resize the sidebar", "Drag the edge facing the page with one finger, docked or floating.",
             111, 73, 143, 73),
     RESIZE("Resize Split View", "Drag the divider handle between the two pages.",
             150, 73, 150, 96);

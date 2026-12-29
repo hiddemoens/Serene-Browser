@@ -162,6 +162,7 @@ final class WorkspaceDrag {
     private float dragY;
     private final android.graphics.Rect originalSlot = new android.graphics.Rect();
     private boolean leftSlot;
+    private float firstX, firstY;
     View openTabsStart;
     private boolean overOpenTabs;
 
@@ -183,6 +184,7 @@ final class WorkspaceDrag {
         tabDrag = drag;
         dragSource = source;
         leftSlot = false;
+        firstX = Float.NaN;
         originalSlot.set(0, 0, source.getWidth(), source.getHeight());
         activity.browserFrame.offsetDescendantRectToMyCoords(source, originalSlot);
         dragActions = new Jelly.Row(activity, 1, activity.ui.dp(8));
@@ -237,8 +239,14 @@ final class WorkspaceDrag {
                 activity.saveAndRefresh();
             }
         }), () -> finishTabDrag(null));
-        if (source.startDragAndDrop(ClipData.newPlainText("Tab", ""), new View.DragShadowBuilder(source), drag, 0)) {
-            source.setAlpha(0f);
+        // The system can remove its shadow before it delivers DROP. Keep the real
+        // card painted for a stationary long press so a quick release has no gap.
+        var shadow = new View.DragShadowBuilder(source) {
+            @Override public void onDrawShadow(android.graphics.Canvas canvas) {}
+        };
+        if (source.startDragAndDrop(ClipData.newPlainText("Tab", ""), shadow, drag, 0)) {
+            source.setScaleX(.97f);
+            source.setScaleY(.97f);
         } else finishTabDrag(drag.more());
     }
 
@@ -320,6 +328,8 @@ final class WorkspaceDrag {
     void finishTabDrag(Runnable action) {
         if (tabDrag == null) return;
         if (leftSlot) tabGap.settle(activity.browserFrame, dragSource);
+        dragSource.setScaleX(1f);
+        dragSource.setScaleY(1f);
         dragSource.setVisibility(View.VISIBLE);
         tabDrag = null;
         clearEssentialGap();
@@ -362,8 +372,20 @@ final class WorkspaceDrag {
         activity.browserFrame.getLocationInWindow(location);
         dragX -= location[0];
         dragY -= location[1];
+        if (dragSource == null) return;
+        if (Float.isNaN(firstX)) {
+            firstX = dragX;
+            firstY = dragY;
+        }
         // Keep the original hit target until the pointer actually leaves the card.
-        if (!leftSlot && dragSource != null && !originalSlot.contains((int) dragX, (int) dragY)) {
+        boolean outside = !originalSlot.contains((int) dragX, (int) dragY);
+        if (event.getAction() == DragEvent.ACTION_DRAG_LOCATION && dragSource.getAlpha() != 0f
+                && (outside || Math.hypot(dragX - firstX, dragY - firstY)
+                > android.view.ViewConfiguration.get(activity).getScaledTouchSlop())) {
+            dragSource.updateDragShadow(new View.DragShadowBuilder(dragSource));
+            dragSource.setAlpha(0f);
+        }
+        if (!leftSlot && outside) {
             leftSlot = true;
             tabGap.lift(dragSource);
         }

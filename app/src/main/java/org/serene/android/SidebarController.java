@@ -58,13 +58,19 @@ final class SidebarController {
         }
     }
 
+    private String widthPreference() {
+        // Hidden sidebars reveal into floating mode. The Space screen always docks.
+        return activity.screen == Screen.PAGE && sidebarPresentation != WorkspaceSidebar.Presentation.DOCKED
+                ? "floatingSidebarWidthDp" : "sidebarWidthDp";
+    }
+
     int workspaceSidebarWidth() {
         if (activity.screen != Screen.SPACE && activity.screen != Screen.PAGE || activity.pageControls.compactPage() || activity.fullscreenSession != null
                 || activity.spaceAccess.spaceLocks.requiresUnlock(activity.currentSpace())
                 || activity.screen == Screen.PAGE && (activity.sessionController.current() == null || activity.sessionController.current().standalone())) return 0;
         Configuration config = activity.getResources().getConfiguration();
         int width = WorkspaceSidebar.widthDp(config.screenWidthDp, config.smallestScreenWidthDp, activity.prefs.mobileView());
-        int saved = activity.prefs.choice("sidebarWidthDp");
+        int saved = activity.prefs.choice(widthPreference());
         return width == 0 || saved == 0 ? width : WorkspaceSidebar.clampWidth(config.screenWidthDp, saved);
     }
 
@@ -79,7 +85,7 @@ final class SidebarController {
         if (action == MotionEvent.ACTION_DOWN) {
             resizeStartX = Float.NaN;
             resizing = false;
-            if (sidebarPresentation != WorkspaceSidebar.Presentation.DOCKED || !sidebar.isShown()
+            if (!sidebar.isShown() || activity.workspaceDrag.tabDrag != null
                     || sidebarSwipePreview || activity.fullscreenSession != null) return false;
             int[] location = new int[2];
             sidebar.getLocationInWindow(location);
@@ -108,6 +114,7 @@ final class SidebarController {
                 }
                 if (Math.abs(dx) <= slop) return false;
                 activity.cancelChildTouch(event);
+                sidebarOutsideTap = null;
                 resizing = true;
             }
             float density = activity.getResources().getDisplayMetrics().density;
@@ -115,7 +122,7 @@ final class SidebarController {
                     startWidth + Math.round((rtl ? -dx : dx) / density));
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             if (action == MotionEvent.ACTION_CANCEL) resizeWidth = startWidth;
-            else activity.prefs.choose("sidebarWidthDp", resizeWidth);
+            else activity.prefs.choose(widthPreference(), resizeWidth);
             resizeStartX = Float.NaN;
             resizing = false;
         }
@@ -123,6 +130,7 @@ final class SidebarController {
         if (params.width != activity.ui.dp(resizeWidth)) {
             params.width = activity.ui.dp(resizeWidth);
             sidebar.setLayoutParams(params);
+            sidebar.invalidateOutline();
         }
         return true;
     }

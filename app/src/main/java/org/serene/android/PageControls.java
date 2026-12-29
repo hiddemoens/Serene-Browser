@@ -63,8 +63,10 @@ final class PageControls {
     void updateWorkspaceFrame(boolean tabletPage) {
         int gutter = tabletPage ? activity.ui.dp(3) : 0;
         var params = (LinearLayout.LayoutParams) activity.content.getLayoutParams();
-        if (params.leftMargin != gutter) {
-            params.setMargins(gutter, 0, gutter, 0);
+        int outer = tabletPage ? activity.ui.dp(6) : 0;
+        if (params.getMarginStart() != gutter || params.getMarginEnd() != outer) {
+            params.setMarginStart(gutter);
+            params.setMarginEnd(outer);
             activity.content.setLayoutParams(params);
         }
         activity.content.setClipToOutline(tabletPage);
