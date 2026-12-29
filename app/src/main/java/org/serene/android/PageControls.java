@@ -359,7 +359,7 @@ final class PageControls {
         activity.updateArea.setVisibility(activity.fullscreenSession == null && !compact ? View.VISIBLE : View.GONE);
         activity.toolbar.setElevation(page && !inSidebar ? activity.ui.dp(9) : 0);
         activity.toolbar.setClickable(page && !inSidebar);
-        activity.toolbar.setSwipeEnabled(page && !inSidebar && !compact);
+        activity.toolbar.setSwipeEnabled(page && !inSidebar);
         activity.searchLoadOutline.setSyncPullProgress(inSidebar && activity.syncScreen.homeSyncRefreshing ? 1 : 0);
         if (inSidebar) {
             activity.toolbar.setPill(null, activity.searchLoadOutline, Color.TRANSPARENT, 0);
@@ -487,7 +487,7 @@ final class PageControls {
             width = Math.min(activity.ui.dp(520), available);
         }
         boolean bottom = (params.gravity & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.BOTTOM;
-        reserveCompactToolbar(bottom, compactPage() && activity.toolbar.getVisibility() == View.VISIBLE
+        reserveCompactToolbar(bottom, compactPage() && !barHidden && activity.toolbar.getVisibility() == View.VISIBLE
                 ? height + 2 * margin : 0);
         int downloadMargin = sideDock ? inset : edgeMargin;
         int downloadClearance = downloadBesidePill || phoneRow ? margin + (height - downloadSize) / 2 : height + 2 * margin;
@@ -556,7 +556,7 @@ final class PageControls {
     }
 
     void setBarHidden(boolean hidden, boolean animate) {
-        if (activity.screen != Screen.PAGE || compactPage() || activity.toolbar.getParent() == activity.sidebarAddress
+        if (activity.screen != Screen.PAGE || activity.toolbar.getParent() == activity.sidebarAddress
                 || activity.fullscreenSession != null || activity.pageActions.findBar != null || activity.sessionController.current().standalone()
                 || hidden == barHidden) return;
         boolean top = activity.prefs.choice("toolbar") == 1;
@@ -571,6 +571,7 @@ final class PageControls {
             bar.setVisibility(View.VISIBLE);
             updateSearchLoadOutline();
         }
+        if (compactPage()) layoutPageBar(downloadSpace);
         float end = hidden ? offscreen : 0;
         if (animate) {
             var animation = bar.animate().translationY(end).setDuration(175);
