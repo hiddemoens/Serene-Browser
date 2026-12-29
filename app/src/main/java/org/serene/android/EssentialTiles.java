@@ -434,36 +434,30 @@ final class EssentialTiles {
         ValueAnimator morph = ValueAnimator.ofFloat(0f, 1f);
         activity.pageMorph = morph;
         morph.setDuration(395);
-        morph.setInterpolator(new PathInterpolator(.28f, .55f, .25f, 1f));
+        var reveal = new PathInterpolator(.28f, .55f, .25f, 1f);
+        morph.setInterpolator(new LinearInterpolator());
         morph.addUpdateListener(animation -> {
-            float progress = animation.getAnimatedFraction();
+            float time = animation.getAnimatedFraction();
+            float progress = reveal.getInterpolation(time);
+            // Spread first, then pull in slightly as the page unfolds vertically.
+            float rebound = Jelly.smooth((time - .36f) / .20f) * (1f - Jelly.smooth((time - .56f) / .24f));
+            float horizontal = 1f - (float) Math.pow(1f - time, 5) - .06f * rebound;
+            float vertical = .14f * progress + .86f * Jelly.smooth((time - .08f) / .69f);
             frame.set(
-                    start.left + (viewport.left - start.left) * progress,
-                    start.top + (viewport.top - start.top) * progress,
-                    start.right + (viewport.right - start.right) * progress,
-                    start.bottom + (viewport.bottom - start.bottom) * progress);
+                    start.left + (viewport.left - start.left) * horizontal,
+                    start.top + (viewport.top - start.top) * vertical,
+                    start.right + (viewport.right - start.right) * horizontal,
+                    start.bottom + (viewport.bottom - start.bottom) * vertical);
             float scale = Math.max(frame.width() / viewport.width(), frame.height() / viewport.height());
             activity.browser.setScaleX(scale);
             activity.browser.setScaleY(scale);
             activity.browser.setTranslationX(frame.centerX() - viewport.exactCenterX());
             activity.browser.setTranslationY(frame.centerY() - viewport.exactCenterY());
-            // The advancing edge rounds under tension, relaxing into the page.
-            float tension = 4f * progress * (1f - progress);
-            float corner = radius * (1f - progress) + activity.ui.dp(52) * tension;
+            float wave = (float) Math.sin(Math.PI * time);
+            float corner = radius * (1f - time) + wave * wave
+                    * (activity.ui.dp(61) + activity.ui.dp(27) * (float) Math.cos(4 * Math.PI * time));
             opening.rewind();
-            float bend = Math.min(frame.height() * .1f, activity.ui.dp(35) * tension);
-            float l = frame.left, r = frame.right, t = frame.top, b = frame.bottom;
-            float mid = frame.centerY();
-            opening.moveTo(l + corner, t);
-            opening.lineTo(r - corner, t);
-            opening.quadTo(r, t, r, t + corner);
-            opening.cubicTo(r, mid, r - bend, mid, r, b - corner);
-            opening.quadTo(r, b, r - corner, b);
-            opening.lineTo(l + corner, b);
-            opening.quadTo(l, b, l, b - corner);
-            opening.cubicTo(l + bend, mid, l, mid, l, t + corner);
-            opening.quadTo(l, t, l + corner, t);
-            opening.close();
+            opening.addRoundRect(frame, corner, corner, Path.Direction.CW);
             cover.update(progress);
         });
         morph.addListener(new AnimatorListenerAdapter() {
