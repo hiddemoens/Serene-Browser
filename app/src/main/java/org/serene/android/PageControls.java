@@ -6,6 +6,7 @@ import static org.serene.android.WorkspaceStore.*;
 
 import org.serene.android.BrowserActivity.Screen;
 
+import android.animation.ValueAnimator;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Rect;
@@ -267,6 +268,7 @@ final class PageControls {
 
     void positionBar(Screen next) {
         if (activity.downloadControls.downloadAbsorption != null) activity.downloadControls.downloadAbsorption.end();
+        stopDownloadResize();
         activity.toolbar.animate().cancel();
         activity.toolbar.setAlpha(1f);
         activity.toolbar.setTranslationY(0);
@@ -332,7 +334,67 @@ final class PageControls {
         }
     }
 
+    private ValueAnimator downloadResize;
+    private float downloadSpace;
+
+    void stopDownloadResize() {
+        if (downloadResize != null) downloadResize.cancel();
+        downloadResize = null;
+    }
+
+    void resizeForDownload(boolean animate) {
+        stopDownloadResize();
+        if (activity.toolbar == null || activity.toolbar.getParent() != activity.content) return;
+        float target = activity.downloadControls.downloadShortcut.getVisibility() == View.VISIBLE ? 1f : 0f;
+        if (!animate || !activity.toolbar.isLaidOut() || !ValueAnimator.areAnimatorsEnabled()
+                || downloadSpace == target) {
+            sizePageBar();
+            return;
+        }
+        downloadResize = dockAnimation(target);
+        if (downloadResize != null) downloadResize.start();
+        else sizePageBar();
+    }
+
+    private boolean sideDock;
+
+    ValueAnimator dockAnimation(float target) {
+        if (!sideDock || downloadSpace == target) return null;
+        var bubble = activity.downloadControls.downloadShortcut;
+        var indicator = activity.downloadControls.downloadIndicator;
+        var toolbar = activity.toolbar;
+        var background = bubble.getBackground();
+        var outline = bubble.getOutlineProvider();
+        var animation = DownloadMotion.dock(downloadSpace, target);
+        animation.addUpdateListener(frame -> {
+            float p = (float) frame.getAnimatedValue();
+            float room = p < .8f ? .97f * (float) Math.pow(p / .8f, .85f) : .97f + .15f * (p - .8f);
+            layoutPageBar(room);
+            boolean joined = p < .985f;
+            bubble.setBackground(joined ? null : background);
+            bubble.setOutlineProvider(joined ? null : outline);
+            indicator.setDockProgress(p);
+            toolbar.setDock(bubble, p);
+        });
+        animation.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator animator) {
+                toolbar.setDock(null, 1f);
+                bubble.setBackground(background);
+                bubble.setOutlineProvider(outline);
+                indicator.setDockProgress(1f);
+                if (downloadResize == animator) downloadResize = null;
+            }
+        });
+        return animation;
+    }
+
     void sizePageBar() {
+        stopDownloadResize();
+        layoutPageBar(activity.downloadControls.downloadShortcut.getVisibility() == View.VISIBLE ? 1f : 0f);
+    }
+
+    private void layoutPageBar(float fraction) {
+        downloadSpace = fraction;
         if (activity.toolbar == null || activity.toolbar.getParent() != activity.content) return;
         var config = activity.getResources().getConfiguration();
         boolean landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE;
@@ -346,25 +408,40 @@ final class PageControls {
         int sideSpace = downloadSize + sideGap + edgeMargin;
         boolean downloadBesidePill = compactPage() && WorkspaceSidebar.isTablet(config.smallestScreenWidthDp)
                 && WorkspaceSidebar.isTablet(config.screenWidthDp) && activity.content.getWidth() > 2 * sideSpace;
+        int normalWidth = landscape ? Math.min(activity.ui.dp(520), available) : available;
+        // Leave enough room for both 48 dp actions and an editable address.
+        boolean phoneRow = !downloadBesidePill && normalWidth - downloadSize - sideGap >= activity.ui.dp(220)
+                && activity.toolbar.getVisibility() == View.VISIBLE;
+        sideDock = phoneRow || downloadBesidePill;
+        int inset = margin;
+        int gravity = (params.gravity & Gravity.VERTICAL_GRAVITY_MASK) | Gravity.CENTER_HORIZONTAL;
         int width = -1;
         if (downloadBesidePill) {
-            width = Math.min(activity.ui.dp(520), activity.content.getWidth() - 2 * sideSpace);
+            int tabletWidth = Math.min(activity.ui.dp(520), activity.content.getWidth() - 2 * sideSpace);
+            inset = (activity.content.getWidth() - tabletWidth) / 2;
+            gravity = (params.gravity & Gravity.VERTICAL_GRAVITY_MASK) | Gravity.START;
+            width = tabletWidth - Math.round(fraction * (downloadSize + sideGap));
+        } else if (phoneRow) {
+            inset = (activity.content.getWidth() - normalWidth) / 2;
+            gravity = (params.gravity & Gravity.VERTICAL_GRAVITY_MASK) | Gravity.START;
+            width = normalWidth - Math.round(fraction * (downloadSize + sideGap));
         } else if (landscape && available > 0) {
             width = Math.min(activity.ui.dp(520), available);
         }
         boolean bottom = (params.gravity & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.BOTTOM;
         reserveCompactToolbar(bottom, compactPage() && activity.toolbar.getVisibility() == View.VISIBLE
                 ? height + 2 * margin : 0);
-        int downloadMargin = downloadBesidePill
-                ? (activity.content.getWidth() - width) / 2 - downloadSize - sideGap : edgeMargin;
-        int downloadClearance = downloadBesidePill ? margin + (height - downloadSize) / 2 : height + 2 * margin;
+        int downloadMargin = sideDock ? inset : edgeMargin;
+        int downloadClearance = downloadBesidePill || phoneRow ? margin + (height - downloadSize) / 2 : height + 2 * margin;
         activity.downloadControls.positionDownloadShortcut((bottom ? Gravity.BOTTOM : Gravity.TOP) | Gravity.END,
                 downloadClearance, downloadMargin);
         positionUpdateBubble(bottom ? height + margin : 0);
-        if (params.width == width && params.height == height && params.topMargin == margin) return;
+        if (params.width == width && params.height == height && params.topMargin == margin
+                && params.gravity == gravity && params.leftMargin == inset) return;
+        params.gravity = gravity;
         params.width = width;
         params.height = height;
-        params.setMargins(margin, margin, margin, margin);
+        params.setMargins(inset, margin, inset, margin);
         activity.toolbar.setLayoutParams(params);
     }
 

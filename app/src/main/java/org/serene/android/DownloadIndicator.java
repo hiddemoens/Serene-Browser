@@ -15,6 +15,7 @@ import java.util.Objects;
 final class DownloadIndicator extends FrameLayout {
     private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final ImageView icon;
+    private float ringOpacity = 1f;
     private final float inset;
     private final float maximumRadius;
     private final float transferIconScale;
@@ -83,18 +84,25 @@ final class DownloadIndicator extends FrameLayout {
         invalidate();
     }
 
+    void setDockProgress(float progress) {
+        ringOpacity = Math.max(0f, Math.min(1f, (progress - .78f) / .18f));
+        icon.setAlpha(Math.max(0f, Math.min(1f, (progress - .42f) / .38f)));
+        invalidate();
+    }
+
     @Override protected void dispatchDraw(Canvas canvas) {
         super.dispatchDraw(canvas);
         if (transfer == null) return;
         int color = transfer.state() == WebsiteDownloads.TransferState.FAILED ? 0xffe06c75 : accent;
         ring.setColor(color);
-        ring.setAlpha(42);
         float x = getWidth() / 2f;
         float y = getHeight() / 2f;
         float radius = Math.min(maximumRadius, Math.min(x, y) - inset);
         if (radius <= 0f) return;
+        ring.setAlpha(Math.round(42 * ringOpacity));
         canvas.drawCircle(x, y, radius, ring);
         ring.setColor(color);
+        ring.setAlpha(Math.round(Color.alpha(color) * ringOpacity));
         float start = -90f;
         float length = transfer.state() == WebsiteDownloads.TransferState.FAILED
                 ? 360f : Math.max(4f, fraction * 360f);

@@ -122,15 +122,7 @@ final class DownloadControls {
     private void setDownloadVisible(boolean visible, boolean animate) {
         boolean changed = (downloadIndicator.getVisibility() == View.VISIBLE) != visible;
         downloadIndicator.setVisibility(visible ? View.VISIBLE : View.GONE);
-        placeDownloadIndicator();
-        if (changed && visible && animate && activity.foreground && downloadShortcut.isShown()
-                && ValueAnimator.areAnimatorsEnabled()) {
-            downloadShortcut.setScaleX(.7f);
-            downloadShortcut.setScaleY(.7f);
-            downloadShortcut.setAlpha(.5f);
-            downloadShortcut.animate().scaleX(1).scaleY(1).alpha(1).setDuration(240)
-                    .setInterpolator(new DecelerateInterpolator()).start();
-        }
+        placeDownloadIndicator(changed && activity.foreground && (!visible || animate));
         if (activity.pageControls.compactPage()) activity.pageControls.updateToolbar();
     }
 
@@ -144,8 +136,8 @@ final class DownloadControls {
         downloadShortcut.animate().cancel();
         var absorption = activity.toolbar.getParent() == activity.content && activity.toolbar.isShown() && !activity.pageControls.barHidden
                 && !activity.toolbar.pillBounds().isEmpty()
-                ? DownloadMotion.slideBehind(activity.toolbar, downloadShortcut)
-                : DownloadMotion.collapse(downloadShortcut);
+                ? activity.pageControls.dockAnimation(0f) : null;
+        if (absorption == null) absorption = DownloadMotion.collapse(downloadShortcut);
         downloadAbsorption = absorption;
         absorption.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
@@ -164,6 +156,11 @@ final class DownloadControls {
     }
 
     void placeDownloadIndicator() {
+        placeDownloadIndicator(false);
+    }
+
+    private void placeDownloadIndicator(boolean animate) {
+        int previous = downloadShortcut.getVisibility();
         boolean visible = downloadIndicator.getVisibility() == View.VISIBLE;
         boolean inSidebar = activity.workspaceSidebar.getVisibility() == View.VISIBLE && sidebarDownloads.getParent() != null;
         int color = activity.accent();
@@ -172,6 +169,7 @@ final class DownloadControls {
         downloadIndicator.theme(color);
         downloadShortcut.setVisibility(activity.screen == Screen.PAGE && activity.fullscreenSession == null && visible && !inSidebar
                 ? View.VISIBLE : View.GONE);
+        if (previous != downloadShortcut.getVisibility()) activity.pageControls.resizeForDownload(animate);
     }
 
     void positionDownloadShortcut(int gravity, int clearance, int sideMargin) {
@@ -196,7 +194,11 @@ final class DownloadControls {
         if (!destination.isShown()) return;
         var paper = activity.ui.icon(R.drawable.ic_downloads, activity.accent(), null, null);
         paper.setBackground(activity.backdrop());
-        paper.setOutlineProvider(downloadShortcut.getOutlineProvider());
+        paper.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View view, android.graphics.Outline outline) {
+                outline.setOval(0, 0, view.getWidth(), view.getHeight());
+            }
+        });
         paper.setClipToOutline(true);
         paper.setElevation(activity.ui.dp(inSidebar ? 16 : 12));
         DownloadMotion.fly(inSidebar ? activity.workspaceViewport : activity.content, activity.toolbar, destination, paper,

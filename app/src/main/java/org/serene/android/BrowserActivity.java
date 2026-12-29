@@ -233,6 +233,11 @@ public final class BrowserActivity extends ComponentActivity {
         workspaceRow.addView(workspaceSidebar, new LinearLayout.LayoutParams(0, -1));
         content = new FrameLayout(this);
         content.setClipChildren(false);
+        // Let the floating page pill's elevation reach the transparent system inset.
+        workspaceRow.setClipChildren(false);
+        workspaceViewport.setClipChildren(false);
+        root.setClipChildren(false);
+        root.setClipToPadding(false);
         workspaceRow.addView(content, new LinearLayout.LayoutParams(0, -1, 1));
         root.addView(workspaceViewport, new LinearLayout.LayoutParams(-1, 0, 1));
         content.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
@@ -279,6 +284,8 @@ public final class BrowserActivity extends ComponentActivity {
             }
         });
         downloadControls.downloadShortcut.setClipToOutline(true);
+        // The progress ring stretches beyond the bubble as it joins the toolbar.
+        downloadControls.downloadShortcut.setClipChildren(false);
         int downloadSize = ui.dp(DownloadControls.DOWNLOAD_BUBBLE_SIZE);
         content.addView(downloadControls.downloadShortcut, new FrameLayout.LayoutParams(downloadSize, downloadSize,
                 Gravity.BOTTOM | Gravity.END));
@@ -1133,6 +1140,7 @@ public final class BrowserActivity extends ComponentActivity {
         root.removeCallbacks(saveTabState);
         root.removeCallbacks(downloadControls.hideDownload);
         downloadControls.cancelDownloadAbsorption();
+        pageControls.stopDownloadResize();
         downloadControls.downloadShortcut.animate().cancel();
         browser.removeCallbacks(sampleSiteColor);
         if (updates != null) updates.close();

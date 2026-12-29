@@ -6,7 +6,6 @@ import android.animation.ValueAnimator;
 import android.graphics.PointF;
 import android.view.Gravity;
 import android.view.View;
-import android.view.animation.LinearInterpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 
@@ -70,47 +69,22 @@ final class DownloadMotion {
         flight.start();
     }
 
-    static ValueAnimator slideBehind(PageToolbar toolbar, View bubble) {
-        var pill = toolbar.pillBounds();
-        float startX = bubble.getTranslationX();
-        float startY = bubble.getTranslationY();
-        float startZ = bubble.getTranslationZ();
-        float bubbleX = bubble.getX() + bubble.getWidth() / 2f;
-        float bubbleY = bubble.getY() + bubble.getHeight() / 2f;
-        float radius = PillShape.radius(pill.width(), pill.height());
-        float sinkX = toolbar.getX() + clamp(bubbleX - toolbar.getX(), pill.left + radius, pill.right - radius);
-        float sinkY = toolbar.getY() + pill.exactCenterY();
-        float distanceX = sinkX - bubbleX;
-        float distanceY = sinkY - bubbleY;
-        float bounce = bubble.getHeight() * .14f / Math.max(1f, (float) Math.hypot(distanceX, distanceY));
-        float bounceEnd = .28f;
-        var glide = new PathInterpolator(.32f, 0f, .22f, 1f);
-
-        var slide = ValueAnimator.ofFloat(0f, 1f);
-        slide.setDuration(420);
-        slide.setInterpolator(new LinearInterpolator());
-        slide.addListener(new AnimatorListenerAdapter() {
-            @Override public void onAnimationStart(Animator animation) {
-                bubble.setZ(toolbar.getZ() - 1f);
+    // One spring controls the aperture, the bar width and the contents of the drop.
+    static ValueAnimator dock(float from, float to) {
+        var animation = ValueAnimator.ofFloat(from, to);
+        animation.setDuration(540);
+        animation.setInterpolator(input -> {
+            float position = from;
+            float velocity = 0f;
+            int steps = Math.round(input * 130f);
+            for (int i = 0; i < steps; i++) {
+                velocity += (520f * (to - position) - 39f * velocity) / 240f;
+                if (position < .8f) velocity = clamp(velocity, -4f, 4f);
+                position += velocity / 240f;
             }
-
-            @Override public void onAnimationEnd(Animator animation) {
-                reset(bubble);
-                bubble.setTranslationZ(startZ);
-            }
+            return input == 1f ? 1f : clamp((position - from) / (to - from), 0f, 1f);
         });
-        slide.addUpdateListener(animation -> {
-            float time = (float) animation.getAnimatedValue();
-            float rise = Math.min(1f, time / bounceEnd);
-            float travel = glide.getInterpolation(Math.max(0f, (time - bounceEnd) / (1f - bounceEnd)));
-            float lift = (.5f - .5f * (float) Math.cos(Math.PI * rise)) * (1f - travel);
-            float scale = 1f + .05f * lift - .22f * travel;
-            bubble.setTranslationX(startX + distanceX * (travel - bounce * lift));
-            bubble.setTranslationY(startY + distanceY * (travel - bounce * lift));
-            bubble.setScaleX(scale);
-            bubble.setScaleY(scale);
-        });
-        return slide;
+        return animation;
     }
 
     static ValueAnimator collapse(View bubble) {

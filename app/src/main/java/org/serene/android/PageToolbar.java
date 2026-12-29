@@ -23,6 +23,8 @@ final class PageToolbar extends LinearLayout {
     private final Rect pillBounds = new Rect();
     private final RectF pillFrame = new RectF();
     private final Path pillClip = new Path();
+    private final Path downloadMelt = new Path();
+    private final RectF meltBounds = new RectF();
     private final Path pillEdge = new Path();
     private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
     private View pillAnchor;
@@ -92,7 +94,73 @@ final class PageToolbar extends LinearLayout {
         super.draw(canvas);
     }
 
+    private float dockProgress = 1f;
+    private View dockBubble;
+
+    void setDock(View bubble, float progress) {
+        dockBubble = bubble;
+        dockProgress = progress;
+        invalidate();
+    }
+
+    private void traceDock() {
+        downloadMelt.rewind();
+        if (dockBubble == null || dockProgress >= .985f || dockProgress <= .01f) return;
+        float cap = getHeight() * .5f;
+        float center = dockBubble.getX() + dockBubble.getWidth() * .5f - getX();
+        float direction = center > getWidth() * .5f ? 1f : -1f;
+        float origin = direction > 0 ? getWidth() - cap : cap;
+        float distance = Math.abs(center - origin);
+        float radius = cap + (dockBubble.getWidth() * .5f - cap) * smooth(dockProgress / .8f);
+        float neck = 1f - smooth((dockProgress - .18f) / .8f);
+        float blend = cap * .57f * Math.min(1f, neck * 6f) * Math.min(1f, dockProgress * 7f);
+        float waist = cap * .72f * neck;
+        float extent = Math.max(cap, distance + radius) + blend;
+        // The horizontal section is symmetric. Sample only the changing end of the bar.
+        float far = direction > 0 ? cap : getWidth() - cap;
+        downloadMelt.moveTo(far, cap - direction * cap);
+        int samples = Math.max(1, (int) Math.ceil(extent / 1.5f));
+        for (int side = -1; side <= 1; side += 2) {
+            for (int i = 0; i <= samples; i++) {
+                float x = extent * (side < 0 ? i : samples - i) / samples;
+                float low = 0f, high = cap * 1.5f;
+                for (int step = 0; step < 10; step++) {
+                    float y = (low + high) * .5f;
+                    float bar = (float) Math.sqrt(x * x + y * y) - cap;
+                    float offset = distance - x;
+                    float drop = (float) Math.sqrt(offset * offset + y * y) - radius;
+                    float field = union(bar, drop, blend);
+                    float end = Math.max(0f, x - distance);
+                    float bridge = (float) Math.sqrt(end * end + y * y) - waist;
+                    if (union(field, bridge, blend) < 0f) low = y;
+                    else high = y;
+                }
+                float px = origin + direction * x;
+                float py = cap + direction * side * low;
+                downloadMelt.lineTo(px, py);
+            }
+        }
+        downloadMelt.arcTo(far - cap, 0f, far + cap, 2f * cap,
+                direction > 0 ? 90f : 270f, 180f, false);
+        downloadMelt.close();
+    }
+
+    private static float smooth(float t) {
+        t = Math.max(0f, Math.min(1f, t));
+        return t * t * (3f - 2f * t);
+    }
+
+    private static float union(float a, float b, float softness) {
+        float overlap = Math.max(0f, softness - Math.abs(a - b));
+        return Math.min(a, b) - overlap * overlap / (4f * softness);
+    }
+
     @Override public void draw(Canvas canvas) {
+        traceDock();
+        if (!downloadMelt.isEmpty() && getBackground() != null) {
+            drawDownloadMelt(canvas);
+            return;
+        }
         int save = canvas.save();
         canvas.clipPath(pillClip);
         drawUnclippedContent(canvas);
@@ -101,6 +169,31 @@ final class PageToolbar extends LinearLayout {
         canvas.drawPath(pillEdge, edge);
         // Draw the entire halo on the same canvas, including light beyond the pill.
         if (searchOutline != null) searchOutline.draw(canvas);
+    }
+
+    private void drawDownloadMelt(Canvas canvas) {
+        downloadMelt.computeBounds(meltBounds, true);
+        int save = canvas.save();
+        canvas.clipPath(downloadMelt);
+        int backdropSave = canvas.save();
+        canvas.translate(meltBounds.left, meltBounds.top);
+        canvas.scale(meltBounds.width() / getWidth(), meltBounds.height() / getHeight());
+        getBackground().setBounds(0, 0, getWidth(), getHeight());
+        getBackground().draw(canvas);
+        canvas.restoreToCount(backdropSave);
+        dispatchDraw(canvas);
+        canvas.restoreToCount(save);
+
+        // Only stroke the outside silhouette, never the seam between the contours.
+        float width = edge.getStrokeWidth();
+        if (width > 0) {
+            int edgeSave = canvas.save();
+            canvas.clipOutPath(downloadMelt);
+            edge.setStrokeWidth(width * 2f);
+            canvas.drawPath(downloadMelt, edge);
+            edge.setStrokeWidth(width);
+            canvas.restoreToCount(edgeSave);
+        }
     }
 
     void setSwipeEnabled(boolean enabled) {
