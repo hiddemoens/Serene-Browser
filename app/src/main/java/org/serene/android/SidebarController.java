@@ -63,7 +63,68 @@ final class SidebarController {
                 || activity.spaceAccess.spaceLocks.requiresUnlock(activity.currentSpace())
                 || activity.screen == Screen.PAGE && (activity.sessionController.current() == null || activity.sessionController.current().standalone())) return 0;
         Configuration config = activity.getResources().getConfiguration();
-        return WorkspaceSidebar.widthDp(config.screenWidthDp, config.smallestScreenWidthDp, activity.prefs.mobileView());
+        int width = WorkspaceSidebar.widthDp(config.screenWidthDp, config.smallestScreenWidthDp, activity.prefs.mobileView());
+        int saved = activity.prefs.choice("sidebarWidthDp");
+        return width == 0 || saved == 0 ? width : WorkspaceSidebar.clampWidth(config.screenWidthDp, saved);
+    }
+
+    private float resizeStartX = Float.NaN, resizeStartY;
+    private int startWidth, resizeWidth;
+    private boolean resizing;
+
+    boolean handleResize(MotionEvent event) {
+        int action = event.getActionMasked();
+        View sidebar = activity.workspaceSidebar;
+        boolean rtl = sidebar.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+        if (action == MotionEvent.ACTION_DOWN) {
+            resizeStartX = Float.NaN;
+            resizing = false;
+            if (sidebarPresentation != WorkspaceSidebar.Presentation.DOCKED || !sidebar.isShown()
+                    || sidebarSwipePreview || activity.fullscreenSession != null) return false;
+            int[] location = new int[2];
+            sidebar.getLocationInWindow(location);
+            int edge = location[0] + (rtl ? 0 : sidebar.getWidth());
+            if (Math.abs(event.getX() - edge) <= activity.ui.dp(10)
+                    && event.getY() >= location[1] && event.getY() < location[1] + sidebar.getHeight()) {
+                resizeStartX = event.getX();
+                resizeStartY = event.getY();
+                startWidth = resizeWidth = workspaceSidebarWidth();
+            }
+            return false;
+        }
+        if (Float.isNaN(resizeStartX)) return false;
+        if (!resizing && (event.getPointerCount() > 1 || action != MotionEvent.ACTION_MOVE)) {
+            resizeStartX = Float.NaN;
+            return false;
+        }
+        if (action == MotionEvent.ACTION_MOVE) {
+            float dx = event.getX() - resizeStartX;
+            if (!resizing) {
+                int slop = ViewConfiguration.get(activity).getScaledTouchSlop();
+                float dy = Math.abs(event.getY() - resizeStartY);
+                if (dy > slop && dy > Math.abs(dx)) {
+                    resizeStartX = Float.NaN;
+                    return false;
+                }
+                if (Math.abs(dx) <= slop) return false;
+                activity.cancelChildTouch(event);
+                resizing = true;
+            }
+            float density = activity.getResources().getDisplayMetrics().density;
+            resizeWidth = WorkspaceSidebar.clampWidth(activity.getResources().getConfiguration().screenWidthDp,
+                    startWidth + Math.round((rtl ? -dx : dx) / density));
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            if (action == MotionEvent.ACTION_CANCEL) resizeWidth = startWidth;
+            else activity.prefs.choose("sidebarWidthDp", resizeWidth);
+            resizeStartX = Float.NaN;
+            resizing = false;
+        }
+        var params = sidebar.getLayoutParams();
+        if (params.width != activity.ui.dp(resizeWidth)) {
+            params.width = activity.ui.dp(resizeWidth);
+            sidebar.setLayoutParams(params);
+        }
+        return true;
     }
 
     boolean handleSidebarOutsideTap(MotionEvent event) {

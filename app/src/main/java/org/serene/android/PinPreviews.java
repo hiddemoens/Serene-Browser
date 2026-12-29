@@ -64,6 +64,7 @@ final class PinPreviews {
         pinPreview = preview;
         activity.browserFrame.addView(preview, new FrameLayout.LayoutParams(-1, -1));
         preview.place();
+        preview.entrance = SerenePanel.animateEntrance(preview.card, 0f, .48f);
         preview.request = LiveFolderRequest.preview(BrowserActivity.runtime, container, target, (responses, error) -> {
             if (pinPreview != preview) return;
             if (error != null) {
@@ -97,6 +98,7 @@ final class PinPreviews {
         private final TextView details;
         private final LinearLayout items;
         private final int previousAccessibility;
+        private android.animation.ValueAnimator entrance;
         private LiveFolderRequest request;
 
         PinPreview(View anchor, PinIntegrations.Target target, Runnable open) {
@@ -184,10 +186,13 @@ final class PinPreviews {
             var params = new FrameLayout.LayoutParams(width, height, Gravity.TOP | Gravity.LEFT);
             params.leftMargin = Math.max(left, Math.min(desiredLeft, right - width));
             params.topMargin = height <= below || below >= above ? bounds.bottom + gap : bounds.top - gap - height;
+            card.setPivotX(bounds.centerX() - params.leftMargin);
+            card.setPivotY(params.topMargin > bounds.top ? 0 : height);
             card.setLayoutParams(params);
         }
 
         void close() {
+            if (entrance != null) entrance.cancel();
             anchor.removeOnAttachStateChangeListener(this);
             activity.root.setImportantForAccessibility(previousAccessibility);
             activity.browserFrame.removeView(this);

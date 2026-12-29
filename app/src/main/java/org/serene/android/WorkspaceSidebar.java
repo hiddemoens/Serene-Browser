@@ -57,5 +57,9 @@ final class WorkspaceSidebar {
         return Math.max(244, Math.min(302, Math.round(windowWidth * .31f)));
     }
 
+    static int clampWidth(int windowWidth, int requested) {
+        return Math.max(212, Math.min(requested, Math.min(480, windowWidth / 2)));
+    }
+
     private WorkspaceSidebar() {}
 }

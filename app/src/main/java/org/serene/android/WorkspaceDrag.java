@@ -160,7 +160,8 @@ final class WorkspaceDrag {
     private final TabGap tabGap = new TabGap();
     private float dragX;
     private float dragY;
-    private boolean dragPositionKnown;
+    private final android.graphics.Rect originalSlot = new android.graphics.Rect();
+    private boolean leftSlot;
     View openTabsStart;
     private boolean overOpenTabs;
 
@@ -181,7 +182,9 @@ final class WorkspaceDrag {
         if (tabDrag != null || drag.space() != activity.currentSpace()) return;
         tabDrag = drag;
         dragSource = source;
-        dragPositionKnown = false;
+        leftSlot = false;
+        originalSlot.set(0, 0, source.getWidth(), source.getHeight());
+        activity.browserFrame.offsetDescendantRectToMyCoords(source, originalSlot);
         dragActions = new Jelly.Row(activity, 1, activity.ui.dp(8));
         dragActions.setBackground(activity.backdrop());
         dragActions.setPadding(activity.ui.dp(15), activity.ui.dp(4), activity.ui.dp(15), activity.ui.dp(6));
@@ -219,7 +222,8 @@ final class WorkspaceDrag {
         }
         dragActionSlot.addView(dragActions, new FrameLayout.LayoutParams(-1, -1));
         activity.browserFrame.addView(dragActionSlot, slot);
-        if (!fromSidebar) dragActions.morphFrom(activity.field);
+        if (fromSidebar) dragActions.popFromBottom();
+        else dragActions.morphFrom(activity.field);
         dragActions.split(true, null);
         if (fromSidebar) {
             activity.workspaceView.spaceSwitcher.setVisibility(View.INVISIBLE);
@@ -235,7 +239,6 @@ final class WorkspaceDrag {
         }), () -> finishTabDrag(null));
         if (source.startDragAndDrop(ClipData.newPlainText("Tab", ""), new View.DragShadowBuilder(source), drag, 0)) {
             source.setAlpha(0f);
-            tabGap.lift(source);
         } else finishTabDrag(drag.more());
     }
 
@@ -316,14 +319,14 @@ final class WorkspaceDrag {
 
     void finishTabDrag(Runnable action) {
         if (tabDrag == null) return;
-        tabGap.settle(activity.browserFrame, dragSource);
+        if (leftSlot) tabGap.settle(activity.browserFrame, dragSource);
         dragSource.setVisibility(View.VISIBLE);
         tabDrag = null;
         clearEssentialGap();
         highlightOpenTabs(false);
         View source = dragSource;
         dragSource = null;
-        DropMorph morph = dragPositionKnown && source.getWidth() > 0 && source.getHeight() > 0
+        DropMorph morph = leftSlot && source.getWidth() > 0 && source.getHeight() > 0
                 && ValueAnimator.areAnimatorsEnabled()
                 ? new DropMorph(activity.browserFrame, source, dragX, dragY) : null;
         if (morph == null) source.setAlpha(1f);
@@ -340,6 +343,7 @@ final class WorkspaceDrag {
             activity.workspaceView.spaceSwitcher.animate().translationY(0).setDuration(140).start();
             activity.toolbar.animate().alpha(1).setDuration(150).start();
         }
+        if (!leftSlot && action == null) return;
         activity.content.post(() -> {
             dropDestination = source.getTag();
             if (action != null) action.run();
@@ -358,7 +362,11 @@ final class WorkspaceDrag {
         activity.browserFrame.getLocationInWindow(location);
         dragX -= location[0];
         dragY -= location[1];
-        dragPositionKnown = true;
+        // Keep the original hit target until the pointer actually leaves the card.
+        if (!leftSlot && dragSource != null && !originalSlot.contains((int) dragX, (int) dragY)) {
+            leftSlot = true;
+            tabGap.lift(dragSource);
+        }
     }
 
     private Shortcut dragShortcut(TabDrag drag) {
@@ -495,7 +503,8 @@ final class WorkspaceDrag {
                     if (side) tabGap.clear(view);
                     view.getOverlay().remove(splitIndicator);
                     if (event.getAction() == DragEvent.ACTION_DROP) {
-                        if (side) {
+                        if (view == dragSource) finishTabDrag(null);
+                        else if (side) {
                             boolean rtl = view.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
                             finishTabDrag(() -> dropSplit(drag, tab, shortcut, drop, rtl));
                         } else finishTabDrag(() -> action.accept(drag, drop == TabDrop.AFTER));

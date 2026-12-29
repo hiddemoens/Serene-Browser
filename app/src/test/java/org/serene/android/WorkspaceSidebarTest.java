@@ -7,6 +7,13 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class WorkspaceSidebarTest {
+    @Test public void resizingLeavesAtLeastHalfTheWindowForThePage() {
+        assertEquals(212, WorkspaceSidebar.clampWidth(600, 80));
+        assertEquals(300, WorkspaceSidebar.clampWidth(600, 410));
+        assertEquals(377, WorkspaceSidebar.clampWidth(900, 377));
+        assertEquals(480, WorkspaceSidebar.clampWidth(1600, 900));
+    }
+
     @Test public void defaultsToTabletsAndLeavesSpaceForPageContent() {
         assertEquals(0, WorkspaceSidebar.widthDp(420, 420, false));
         assertEquals(0, WorkspaceSidebar.widthDp(850, 420, false));

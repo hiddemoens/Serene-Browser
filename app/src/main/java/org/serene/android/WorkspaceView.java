@@ -157,7 +157,8 @@ final class WorkspaceView {
         if (owner != null && !owner.tabs.isEmpty()) {
             Map<String, Tab> visible = new LinkedHashMap<>();
             for (Tab tab : owner.tabs) {
-                if (isWebUrl(tab.url) && !tab.hasTile(tiles) && !LiveFolders.generated(tab.id))
+                if (isWebUrl(tab.url) && !tab.hasTile(tiles) && !tab.hasTile(space.pins)
+                        && !LiveFolders.generated(tab.id))
                     visible.put(tab.id, tab);
             }
             var rendered = new java.util.HashSet<String>();
