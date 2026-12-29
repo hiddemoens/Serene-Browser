@@ -296,6 +296,38 @@ final class PageControls {
 
     private ValueAnimator release;
     private float tension;
+    private ValueAnimator reveal;
+
+    private void resetReveal() {
+        if (reveal == null) return;
+        reveal.cancel();
+        reveal = null;
+        activity.toolbar.setReveal(1f, 1f, 1f, 0f);
+    }
+
+    private void animateReveal(PageToolbar bar, float offscreen, boolean hiding) {
+        float from = reveal != null ? (float) reveal.getAnimatedValue() : hiding ? 1f : 0f;
+        // Skip the arrival bounce on departure. Both points have the full pill contour.
+        if (hiding && from == 1f) from = .73f;
+        if (reveal != null) reveal.cancel();
+        float to = hiding ? 0f : 1f;
+        reveal = ValueAnimator.ofFloat(from, to);
+        reveal.setDuration(Math.round((hiding ? 440 : 470) * Math.abs(to - from)));
+        reveal.setInterpolator(new android.view.animation.LinearInterpolator());
+        reveal.addUpdateListener(frame -> {
+            float t = (float) frame.getAnimatedValue();
+            // Run one contour in both directions, including mid-gesture reversals.
+            float lift = Jelly.smooth(t / .49f);
+            float neck = Math.signum(offscreen) * (1f - Jelly.smooth((t - .27f) / .23f));
+            float open = Jelly.smooth((t - .16f) / .57f);
+            float rebound = (float) Math.sin(Math.max(0f, t - .73f) * Math.PI / .27f);
+            float height = .78f + .22f * lift - .12f * (float) Math.sin(open * Math.PI) + .05f * rebound;
+            bar.setTranslationY(offscreen * (1f - lift));
+            bar.setReveal(open * (1f - .025f * rebound), height, Jelly.smooth((t - .56f) / .18f), neck);
+            if (t == 0f && barDismissed && activity.toolbar == bar) bar.setVisibility(View.INVISIBLE);
+        });
+        reveal.start();
+    }
 
     void pullToolbar(float amount) {
         if (release != null) {
@@ -321,6 +353,7 @@ final class PageControls {
 
     void positionBar(Screen next) {
         if (release != null) release.cancel();
+        resetReveal();
         stretchToolbar(0f);
         if (focusMotion != null) focusMotion.cancel();
         setEditing(next == Screen.PAGE && activity.address.hasFocus() && activity.miniBrowser == null
@@ -572,17 +605,12 @@ final class PageControls {
             updateSearchLoadOutline();
         }
         if (compactPage()) layoutPageBar(downloadSpace);
-        float end = hidden ? offscreen : 0;
-        if (animate) {
-            var animation = bar.animate().translationY(end).setDuration(175);
-            if (barDismissed) animation.withEndAction(() -> {
-                if (activity.toolbar == bar && barDismissed && bar.getVisibility() == View.VISIBLE) {
-                    bar.setVisibility(View.INVISIBLE);
-                }
-            });
-            animation.start();
+        if (animate && ValueAnimator.areAnimatorsEnabled()) {
+            animateReveal(bar, offscreen, hidden);
         } else {
-            bar.setTranslationY(end);
+            resetReveal();
+            bar.setTranslationY(hidden ? offscreen : 0f);
+            if (barDismissed) bar.setVisibility(View.INVISIBLE);
         }
     }
 

@@ -21,9 +21,15 @@ final class PageToolbar extends LinearLayout {
     private boolean swipeEnabled;
     private boolean dismissed;
     private final Rect pillBounds = new Rect();
+    private final Rect revealBounds = new Rect();
+    private float revealWidth = 1f;
+    private float revealHeight = 1f;
+    private final int[] windowPosition = new int[2];
+    private float neck;
+    private float contentAlpha = 1f;
     private final RectF pillFrame = new RectF();
     private final Path pillClip = new Path();
-    private final Path downloadMelt = new Path();
+    private final Path liquidPath = new Path();
     private final RectF meltBounds = new RectF();
     private final Path pillEdge = new Path();
     private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -36,7 +42,7 @@ final class PageToolbar extends LinearLayout {
         edge.setStyle(Paint.Style.STROKE);
         setOutlineProvider(new ViewOutlineProvider() {
             @Override public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(pillBounds, PillShape.radius(pillBounds.width(), pillBounds.height()));
+                outline.setRoundRect(revealBounds, PillShape.radius(revealBounds.width(), revealBounds.height()));
             }
         });
         swipe = new VerticalSwipe(context, atTop);
@@ -79,10 +85,27 @@ final class PageToolbar extends LinearLayout {
         } else {
             pillBounds.set(pillAnchor.getLeft(), pillAnchor.getTop(), pillAnchor.getRight(), pillAnchor.getBottom());
         }
-        pillFrame.set(pillBounds);
+        updateContour();
+    }
+
+    void setReveal(float width, float height, float alpha, float attachment) {
+        neck = attachment;
+        revealWidth = width;
+        revealHeight = height;
+        contentAlpha = alpha;
+        updateContour();
+        invalidate();
+    }
+
+    private void updateContour() {
+        revealBounds.set(pillBounds);
+        int diameter = Math.round(pillBounds.height() * revealHeight);
+        int inset = Math.round((pillBounds.width() - diameter) * (1f - revealWidth) / 2f);
+        revealBounds.inset(inset, (pillBounds.height() - diameter) / 2);
+        pillFrame.set(revealBounds);
         PillShape.setPath(pillClip, pillFrame, 0);
         PillShape.setPath(pillEdge, pillFrame, edge.getStrokeWidth() / 2f);
-        if (searchOutline != null) searchOutline.setBounds(pillBounds);
+        if (searchOutline != null) searchOutline.setBounds(revealBounds);
         invalidateOutline();
     }
 
@@ -104,7 +127,7 @@ final class PageToolbar extends LinearLayout {
     }
 
     private void traceDock() {
-        downloadMelt.rewind();
+        liquidPath.rewind();
         if (dockBubble == null || dockProgress >= .985f || dockProgress <= .01f) return;
         float cap = getHeight() * .5f;
         float center = dockBubble.getX() + dockBubble.getWidth() * .5f - getX();
@@ -118,7 +141,7 @@ final class PageToolbar extends LinearLayout {
         float extent = Math.max(cap, distance + radius) + blend;
         // The horizontal section is symmetric. Sample only the changing end of the bar.
         float far = direction > 0 ? cap : getWidth() - cap;
-        downloadMelt.moveTo(far, cap - direction * cap);
+        liquidPath.moveTo(far, cap - direction * cap);
         int samples = Math.max(1, (int) Math.ceil(extent / 1.5f));
         for (int side = -1; side <= 1; side += 2) {
             for (int i = 0; i <= samples; i++) {
@@ -137,23 +160,86 @@ final class PageToolbar extends LinearLayout {
                 }
                 float px = origin + direction * x;
                 float py = cap + direction * side * low;
-                downloadMelt.lineTo(px, py);
+                liquidPath.lineTo(px, py);
             }
         }
-        downloadMelt.arcTo(far - cap, 0f, far + cap, 2f * cap,
+        liquidPath.arcTo(far - cap, 0f, far + cap, 2f * cap,
                 direction > 0 ? 90f : 270f, 180f, false);
-        downloadMelt.close();
+        liquidPath.close();
+    }
+
+    private void traceEdgePull() {
+        getLocationInWindow(windowPosition);
+        float direction = Math.signum(neck);
+        float edgeY = (direction > 0 ? getRootView().getHeight() : 0) - windowPosition[1];
+        float x = pillFrame.centerX(), y = pillFrame.centerY();
+        float radius = pillFrame.height() / 2f;
+        float gap = direction * (edgeY - y) - radius;
+        if (gap < 0f) return;
+
+        // Follow the expanding caps to their tangents, narrow to a waist and flare at the screen edge.
+        float strength = Math.abs(neck);
+        float flat = Math.max(0f, pillFrame.width() / 2f - radius);
+        float angle = 62f * (float) Math.sqrt(strength) * Math.max(0f, 1f - flat / (radius * (float) Math.sqrt(strength)));
+        float sin = (float) Math.sin(Math.toRadians(angle));
+        float cos = (float) Math.cos(Math.toRadians(angle));
+        float shoulder = Math.min(flat, radius * (float) Math.sqrt(strength)) + radius * sin;
+        float base = y + direction * radius * cos;
+        float waist = radius * .42f * strength;
+        float middle = (base + edgeY) * .5f;
+        float foot = radius * 1.45f * strength;
+        float handle = (shoulder - waist) * .7f;
+        float first = x - direction * flat;
+        float last = x + direction * flat;
+        liquidPath.arcTo(first - radius, pillFrame.top, first + radius, pillFrame.bottom,
+                direction * 90f + angle, 180f - angle, true);
+        liquidPath.arcTo(last - radius, pillFrame.top, last + radius, pillFrame.bottom,
+                -direction * 90f, 180f - angle, false);
+        for (int side = 1; side >= -1; side -= 2) {
+            float sign = direction * side;
+            float tip = x + sign * shoulder;
+            float inner = x + sign * waist;
+            float tangentX = tip - sign * handle * cos;
+            float tangentY = base + direction * handle * sin;
+            float flare = x + sign * foot;
+            if (side > 0) {
+                liquidPath.lineTo(tip, base);
+                liquidPath.cubicTo(tangentX, tangentY, inner, (base + middle) / 2f, inner, middle);
+                liquidPath.cubicTo(inner, edgeY, flare, edgeY, flare, edgeY + direction);
+            } else {
+                liquidPath.lineTo(flare, edgeY + direction);
+                liquidPath.cubicTo(flare, edgeY, inner, edgeY, inner, middle);
+                liquidPath.cubicTo(inner, (base + middle) / 2f, tangentX, tangentY, tip, base);
+            }
+        }
+        liquidPath.close();
     }
 
     @Override public void draw(Canvas canvas) {
-        traceDock();
-        if (!downloadMelt.isEmpty() && getBackground() != null) {
-            drawDownloadMelt(canvas);
+        if (revealWidth < 1f || revealHeight != 1f) {
+            liquidPath.rewind();
+            if (neck != 0f) traceEdgePull();
+        } else {
+            traceDock();
+        }
+        if (!liquidPath.isEmpty() && getBackground() != null) {
+            drawLiquidSurface(canvas);
             return;
         }
         int save = canvas.save();
         canvas.clipPath(pillClip);
-        drawUnclippedContent(canvas);
+        if (contentAlpha >= 1f) {
+            drawUnclippedContent(canvas);
+        } else {
+            if (getBackground() != null) {
+                getBackground().setBounds(0, 0, getWidth(), getHeight());
+                getBackground().draw(canvas);
+            }
+            if (contentAlpha > 0f) {
+                canvas.saveLayerAlpha(pillFrame, Math.round(255 * contentAlpha));
+                dispatchDraw(canvas);
+            }
+        }
         canvas.restoreToCount(save);
 
         canvas.drawPath(pillEdge, edge);
@@ -161,26 +247,26 @@ final class PageToolbar extends LinearLayout {
         if (searchOutline != null) searchOutline.draw(canvas);
     }
 
-    private void drawDownloadMelt(Canvas canvas) {
-        downloadMelt.computeBounds(meltBounds, true);
+    private void drawLiquidSurface(Canvas canvas) {
+        liquidPath.computeBounds(meltBounds, true);
         int save = canvas.save();
-        canvas.clipPath(downloadMelt);
+        canvas.clipPath(liquidPath);
         int backdropSave = canvas.save();
         canvas.translate(meltBounds.left, meltBounds.top);
         canvas.scale(meltBounds.width() / getWidth(), meltBounds.height() / getHeight());
         getBackground().setBounds(0, 0, getWidth(), getHeight());
         getBackground().draw(canvas);
         canvas.restoreToCount(backdropSave);
-        dispatchDraw(canvas);
+        if (contentAlpha > 0f) dispatchDraw(canvas);
         canvas.restoreToCount(save);
 
         // Only stroke the outside silhouette, never the seam between the contours.
         float width = edge.getStrokeWidth();
         if (width > 0) {
             int edgeSave = canvas.save();
-            canvas.clipOutPath(downloadMelt);
+            canvas.clipOutPath(liquidPath);
             edge.setStrokeWidth(width * 2f);
-            canvas.drawPath(downloadMelt, edge);
+            canvas.drawPath(liquidPath, edge);
             edge.setStrokeWidth(width);
             canvas.restoreToCount(edgeSave);
         }
