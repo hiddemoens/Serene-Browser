@@ -39,19 +39,37 @@ final class OrbColorPad extends FrameLayout {
         setChildrenDrawingOrderEnabled(true);
     }
 
+    void removeSelected() {
+        removeOrb(getChildAt(selected));
+    }
+
+    private void removeOrb(View orb) {
+        orb.animate().cancel();
+        if (!orb.isShown() || !orb.isLaidOut() || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            removeView(orb);
+            return;
+        }
+        getOverlay().add(orb);
+        orb.animate().scaleX(.45f).scaleY(.45f).alpha(0f).setDuration(185)
+                .setInterpolator(new android.view.animation.AccelerateInterpolator())
+                .withEndAction(() -> getOverlay().remove(orb)).start();
+    }
+
     void showColors(int[] colors, int fallback, int selected, float[] selectedHsv) {
         this.selected = selected;
         int count = Math.max(1, colors.length);
-        while (getChildCount() > count) removeViewAt(getChildCount() - 1);
+        while (getChildCount() > count) removeOrb(getChildAt(getChildCount() - 1));
         while (getChildCount() < count) {
             Orb orb = new Orb(getChildCount());
             addView(orb, new LayoutParams(ui.dp(54), ui.dp(54)));
             orb.setScaleX(.7f);
             orb.setScaleY(.7f);
-            orb.animate().scaleX(1).scaleY(1).setDuration(210).setInterpolator(new OvershootInterpolator());
+            orb.animate().scaleX(1).scaleY(1).setDuration(310).setInterpolator(new OvershootInterpolator());
         }
         for (int i = 0; i < count; i++) {
-            ((Orb) getChildAt(i)).update(colors.length == 0 ? fallback : colors[i], i == selected,
+            Orb orb = (Orb) getChildAt(i);
+            orb.index = i;
+            orb.update(colors.length == 0 ? fallback : colors[i], i == selected,
                     i == selected ? selectedHsv : null);
         }
     }
@@ -135,7 +153,7 @@ final class OrbColorPad extends FrameLayout {
     }
 
     private final class Orb extends View {
-        private final int index;
+        private int index;
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float[] color = new float[3];
         private int rgb;
@@ -145,7 +163,7 @@ final class OrbColorPad extends FrameLayout {
         Orb(int index) {
             super(OrbColorPad.this.getContext());
             this.index = index;
-            ui.bindClick(this, () -> listener.select(index));
+            ui.bindClick(this, () -> listener.select(this.index));
             setFocusable(true);
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
         }

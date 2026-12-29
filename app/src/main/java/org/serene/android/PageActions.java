@@ -240,7 +240,7 @@ final class PageActions {
 
     void dismissPageContextMenu() {
         if (pageContextMenu == null) return;
-        activity.content.removeView(pageContextMenu);
+        pageContextMenu.close();
         pageContextMenu = null;
     }
 

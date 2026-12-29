@@ -107,6 +107,12 @@ final class PageContextMenu extends FrameLayout {
         return true;
     }
 
+    void close() {
+        if (entrance != null) entrance.cancel();
+        SerenePanel.retreat(host, panel);
+        host.removeView(this);
+    }
+
     @Override protected void onDetachedFromWindow() {
         if (entrance != null) entrance.cancel();
         accessibility.forEach(View::setImportantForAccessibility);

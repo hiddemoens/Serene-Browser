@@ -24,6 +24,8 @@ abstract class SerenePanel extends Dialog {
     final LinearLayout body;
     private final ScrollView panel;
     private ValueAnimator entrance;
+    private boolean closing;
+    private final Activity owner;
     private final int gravity;
     private Runnable onClose = () -> {};
 
@@ -38,12 +40,14 @@ abstract class SerenePanel extends Dialog {
     SerenePanel(Activity activity, SereneChrome ui, int accent, SpaceBackdrop background,
              int gravity, boolean secure) {
         super(activity);
+        owner = activity;
         this.ui = ui;
         this.accent = accent;
         this.gravity = gravity;
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         Window window = getWindow();
         window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        window.setWindowAnimations(0);
         window.setGravity(gravity | Gravity.CENTER_HORIZONTAL);
         window.setDimAmount(.42f);
         if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -77,7 +81,7 @@ abstract class SerenePanel extends Dialog {
     static ValueAnimator animateEntrance(View surface, float offsetY, float initialScale) {
         if (!ValueAnimator.areAnimatorsEnabled()) return null;
         ValueAnimator motion = ValueAnimator.ofFloat(0f, 1f);
-        motion.setDuration(360);
+        motion.setDuration(430);
         motion.setInterpolator(new android.view.animation.LinearInterpolator());
         motion.addUpdateListener(frame -> {
             float t = (float) frame.getAnimatedValue();
@@ -93,7 +97,71 @@ abstract class SerenePanel extends Dialog {
         return motion;
     }
 
+    private static boolean canAnimate(View surface) {
+        return surface.isShown() && surface.isLaidOut() && surface.getAlpha() > 0
+                && ValueAnimator.areAnimatorsEnabled();
+    }
+
+    // Move only the painted surface into the overlay. Its old controls and
+    // accessibility tree stop receiving input immediately on dismissal.
+    static void retreat(android.view.ViewGroup host, View surface) {
+        if (!canAnimate(surface)) return;
+        host.getOverlay().add(surface);
+        exit(surface, .48f, 0, () -> host.getOverlay().remove(surface));
+    }
+
+    private static void exit(View surface, float scale, float offset, Runnable done) {
+        float x = surface.getScaleX(), y = surface.getScaleY();
+        float start = surface.getTranslationY(), alpha = surface.getAlpha();
+        ValueAnimator motion = ValueAnimator.ofFloat(0, 1);
+        motion.setDuration(250);
+        motion.setInterpolator(new android.view.animation.LinearInterpolator());
+        motion.addUpdateListener(frame -> {
+            float t = (float) frame.getAnimatedValue();
+            float fold = Jelly.smooth(t);
+            float stretch = .035f * (float) Math.sin(2 * Math.PI * t);
+            surface.setScaleX(x + (scale - x) * fold + stretch);
+            surface.setScaleY(y + (scale - y) * fold - stretch);
+            surface.setTranslationY(start + (offset - start) * fold);
+            surface.setAlpha(alpha * (1 - Jelly.smooth((t - .16f) / .84f)));
+        });
+        motion.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator animation) { done.run(); }
+        });
+        motion.start();
+    }
+
+    @Override public boolean isShowing() {
+        return !closing && super.isShowing();
+    }
+
+    @Override public void dismiss() {
+        if (closing) return;
+        if (!isShowing() || !canAnimate(panel) || owner.isFinishing() || owner.isDestroyed()
+                || owner instanceof BrowserActivity browser && !browser.foreground) {
+            super.dismiss();
+            return;
+        }
+        closing = true;
+        if (entrance != null) entrance.cancel();
+        entrance = null;
+        panel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+        getWindow().setDimAmount(0);
+        exit(panel, gravity == Gravity.CENTER ? .88f : .76f,
+                ui.dp(gravity == Gravity.TOP ? -18 : gravity == Gravity.CENTER ? 6 : 18), () -> {
+                    super.dismiss();
+                    closing = false;
+                });
+    }
+
     @Override public void show() {
+        if (closing) return;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+        getWindow().setDimAmount(.42f);
+        panel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         boolean alreadyShowing = isShowing();
         super.show();
         if (alreadyShowing) return;

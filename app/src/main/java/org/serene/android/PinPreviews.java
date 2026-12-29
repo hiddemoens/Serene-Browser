@@ -5,6 +5,7 @@ import static org.serene.android.WorkspaceStore.*;
 
 import org.serene.android.BrowserActivity.Screen;
 
+import android.animation.ValueAnimator;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.view.Gravity;
@@ -98,7 +99,8 @@ final class PinPreviews {
         private final TextView details;
         private final LinearLayout items;
         private final int previousAccessibility;
-        private android.animation.ValueAnimator entrance;
+        private ValueAnimator entrance, resize;
+        private boolean opensBelow;
         private LiveFolderRequest request;
 
         PinPreview(View anchor, PinIntegrations.Target target, Runnable open) {
@@ -177,7 +179,9 @@ final class PinPreviews {
             int width = Math.min(activity.ui.dp(280), Math.max(1, right - left));
             int above = bounds.top - activity.root.getPaddingTop() - gap * 2;
             int below = activity.browserFrame.getHeight() - activity.root.getPaddingBottom() - bounds.bottom - gap * 2;
-            int maxHeight = Math.max(1, Math.min(activity.ui.dp(320), Math.max(above, below)));
+            boolean initial = card.getLayoutParams().height < 0;
+            int available = initial ? Math.max(above, below) : opensBelow ? below : above;
+            int maxHeight = Math.max(1, Math.min(activity.ui.dp(320), available));
             card.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(maxHeight, MeasureSpec.AT_MOST));
             int height = card.getMeasuredHeight();
@@ -185,14 +189,34 @@ final class PinPreviews {
                     ? bounds.left : bounds.right - width;
             var params = new FrameLayout.LayoutParams(width, height, Gravity.TOP | Gravity.LEFT);
             params.leftMargin = Math.max(left, Math.min(desiredLeft, right - width));
-            params.topMargin = height <= below || below >= above ? bounds.bottom + gap : bounds.top - gap - height;
+            if (initial) opensBelow = below >= above || below >= activity.ui.dp(320);
+            int edge = opensBelow ? bounds.bottom + gap : bounds.top - gap;
             card.setPivotX(bounds.centerX() - params.leftMargin);
-            card.setPivotY(params.topMargin > bounds.top ? 0 : height);
+            if (resize != null) resize.cancel();
+            int from = card.getLayoutParams().height;
+            if (initial || from == height || !ValueAnimator.areAnimatorsEnabled()) {
+                sizeCard(params, edge, height);
+                return;
+            }
+            resize = ValueAnimator.ofFloat(0, 1);
+            resize.setDuration(height > from ? 390 : 245);
+            resize.setInterpolator(Jelly::settle);
+            resize.addUpdateListener(frame -> sizeCard(params, edge, Math.max(1, Math.min(maxHeight,
+                    from + Math.round((height - from) * (float) frame.getAnimatedValue())))));
+            resize.start();
+        }
+
+        private void sizeCard(FrameLayout.LayoutParams params, int edge, int height) {
+            params.height = height;
+            params.topMargin = opensBelow ? edge : edge - height;
+            card.setPivotY(opensBelow ? 0 : height);
             card.setLayoutParams(params);
         }
 
         void close() {
             if (entrance != null) entrance.cancel();
+            if (resize != null) resize.cancel();
+            if (activity.foreground && anchor.isAttachedToWindow()) SerenePanel.retreat(activity.browserFrame, card);
             anchor.removeOnAttachStateChangeListener(this);
             activity.root.setImportantForAccessibility(previousAccessibility);
             activity.browserFrame.removeView(this);

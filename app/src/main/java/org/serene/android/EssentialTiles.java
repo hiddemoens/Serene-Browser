@@ -224,7 +224,7 @@ final class EssentialTiles {
         ValueAnimator morph = ValueAnimator.ofPropertyValuesHolder(PropertyValuesHolder.ofKeyframe(
                 "drop", Keyframe.ofFloat(0f, 0f), lift, impact, rebound, settled));
         activity.pageMorph = morph;
-        morph.setDuration(340);
+        morph.setDuration(305);
         morph.setInterpolator(new LinearInterpolator());
         morph.addUpdateListener(animation -> {
             if (!tile.isAttachedToWindow()) {
@@ -433,7 +433,7 @@ final class EssentialTiles {
 
         ValueAnimator morph = ValueAnimator.ofFloat(0f, 1f);
         activity.pageMorph = morph;
-        morph.setDuration(355);
+        morph.setDuration(395);
         morph.setInterpolator(new PathInterpolator(.28f, .55f, .25f, 1f));
         morph.addUpdateListener(animation -> {
             float progress = animation.getAnimatedFraction();

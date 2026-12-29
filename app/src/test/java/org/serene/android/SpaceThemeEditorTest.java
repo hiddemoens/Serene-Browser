@@ -47,6 +47,23 @@ public class SpaceThemeEditorTest {
         }
     }
 
+    @Test public void removingFirstOrbKeepsOtherOrbsSelectable() {
+        try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
+            var space = new WorkspaceStore.Space("Work", "work", 1);
+            List<SpaceThemeEditor.Edits> saved = new ArrayList<>();
+            var sheet = open(controller.get(), space, saved);
+            for (int i = 0; i < 3; i++) find(sheet, "Add color").performClick();
+            var second = find(sheet, "Color orb 2");
+            find(sheet, "Color orb 1").performClick();
+            find(sheet, "Remove selected color").performClick();
+            assertSame(second, find(sheet, "Color orb 1"));
+            find(sheet, "Color orb 2").performClick();
+            find(sheet, "Remove selected color").performClick();
+            find(sheet, "Save theme").performClick();
+            assertEquals(1, saved.get(0).colors().length);
+        }
+    }
+
     private static SereneSheet open(Activity activity, WorkspaceStore.Space space, List<SpaceThemeEditor.Edits> saved) {
         var ui = new SereneChrome(activity);
         var background = new SpaceBackdrop(space.color, space.gradient, false, null);

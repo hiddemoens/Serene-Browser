@@ -238,6 +238,7 @@ final class SpaceThemeEditor {
     }
 
     private void removeColor() {
+        pad.removeSelected();
         colors.remove(selected);
         selected = Math.max(0, Math.min(selected, colors.size() - 1));
         colorsEdited = true;

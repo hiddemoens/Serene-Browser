@@ -142,6 +142,15 @@ final class WorkspaceView {
                 list.addView(pin, marker);
             }
             activity.workspaceFolders.addPinnedTabs(list, space);
+            if (pageReturn != null && pageReturn.tab() != null && owner != null) {
+                for (Shortcut pin : space.pins) {
+                    if (owner.essentialTab(pin) != pageReturn.tab()) continue;
+                    View row = list.findViewWithTag(pin);
+                    if (row != null) OneShotPreDrawListener.add(row,
+                            () -> activity.essentialTiles.morphPageIntoSpaceItem(row, 12, pageReturn));
+                    break;
+                }
+            }
         }
         if (hasPinnedTabs) activity.browserSettings.addDivider(list, 8);
 
