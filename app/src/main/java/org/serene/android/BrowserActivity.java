@@ -441,6 +441,10 @@ public final class BrowserActivity extends ComponentActivity {
                     if (outline == hiddenSidebarRefreshOutline && progress > 0) {
                         hiddenSidebarRefresh.setTranslationY(ui.dp(TABLET_REFRESH_TRAVEL_DP) * (float) progress);
                     }
+                    if (outline == searchLoadOutline && toolbar.getParent() == content
+                            && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                        pageControls.pullToolbar((float) progress);
+                    }
                     outline.setPullProgress((float) progress);
                 },
                 pageControls::showToolbarForRefresh, pageControls::canRefreshPageFromPull,

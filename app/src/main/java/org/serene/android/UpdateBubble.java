@@ -2,6 +2,11 @@ package org.serene.android;
 
 import static org.serene.android.SereneChrome.*;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
+import android.graphics.Canvas;
+import android.graphics.Path;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Outline;
@@ -30,6 +35,10 @@ final class UpdateBubble extends LinearLayout {
     private final TextView detail;
     private final TextView action;
     private final ProgressBar progress;
+    private ValueAnimator motion;
+    private float expansion;
+    private boolean closing;
+    private final Path neck = new Path();
     private final Runnable expire = this::hide;
 
     UpdateBubble(FrameLayout host, SereneChrome ui, Runnable dismiss) {
@@ -100,6 +109,7 @@ final class UpdateBubble extends LinearLayout {
     @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
         super.onSizeChanged(width, height, oldWidth, oldHeight);
         edge.setCornerRadius(pillRadius());
+        applyExpansion();
     }
 
     private float pillRadius() {
@@ -131,11 +141,80 @@ final class UpdateBubble extends LinearLayout {
             action.setText(button);
             ui.bindClick(action, click);
         }
-        if (getVisibility() == VISIBLE) return;
-        setAlpha(0f);
-        setTranslationY(ui.dp(8));
+        if (getVisibility() == VISIBLE && !closing) return;
         setVisibility(VISIBLE);
-        animate().alpha(1f).translationY(0).setDuration(180).start();
+        animateBubble(true);
+    }
+
+    private void animateBubble(boolean opening) {
+        if (motion != null) {
+            motion.removeAllListeners();
+            motion.cancel();
+        }
+        closing = !opening;
+        close.setEnabled(opening);
+        action.setEnabled(opening);
+        motion = Jelly.spring(expansion, opening ? 1f : 0f);
+        motion.addUpdateListener(frame -> {
+            expansion = (float) frame.getAnimatedValue();
+            applyExpansion();
+        });
+        motion.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                motion = null;
+                if (closing) setVisibility(GONE);
+            }
+        });
+        motion.start();
+    }
+
+    private void applyExpansion() {
+        float open = Jelly.smooth(expansion / .85f);
+        float stretch = (float) Math.sin(Math.PI * expansion);
+        boolean attached = aboveToolbar();
+        setPivotY(getHeight());
+        setPivotX(getWidth() / 2f);
+        setTranslationY((attached ? ui.dp(18) : ui.dp(8)) * (1f - open));
+        setScaleY(.3f + .7f * open + .07f * stretch);
+        setScaleX(.78f + .22f * open);
+        setAlpha(Jelly.smooth(expansion / .45f));
+        setClipToOutline(!attached || motion == null || expansion >= .91f);
+        invalidate();
+    }
+
+    private boolean aboveToolbar() {
+        return getContext() instanceof BrowserActivity activity && activity.updateToolbarClearance > 0
+                && activity.toolbar.isShown() && !activity.pageControls.barHidden;
+    }
+
+    @Override public void draw(Canvas canvas) {
+        if (getClipToOutline()) {
+            super.draw(canvas);
+            return;
+        }
+        float width = getWidth(), height = getHeight(), mid = width / 2f;
+        float half = width * .32f * (1f - Jelly.smooth(expansion / .93f));
+        // The bottom pivot moves with the bubble. Draw right up to the pill in window space.
+        float reach = Math.max(0f, ui.dp(12) - getTranslationY() + 1f) / getScaleY();
+        neck.rewind();
+        neck.addRoundRect(0, 0, width, height, pillRadius(), pillRadius(), Path.Direction.CW);
+        neck.moveTo(mid - half, height - 1f);
+        neck.lineTo(mid + half, height - 1f);
+        neck.cubicTo(mid + half * .4f, height, mid + half * .4f, height + reach, mid + half, height + reach);
+        neck.lineTo(mid - half, height + reach);
+        neck.cubicTo(mid - half * .4f, height + reach, mid - half * .4f, height, mid - half, height - 1f);
+        neck.close();
+        int save = canvas.save();
+        canvas.clipPath(neck);
+        if (getBackground() != null && height > 0) {
+            int fill = canvas.save();
+            canvas.scale(1f, 1f + reach / height);
+            getBackground().setBounds(0, 0, getWidth(), getHeight());
+            getBackground().draw(canvas);
+            canvas.restoreToCount(fill);
+        }
+        dispatchDraw(canvas);
+        canvas.restoreToCount(save);
     }
 
     void setDetail(String subtitle) {
@@ -163,7 +242,6 @@ final class UpdateBubble extends LinearLayout {
 
     void hide() {
         removeCallbacks(expire);
-        animate().cancel();
-        setVisibility(GONE);
+        if (getVisibility() == VISIBLE && !closing) animateBubble(false);
     }
 }

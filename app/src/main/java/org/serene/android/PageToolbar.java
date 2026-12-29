@@ -111,8 +111,8 @@ final class PageToolbar extends LinearLayout {
         float direction = center > getWidth() * .5f ? 1f : -1f;
         float origin = direction > 0 ? getWidth() - cap : cap;
         float distance = Math.abs(center - origin);
-        float radius = cap + (dockBubble.getWidth() * .5f - cap) * smooth(dockProgress / .8f);
-        float neck = 1f - smooth((dockProgress - .18f) / .8f);
+        float radius = cap + (dockBubble.getWidth() * .5f - cap) * Jelly.smooth(dockProgress / .8f);
+        float neck = 1f - Jelly.smooth((dockProgress - .18f) / .8f);
         float blend = cap * .57f * Math.min(1f, neck * 6f) * Math.min(1f, dockProgress * 7f);
         float waist = cap * .72f * neck;
         float extent = Math.max(cap, distance + radius) + blend;
@@ -129,10 +129,10 @@ final class PageToolbar extends LinearLayout {
                     float bar = (float) Math.sqrt(x * x + y * y) - cap;
                     float offset = distance - x;
                     float drop = (float) Math.sqrt(offset * offset + y * y) - radius;
-                    float field = union(bar, drop, blend);
+                    float field = Jelly.union(bar, drop, blend);
                     float end = Math.max(0f, x - distance);
                     float bridge = (float) Math.sqrt(end * end + y * y) - waist;
-                    if (union(field, bridge, blend) < 0f) low = y;
+                    if (Jelly.union(field, bridge, blend) < 0f) low = y;
                     else high = y;
                 }
                 float px = origin + direction * x;
@@ -143,16 +143,6 @@ final class PageToolbar extends LinearLayout {
         downloadMelt.arcTo(far - cap, 0f, far + cap, 2f * cap,
                 direction > 0 ? 90f : 270f, 180f, false);
         downloadMelt.close();
-    }
-
-    private static float smooth(float t) {
-        t = Math.max(0f, Math.min(1f, t));
-        return t * t * (3f - 2f * t);
-    }
-
-    private static float union(float a, float b, float softness) {
-        float overlap = Math.max(0f, softness - Math.abs(a - b));
-        return Math.min(a, b) - overlap * overlap / (4f * softness);
     }
 
     @Override public void draw(Canvas canvas) {

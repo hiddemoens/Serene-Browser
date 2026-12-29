@@ -69,24 +69,6 @@ final class DownloadMotion {
         flight.start();
     }
 
-    // One spring controls the aperture, the bar width and the contents of the drop.
-    static ValueAnimator dock(float from, float to) {
-        var animation = ValueAnimator.ofFloat(from, to);
-        animation.setDuration(540);
-        animation.setInterpolator(input -> {
-            float position = from;
-            float velocity = 0f;
-            int steps = Math.round(input * 130f);
-            for (int i = 0; i < steps; i++) {
-                velocity += (520f * (to - position) - 39f * velocity) / 240f;
-                if (position < .8f) velocity = clamp(velocity, -4f, 4f);
-                position += velocity / 240f;
-            }
-            return input == 1f ? 1f : clamp((position - from) / (to - from), 0f, 1f);
-        });
-        return animation;
-    }
-
     static ValueAnimator collapse(View bubble) {
         var collapse = ValueAnimator.ofFloat(1f, 0f);
         collapse.setDuration(220);

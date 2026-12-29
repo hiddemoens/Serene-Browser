@@ -38,17 +38,19 @@ final class PageActions {
         this.activity = activity;
     }
 
-    LinearLayout findBar;
+    Jelly.Row findBar;
+    private Jelly.Row closingFinder;
     private GeckoSession findSession;
     PageContextMenu pageContextMenu;
     LinkPreview linkPreview;
 
     void openFinder(GeckoSession session) {
         closeFinder();
+        if (closingFinder != null) activity.content.removeView(closingFinder);
         findSession = session;
         var finder = session.getFinder();
         finder.setDisplayFlags(GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL);
-        findBar = activity.ui.row();
+        findBar = new Jelly.Row(activity, 2, activity.ui.dp(4));
         findBar.setPaddingRelative(activity.ui.dp(14), 0, activity.ui.dp(4), 0);
         findBar.setBackground(activity.backdrop());
         findBar.setOutlineProvider(new android.view.ViewOutlineProvider() {
@@ -99,18 +101,21 @@ final class PageActions {
         activity.toolbar.setVisibility(activity.toolbar.getParent() == activity.sidebarAddress ? View.INVISIBLE : View.GONE);
         activity.content.addView(findBar, new FrameLayout.LayoutParams(activity.ui.dp(344), activity.ui.dp(44), Gravity.TOP | Gravity.LEFT));
         layoutFindBar();
+        if (activity.toolbar.getParent() == activity.content) findBar.morphFrom(activity.toolbar);
+        findBar.split(true, null);
         query.requestFocus();
         query.post(() -> activity.getSystemService(InputMethodManager.class).showSoftInput(query, 0));
     }
 
     void layoutFindBar() {
-        if (findBar == null || activity.content.getWidth() == 0) return;
+        var bar = findBar != null ? findBar : closingFinder;
+        if (bar == null || activity.content.getWidth() == 0) return;
         int inset = activity.ui.dp(10);
         int width = Math.min(activity.ui.dp(344), Math.max(0, activity.content.getWidth() - 2 * inset));
-        var params = findBar.getLayoutParams();
+        var params = bar.getLayoutParams();
         if (params.width != width) {
             params.width = width;
-            findBar.setLayoutParams(params);
+            bar.setLayoutParams(params);
         }
         int paneCenter = activity.panes.getLeft() + (activity.browser.getLeft() + activity.browser.getRight()) / 2;
         int paneBottom = activity.panes.getTop() + activity.browser.getBottom();
@@ -120,15 +125,24 @@ final class PageActions {
         int left = narrowSplitPane
                 ? (paneCenter < activity.content.getWidth() / 2f ? inset : right)
                 : Math.max(inset, Math.min(paneCenter - width / 2, right));
-        findBar.setTranslationX(left);
-        findBar.setTranslationY(Math.max(inset, paneBottom - params.height - inset));
+        bar.setTranslationX(left);
+        boolean atTop = activity.toolbar.getParent() == activity.content && activity.prefs.choice("toolbar") == 1;
+        bar.setTranslationY(atTop ? inset : Math.max(inset, paneBottom - params.height - inset));
     }
 
     void closeFinder() {
         if (findBar == null) return;
         if (findSession.isOpen()) findSession.getFinder().clear();
-        activity.content.removeView(findBar);
+        var closing = findBar;
+        closing.clearFocus();
+        closing.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        for (int i = 0; i < closing.getChildCount(); i++) closing.getChildAt(i).setEnabled(false);
+        closingFinder = closing;
         findBar = null;
+        closing.split(false, () -> {
+            activity.content.removeView(closing);
+            if (closingFinder == closing) closingFinder = null;
+        });
         findSession = null;
         activity.toolbar.setVisibility(activity.pageControls.barDismissed ? View.INVISIBLE : View.VISIBLE);
         activity.hideKeyboard();

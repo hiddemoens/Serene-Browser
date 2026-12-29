@@ -146,6 +146,9 @@ final class PageControls {
         activity.address.setOnFocusChangeListener((view, focused) -> {
             updateToolbar();
             if (focused) setBarHidden(false, true);
+            if (activity.toolbar.getParent() == activity.content && activity.screen == Screen.PAGE && !compactPage()) {
+                animateAddressFocus(focused);
+            }
         });
         Runnable openTypedCommand = () -> {
             String value = activity.address.getText().toString();
@@ -266,7 +269,62 @@ final class PageControls {
         activity.show(previous);
     }
 
+    private ValueAnimator focusMotion;
+    private float editing;
+
+    private void animateAddressFocus(boolean focused) {
+        if (focusMotion != null) focusMotion.cancel();
+        focusMotion = Jelly.spring(editing, focused ? 1f : 0f);
+        focusMotion.addUpdateListener(frame -> setEditing((float) frame.getAnimatedValue()));
+        focusMotion.start();
+    }
+
+    private void setEditing(float progress) {
+        editing = progress;
+        // Keep the menu accessible, collapse Home into the field while typing.
+        View home = activity.spaceButton;
+        var params = (LinearLayout.LayoutParams) home.getLayoutParams();
+        params.width = Math.round(activity.ui.dp(48) * (1f - progress));
+        params.setMarginStart(Math.round(activity.ui.dp(7) * (1f - progress)));
+        home.setLayoutParams(params);
+        home.setAlpha(1f - Jelly.smooth(progress * 2f));
+        home.setScaleY(1f - .35f * progress);
+        home.setEnabled(progress == 0f);
+        home.setImportantForAccessibility(progress == 0f ? View.IMPORTANT_FOR_ACCESSIBILITY_AUTO : View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        activity.pageMenu.setScaleX(1f + .12f * (float) Math.sin(progress * Math.PI));
+    }
+
+    private ValueAnimator release;
+    private float tension;
+
+    void pullToolbar(float amount) {
+        if (release != null) {
+            release.cancel();
+            release = null;
+        }
+        if (amount <= 0f && tension > 0f) {
+            release = ValueAnimator.ofFloat(tension, 0f);
+            release.setDuration(380);
+            release.setInterpolator(Jelly::settle);
+            release.addUpdateListener(frame -> stretchToolbar((float) frame.getAnimatedValue()));
+            release.start();
+        } else {
+            stretchToolbar(amount);
+        }
+    }
+
+    private void stretchToolbar(float amount) {
+        tension = amount;
+        activity.toolbar.setScaleY(1f + .11f * amount);
+        activity.toolbar.setScaleX(1f - .018f * amount);
+    }
+
     void positionBar(Screen next) {
+        if (release != null) release.cancel();
+        stretchToolbar(0f);
+        if (focusMotion != null) focusMotion.cancel();
+        setEditing(next == Screen.PAGE && activity.address.hasFocus() && activity.miniBrowser == null
+                && activity.sidebarController.workspaceSidebarWidth() == 0 ? 1f : 0f);
         if (activity.downloadControls.downloadAbsorption != null) activity.downloadControls.downloadAbsorption.end();
         stopDownloadResize();
         activity.toolbar.animate().cancel();
@@ -365,7 +423,7 @@ final class PageControls {
         var toolbar = activity.toolbar;
         var background = bubble.getBackground();
         var outline = bubble.getOutlineProvider();
-        var animation = DownloadMotion.dock(downloadSpace, target);
+        var animation = Jelly.spring(downloadSpace, target);
         animation.addUpdateListener(frame -> {
             float p = (float) frame.getAnimatedValue();
             float room = p < .8f ? .97f * (float) Math.pow(p / .8f, .85f) : .97f + .15f * (p - .8f);

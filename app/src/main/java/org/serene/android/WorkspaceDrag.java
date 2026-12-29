@@ -162,7 +162,7 @@ final class WorkspaceDrag {
 
     record TabDrag(Space space, Shortcut item, Tab tab, boolean essential, Runnable more) {}
     TabDrag tabDrag;
-    private LinearLayout dragActions;
+    private Jelly.Row dragActions;
     private FrameLayout dragActionSlot;
     private View dragSource;
     private Bitmap dragImage;
@@ -194,7 +194,8 @@ final class WorkspaceDrag {
             source.draw(new Canvas(dragImage));
         }
         dragPositionKnown = false;
-        dragActions = activity.ui.row();
+        dragActions = new Jelly.Row(activity, 1, activity.ui.dp(8));
+        dragActions.setBackground(activity.backdrop());
         dragActions.setPadding(activity.ui.dp(15), activity.ui.dp(4), activity.ui.dp(15), activity.ui.dp(6));
         if (drag.item() == null || drag.essential())
             dragAction(R.drawable.ic_pin, "Pin", item -> placeDragged(item, false, TabFolders.ROOT));
@@ -230,8 +231,8 @@ final class WorkspaceDrag {
         }
         dragActionSlot.addView(dragActions, new FrameLayout.LayoutParams(-1, -1));
         activity.browserFrame.addView(dragActionSlot, slot);
-        dragActions.setTranslationY(atTop ? -slot.height : slot.height);
-        dragActions.animate().translationY(0).setDuration(180).start();
+        if (!fromSidebar) dragActions.morphFrom(activity.field);
+        dragActions.split(true, null);
         if (fromSidebar) {
             activity.workspaceView.spaceSwitcher.setVisibility(View.INVISIBLE);
         } else if (extraHeight > 0) {
@@ -286,6 +287,7 @@ final class WorkspaceDrag {
 
     private void dragAction(int icon, String label, Consumer<TabDrag> action) {
         LinearLayout tile = SereneSheet.actionTile(dragActions, activity.ui, activity.accent(), icon, label, label);
+        tile.setBackground(null);
         tile.setMinimumHeight(0);
         tile.setPadding(activity.ui.dp(2), 0, activity.ui.dp(2), 0);
         dropTarget(tile, action);
@@ -358,15 +360,13 @@ final class WorkspaceDrag {
             }
         } else source.setAlpha(1f);
         dragImage = null;
-        LinearLayout actions = dragActions;
+        Jelly.Row actions = dragActions;
         FrameLayout slot = dragActionSlot;
         dragActions = null;
         dragActionSlot = null;
         activity.browserFrame.setOnDragListener(null);
-        var slotLayout = (FrameLayout.LayoutParams) slot.getLayoutParams();
-        int edge = slotLayout.gravity & Gravity.VERTICAL_GRAVITY_MASK;
-        actions.animate().translationY(edge == Gravity.TOP ? -slot.getHeight() : slot.getHeight()).setDuration(140)
-                .withEndAction(() -> activity.browserFrame.removeView(slot)).start();
+        slot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        actions.split(false, () -> activity.browserFrame.removeView(slot));
         if (activity.workspaceView.spaceSwitcher.getVisibility() == View.INVISIBLE) {
             activity.workspaceView.spaceSwitcher.setVisibility(View.VISIBLE);
         } else {

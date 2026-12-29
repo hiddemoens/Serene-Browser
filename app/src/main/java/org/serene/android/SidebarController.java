@@ -164,10 +164,13 @@ final class SidebarController {
                 float height = activity.workspaceViewport.getHeight();
                 float floatingHeight = Math.max(1, height - top - inset);
                 float fromHeight = down ? Math.max(1, height) : floatingHeight;
+                float stretch = (float) Math.sin(Math.PI * progress);
+                activity.workspaceSidebar.setPivotX(towardEnd > 0 ? 0 : activity.workspaceSidebar.getWidth());
+                activity.workspaceSidebar.setScaleX(1f - .035f * stretch);
                 activity.workspaceSidebar.setPivotY(0);
                 activity.workspaceSidebar.setTranslationX((down ? 1 : -1) * towardEnd * inset * progress);
                 activity.workspaceSidebar.setTranslationY((down ? 1 : -1) * top * progress);
-                activity.workspaceSidebar.setScaleY(1 + ((down ? floatingHeight : height) / fromHeight - 1) * progress);
+                activity.workspaceSidebar.setScaleY(1 + ((down ? floatingHeight : height) / fromHeight - 1) * progress + .017f * stretch);
             }
         }
     }
@@ -181,7 +184,12 @@ final class SidebarController {
         ValueAnimator settle = ValueAnimator.ofFloat(sidebarSwipeProgress, commit ? 1 : 0);
         sidebarSwipeSettle = settle;
         settle.setDuration(180);
-        settle.setInterpolator(new PathInterpolator(.2f, .72f, .24f, 1f));
+        if (sidebarSwipeDirection == WorkspaceSidebar.Swipe.DOWN || sidebarSwipeDirection == WorkspaceSidebar.Swipe.UP) {
+            settle.setDuration(340);
+            settle.setInterpolator(Jelly::settle);
+        } else {
+            settle.setInterpolator(new PathInterpolator(.2f, .72f, .24f, 1f));
+        }
         settle.addUpdateListener(animation -> drawSidebarSwipe((float) animation.getAnimatedValue()));
         settle.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
@@ -210,6 +218,7 @@ final class SidebarController {
         activity.workspaceSidebar.setTranslationX(0);
         activity.workspaceSidebar.setTranslationY(0);
         activity.workspaceSidebar.setScaleY(1);
+        activity.workspaceSidebar.setScaleX(1);
         activity.workspaceSidebar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
     }
 
