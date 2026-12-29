@@ -35,11 +35,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class PageChromeTest {
     @Test public void automaticGlanceOnlyConsidersWebLinksToAnotherHost() {
         String source = "https://example.org/start";
-        assertFalse(BrowserActivity.externalGlanceLink(source, "http://EXAMPLE.org:8080/next"));
-        assertTrue(BrowserActivity.externalGlanceLink(source, "https://docs.example.org/"));
-        assertFalse(BrowserActivity.externalGlanceLink(source, "file:///test.html"));
-        assertFalse(BrowserActivity.externalGlanceLink(source, "https://user@other.test/"));
-        assertFalse(BrowserActivity.externalGlanceLink("about:blank", "https://other.test/"));
+        assertFalse(WebLinks.externalGlanceLink(source, "http://EXAMPLE.org:8080/next"));
+        assertTrue(WebLinks.externalGlanceLink(source, "https://docs.example.org/"));
+        assertFalse(WebLinks.externalGlanceLink(source, "file:///test.html"));
+        assertFalse(WebLinks.externalGlanceLink(source, "https://user@other.test/"));
+        assertFalse(WebLinks.externalGlanceLink("about:blank", "https://other.test/"));
     }
 
     @Test public void draggingPairedTabsCanFlipOrReplaceTheirSplit() {
@@ -60,16 +60,16 @@ public class PageChromeTest {
     }
 
     @Test public void tabSideDropSplitsAndTopBottomEdgesReorder() {
-        assertEquals(BrowserActivity.TabDrop.LEFT, BrowserActivity.TabDrop.at(20, 24, 320, 48, true));
-        assertEquals(BrowserActivity.TabDrop.RIGHT, BrowserActivity.TabDrop.at(300, 24, 320, 48, true));
-        assertEquals(BrowserActivity.TabDrop.BEFORE, BrowserActivity.TabDrop.at(20, 4, 320, 48, true));
-        assertEquals(BrowserActivity.TabDrop.AFTER, BrowserActivity.TabDrop.at(300, 44, 320, 48, true));
-        assertEquals(BrowserActivity.TabDrop.BEFORE, BrowserActivity.TabDrop.at(160, 20, 320, 48, true));
-        assertEquals(BrowserActivity.TabDrop.AFTER, BrowserActivity.TabDrop.at(300, 24, 320, 48, false));
+        assertEquals(TabDrop.LEFT, TabDrop.at(20, 24, 320, 48, true));
+        assertEquals(TabDrop.RIGHT, TabDrop.at(300, 24, 320, 48, true));
+        assertEquals(TabDrop.BEFORE, TabDrop.at(20, 4, 320, 48, true));
+        assertEquals(TabDrop.AFTER, TabDrop.at(300, 44, 320, 48, true));
+        assertEquals(TabDrop.BEFORE, TabDrop.at(160, 20, 320, 48, true));
+        assertEquals(TabDrop.AFTER, TabDrop.at(300, 24, 320, 48, false));
     }
 
     @Test public void searchBubbleHidesAfterScrollingDown() {
-        var scroll = new BrowserActivity.ToolbarScroll();
+        var scroll = new ToolbarScroll();
         scroll.reset(300);
         assertFalse(scroll.shouldHide(303, 2, 8));
         assertTrue(scroll.shouldHide(304, 2, 8));
@@ -81,7 +81,7 @@ public class PageChromeTest {
     }
 
     @Test public void summonedBubbleStaysVisibleUntilNextTouch() {
-        var scroll = new BrowserActivity.ToolbarScroll();
+        var scroll = new ToolbarScroll();
         scroll.startTouch(300);
         scroll.holdVisibleUntilNextTouch();
         assertFalse(scroll.shouldHide(500, 1, 8));
@@ -151,9 +151,9 @@ public class PageChromeTest {
     }
 
     @Test public void essentialKeepsItsTabAfterNavigatingAwayFromItsOriginalAddress() {
-        var tabs = new BrowserActivity.SpaceTabs();
+        var tabs = new SpaceTabs();
         var tile = new WorkspaceStore.Shortcut("Mail", "https://example.test/", "work");
-        var tab = new BrowserActivity.Tab(null, "work", "https://example.test/inbox");
+        var tab = new Tab(null, "work", "https://example.test/inbox");
         tab.id = tile.id();
         tabs.tabs.add(tab);
 
@@ -162,25 +162,25 @@ public class PageChromeTest {
     }
 
     @Test public void openingEssentialCanAdoptExistingPageButDoesNotTakeAnotherTilesTab() {
-        var tabs = new BrowserActivity.SpaceTabs();
+        var tabs = new SpaceTabs();
         var tile = new WorkspaceStore.Shortcut("Mail", "https://example.test/", "work");
         var other = new WorkspaceStore.Shortcut("Inbox", tile.url(), "work");
-        var attached = new BrowserActivity.Tab(null, "work", tile.url());
+        var attached = new Tab(null, "work", tile.url());
         attached.id = other.id();
         tabs.tabs.add(attached);
-        tabs.tabs.add(new BrowserActivity.Tab(null, "personal", tile.url()));
+        tabs.tabs.add(new Tab(null, "personal", tile.url()));
         assertNull(tabs.matchingPage(tile, List.of(tile, other)));
 
-        var regular = new BrowserActivity.Tab(null, "work", tile.url());
+        var regular = new Tab(null, "work", tile.url());
         tabs.tabs.add(regular);
         assertSame(regular, tabs.matchingPage(tile, List.of(tile, other)));
     }
 
     @Test public void livePinIsFoundByIdentityAndReorderingKeepsTheSelectedTab() {
-        var tabs = new BrowserActivity.SpaceTabs();
+        var tabs = new SpaceTabs();
         var pin = new WorkspaceStore.Shortcut("Pin", "https://example.test/", "work");
-        var first = new BrowserActivity.Tab(null, "work", "https://first.test");
-        var navigated = new BrowserActivity.Tab(null, "work", "https://example.test/next");
+        var first = new Tab(null, "work", "https://first.test");
+        var navigated = new Tab(null, "work", "https://example.test/next");
         navigated.id = pin.id();
         tabs.tabs.add(first);
         tabs.tabs.add(navigated);
@@ -192,10 +192,10 @@ public class PageChromeTest {
     }
 
     @Test public void tabsCanMoveBeforeAndAfterWithoutChangingSelection() {
-        var tabs = new BrowserActivity.SpaceTabs();
-        var first = new BrowserActivity.Tab(null, "work", "https://first.test");
-        var middle = new BrowserActivity.Tab(null, "work", "https://middle.test");
-        var last = new BrowserActivity.Tab(null, "work", "https://last.test");
+        var tabs = new SpaceTabs();
+        var first = new Tab(null, "work", "https://first.test");
+        var middle = new Tab(null, "work", "https://middle.test");
+        var last = new Tab(null, "work", "https://last.test");
         tabs.tabs.addAll(List.of(first, middle, last));
         tabs.selected = first;
         tabs.moveRelative(first, last, true);
@@ -208,20 +208,20 @@ public class PageChromeTest {
     }
 
     @Test public void essentialInsertionUsesGridPositionsAndClampsToTheLastTile() {
-        assertEquals(0, BrowserActivity.essentialInsertionIndex(5, 3, 300, 69, 20, 20));
-        assertEquals(2, BrowserActivity.essentialInsertionIndex(5, 3, 300, 69, 250, 20));
-        assertEquals(3, BrowserActivity.essentialInsertionIndex(5, 3, 300, 69, 20, 80));
-        assertEquals(5, BrowserActivity.essentialInsertionIndex(5, 3, 300, 69, 250, 80));
-        assertEquals(5, BrowserActivity.essentialInsertionIndex(5, 3, 300, 69, 250, 200));
+        assertEquals(0, EssentialGrid.insertionIndex(5, 3, 300, 69, 20, 20));
+        assertEquals(2, EssentialGrid.insertionIndex(5, 3, 300, 69, 250, 20));
+        assertEquals(3, EssentialGrid.insertionIndex(5, 3, 300, 69, 20, 80));
+        assertEquals(5, EssentialGrid.insertionIndex(5, 3, 300, 69, 250, 80));
+        assertEquals(5, EssentialGrid.insertionIndex(5, 3, 300, 69, 250, 200));
     }
 
     @Test public void essentialTilesReflowIntoTheNextRowAroundAnInsertion() {
         var context = RuntimeEnvironment.getApplication();
-        var grid = new BrowserActivity.EssentialGrid(context, 3);
+        var grid = new EssentialGrid(context, 3);
         View[] tiles = new View[5];
         for (int i = 0; i < tiles.length; i++) {
             tiles[i] = new View(context);
-            grid.addView(tiles[i], BrowserActivity.essentialTileSize(i, 3, 62, 7));
+            grid.addView(tiles[i], EssentialGrid.tileSize(i, 3, 62, 7));
         }
         grid.measure(View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
@@ -230,9 +230,9 @@ public class PageChromeTest {
         assertTrue(tiles[3].getTop() > tiles[2].getTop());
         assertTrue(tiles[2].getWidth() > 0);
 
-        grid.addView(new View(context), 1, BrowserActivity.essentialTileSize(1, 3, 62, 7));
+        grid.addView(new View(context), 1, EssentialGrid.tileSize(1, 3, 62, 7));
         for (int i = 0; i < grid.getChildCount(); i++)
-            grid.getChildAt(i).setLayoutParams(BrowserActivity.essentialTileSize(i, 3, 62, 7));
+            grid.getChildAt(i).setLayoutParams(EssentialGrid.tileSize(i, 3, 62, 7));
         grid.measure(View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
         grid.layout(0, 0, 300, grid.getMeasuredHeight());
@@ -241,9 +241,9 @@ public class PageChromeTest {
     }
 
     @Test public void essentialsStayCompactWithFewTilesOnAWideScreen() {
-        var grid = new BrowserActivity.EssentialGrid(RuntimeEnvironment.getApplication(), 4);
+        var grid = new EssentialGrid(RuntimeEnvironment.getApplication(), 4);
         for (int i = 0; i < 2; i++)
-            grid.addView(new View(grid.getContext()), BrowserActivity.essentialTileSize(i, 4, 62, 7));
+            grid.addView(new View(grid.getContext()), EssentialGrid.tileSize(i, 4, 62, 7));
         grid.measure(View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
         grid.layout(0, 0, 600, grid.getMeasuredHeight());

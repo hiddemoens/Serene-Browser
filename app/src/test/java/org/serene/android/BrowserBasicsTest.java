@@ -36,11 +36,19 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public class BrowserBasicsTest {
+    @Test public void addressBarDistinguishesHostsFromSearchTerms() {
+        SearchShortcuts shortcuts = new SearchShortcuts();
+        assertEquals("about:license", WebLinks.addressUrl("about:license", shortcuts, "Google"));
+        assertEquals("https://localhost:9000", WebLinks.addressUrl("localhost:9000", shortcuts, "Google"));
+        assertEquals("https://example.org", WebLinks.addressUrl("example.org", shortcuts, "Google"));
+        assertEquals("https://duckduckgo.com/?q=a%20b", WebLinks.addressUrl("a b", shortcuts, "unknown"));
+    }
+
     @Test
     @Config(sdk = {28, 35})
     public void copiesSavedPasswordAsSensitiveClipboardContent() {
         Context context = RuntimeEnvironment.getApplication();
-        BrowserActivity.copySavedPassword(context, "example password");
+        PasswordScreen.copySavedPassword(context, "example password");
 
         var clip = context.getSystemService(ClipboardManager.class).getPrimaryClip();
         assertNotNull(clip);
@@ -50,13 +58,13 @@ public class BrowserBasicsTest {
 
     @Test public void acceptsSharedWebUrlsAndRejectsOtherText() {
         Intent share = new Intent(Intent.ACTION_SEND).setType("text/plain");
-        assertEquals("https://example.test/a?b=c#d", BrowserActivity.sharedWebLink(
+        assertEquals("https://example.test/a?b=c#d", WebLinks.sharedWebLink(
                 share.putExtra(Intent.EXTRA_TEXT, "Example\nhttps://example.test/a?b=c#d")));
-        assertEquals("https://example.test", BrowserActivity.sharedWebLink(
+        assertEquals("https://example.test", WebLinks.sharedWebLink(
                 share.putExtra(Intent.EXTRA_TEXT, " https://example.test ")));
-        assertNull(BrowserActivity.sharedWebLink(share.putExtra(Intent.EXTRA_TEXT, "Ordinary message")));
-        assertNull(BrowserActivity.sharedWebLink(share.putExtra(Intent.EXTRA_TEXT, "https://name@example.test")));
-        assertNull(BrowserActivity.sharedWebLink(share.putExtra(Intent.EXTRA_TEXT, "file:///example.test")));
+        assertNull(WebLinks.sharedWebLink(share.putExtra(Intent.EXTRA_TEXT, "Ordinary message")));
+        assertNull(WebLinks.sharedWebLink(share.putExtra(Intent.EXTRA_TEXT, "https://name@example.test")));
+        assertNull(WebLinks.sharedWebLink(share.putExtra(Intent.EXTRA_TEXT, "file:///example.test")));
     }
 
     @Test public void retainsOpenAndClosedTabHistoryAcrossStoreReload() {

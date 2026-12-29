@@ -1,0 +1,308 @@
+package org.serene.android;
+
+import static org.serene.android.WorkspaceStore.*;
+
+import org.serene.android.BrowserActivity.Screen;
+
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
+import android.content.res.Configuration;
+import android.graphics.PointF;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewConfiguration;
+import android.view.animation.PathInterpolator;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+
+final class SidebarController {
+    private final BrowserActivity activity;
+
+    SidebarController(BrowserActivity activity) {
+        this.activity = activity;
+    }
+
+    WorkspaceSidebar.Presentation sidebarPresentation = WorkspaceSidebar.Presentation.DOCKED;
+    static final int FLOATING_SIDEBAR_INSET = 12;
+    private static final int FLOATING_SIDEBAR_TOP = 24;
+    private static final int SIDEBAR_SWIPE_START = 12;
+    static final int SIDEBAR_SWIPE_COMMIT = 48;
+    private static final int SIDEBAR_MORPH_TRAVEL = 68;
+    private record SidebarSwipeStart(WorkspaceSidebar.Presentation presentation, int firstId, int secondId,
+                                     float firstX, float firstY, float secondX, float secondY) {}
+    SidebarSwipeStart sidebarSwipeStart;
+    private WorkspaceSidebar.Swipe sidebarSwipeDirection;
+    boolean sidebarSwipeOwned;
+    boolean sidebarSwipePreview;
+    boolean multiTouchStream;
+    float sidebarSwipeProgress;
+    ValueAnimator sidebarSwipeSettle;
+    private android.graphics.PointF sidebarOutsideTap;
+    ScrollView sidebarScroll;
+    private String sidebarSpaceId;
+
+    void updateWorkspaceSidebar() {
+        if (sidebarSwipePreview) return;
+        updateWorkspaceSidebar(null);
+        if ((activity.toolbar.getParent() == activity.sidebarAddress) != (workspaceSidebarWidth() > 0)) {
+            boolean editing = activity.address.hasFocus();
+            activity.pageControls.positionBar(activity.screen);
+            if (editing) activity.address.requestFocus();
+        }
+    }
+
+    int workspaceSidebarWidth() {
+        if (activity.screen != Screen.SPACE && activity.screen != Screen.PAGE || activity.pageControls.compactPage() || activity.fullscreenSession != null
+                || activity.spaceAccess.spaceLocks.requiresUnlock(activity.currentSpace())
+                || activity.screen == Screen.PAGE && (activity.sessionController.current() == null || activity.sessionController.current().standalone())) return 0;
+        Configuration config = activity.getResources().getConfiguration();
+        return WorkspaceSidebar.widthDp(config.screenWidthDp, config.smallestScreenWidthDp, activity.prefs.mobileView());
+    }
+
+    boolean handleSidebarOutsideTap(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            sidebarOutsideTap = null;
+            if (!sidebarSwipePreview && sidebarPresentation == WorkspaceSidebar.Presentation.FLOATING
+                    && canChangeSidebar() && !insideView(activity.workspaceSidebar, event.getX(), event.getY(), activity.workspaceSidebar.getWidth())) {
+                sidebarOutsideTap = new android.graphics.PointF(event.getX(), event.getY());
+            }
+        } else if (sidebarOutsideTap != null) {
+            int slop = ViewConfiguration.get(activity).getScaledTouchSlop();
+            if (action == MotionEvent.ACTION_CANCEL || event.getPointerCount() != 1
+                    || Math.abs(event.getX() - sidebarOutsideTap.x) > slop
+                    || Math.abs(event.getY() - sidebarOutsideTap.y) > slop) {
+                sidebarOutsideTap = null;
+            } else if (action == MotionEvent.ACTION_UP) {
+                sidebarOutsideTap = null;
+                activity.cancelChildTouch(event);
+                setSidebarPresentation(WorkspaceSidebar.Presentation.HIDDEN);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean insideView(View target, float x, float y, int width) {
+        int[] location = new int[2];
+        target.getLocationInWindow(location);
+        return x >= location[0] && x < location[0] + width
+                && y >= location[1] && y < location[1] + target.getHeight();
+    }
+
+    SidebarSwipeStart startSidebarSwipe(MotionEvent event) {
+        if (!canChangeSidebar() || event.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER
+                || event.getToolType(1) != MotionEvent.TOOL_TYPE_FINGER) return null;
+        boolean hidden = sidebarPresentation == WorkspaceSidebar.Presentation.HIDDEN;
+        View target = hidden ? activity.workspaceViewport : activity.workspaceSidebar;
+        int width = hidden ? sidebarSlideDistance() : target.getWidth();
+        for (int i = 0; i < 2; i++) {
+            if (!insideView(target, event.getX(i), event.getY(i), width)) return null;
+        }
+        return new SidebarSwipeStart(sidebarPresentation, event.getPointerId(0), event.getPointerId(1),
+                event.getX(0), event.getY(0), event.getX(1), event.getY(1));
+    }
+
+    boolean moveSidebarSwipe(MotionEvent event) {
+        var start = sidebarSwipeStart;
+        int first = event.findPointerIndex(start.firstId());
+        int second = event.findPointerIndex(start.secondId());
+        if (first < 0 || second < 0 || !canChangeSidebar() || start.presentation() != sidebarPresentation) {
+            if (sidebarSwipePreview) settleSidebarSwipe(false);
+            else sidebarSwipeStart = null;
+            return false;
+        }
+        float firstX = event.getX(first) - start.firstX();
+        float firstY = event.getY(first) - start.firstY();
+        float secondX = event.getX(second) - start.secondX();
+        float secondY = event.getY(second) - start.secondY();
+        if (!sidebarSwipePreview) {
+            sidebarSwipeDirection = start.presentation().swipe(firstX, firstY, secondX, secondY,
+                    activity.ui.dp(SIDEBAR_SWIPE_START));
+            if (sidebarSwipeDirection == null) return false;
+            sidebarSwipePreview = true;
+            if (sidebarSwipeDirection == WorkspaceSidebar.Swipe.RIGHT) {
+                updateWorkspaceSidebar(null);
+                activity.workspaceSidebar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            } else if (sidebarSwipeDirection == WorkspaceSidebar.Swipe.DOWN) {
+                activity.workspaceSidebar.setBackground(activity.backdrop());
+                activity.workspaceSidebar.setClipToOutline(true);
+                activity.workspaceSidebar.setElevation(activity.ui.dp(12));
+            }
+        }
+        drawSidebarSwipe(swipeProgress(sidebarSwipeDirection.travel(firstX, firstY, secondX, secondY)));
+        return true;
+    }
+
+    float swipeProgress(float travel) {
+        int slop = activity.ui.dp(SIDEBAR_SWIPE_START);
+        int distance = switch (sidebarSwipeDirection) {
+            case RIGHT, LEFT -> sidebarSlideDistance();
+            case DOWN, UP -> activity.ui.dp(SIDEBAR_MORPH_TRAVEL);
+        };
+        return Math.max(0, Math.min(1, (travel - slop) / Math.max(1, distance)));
+    }
+
+    private int sidebarSlideDistance() {
+        return activity.ui.dp(workspaceSidebarWidth() + FLOATING_SIDEBAR_INSET);
+    }
+
+    private void drawSidebarSwipe(float progress) {
+        sidebarSwipeProgress = progress;
+        float inset = activity.ui.dp(FLOATING_SIDEBAR_INSET);
+        float top = activity.ui.dp(FLOATING_SIDEBAR_TOP);
+        float towardEnd = activity.workspaceViewport.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? -1 : 1;
+        switch (sidebarSwipeDirection) {
+            case RIGHT -> activity.workspaceSidebar.setTranslationX(-sidebarSlideDistance() * (1 - progress));
+            case LEFT -> activity.workspaceSidebar.setTranslationX(-sidebarSlideDistance() * progress);
+            case DOWN, UP -> {
+                boolean down = sidebarSwipeDirection == WorkspaceSidebar.Swipe.DOWN;
+                float height = activity.workspaceViewport.getHeight();
+                float floatingHeight = Math.max(1, height - top - inset);
+                float fromHeight = down ? Math.max(1, height) : floatingHeight;
+                activity.workspaceSidebar.setPivotY(0);
+                activity.workspaceSidebar.setTranslationX((down ? 1 : -1) * towardEnd * inset * progress);
+                activity.workspaceSidebar.setTranslationY((down ? 1 : -1) * top * progress);
+                activity.workspaceSidebar.setScaleY(1 + ((down ? floatingHeight : height) / fromHeight - 1) * progress);
+            }
+        }
+    }
+
+    void settleSidebarSwipe(boolean commit) {
+        var destination = sidebarSwipeDirection.destination;
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            finishSidebarSwipe(commit, destination);
+            return;
+        }
+        ValueAnimator settle = ValueAnimator.ofFloat(sidebarSwipeProgress, commit ? 1 : 0);
+        sidebarSwipeSettle = settle;
+        settle.setDuration(180);
+        settle.setInterpolator(new PathInterpolator(.2f, .72f, .24f, 1f));
+        settle.addUpdateListener(animation -> drawSidebarSwipe((float) animation.getAnimatedValue()));
+        settle.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                if (sidebarSwipeSettle == settle) finishSidebarSwipe(commit, destination);
+            }
+        });
+        settle.start();
+    }
+
+    private void finishSidebarSwipe(boolean commit, WorkspaceSidebar.Presentation destination) {
+        sidebarSwipeSettle = null;
+        clearSidebarSwipe();
+        if (commit && canChangeSidebar()) setSidebarPresentation(destination);
+        else updateWorkspaceSidebar();
+    }
+
+    void clearSidebarSwipe() {
+        sidebarSwipeStart = null;
+        sidebarSwipeDirection = null;
+        sidebarOutsideTap = null;
+        ValueAnimator settle = sidebarSwipeSettle;
+        sidebarSwipeSettle = null;
+        if (settle != null) settle.cancel();
+        if (!sidebarSwipePreview) return;
+        sidebarSwipePreview = false;
+        activity.workspaceSidebar.setTranslationX(0);
+        activity.workspaceSidebar.setTranslationY(0);
+        activity.workspaceSidebar.setScaleY(1);
+        activity.workspaceSidebar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+    }
+
+    private boolean canChangeSidebar() {
+        return activity.screen == Screen.PAGE && workspaceSidebarWidth() > 0 && activity.workspaceDrag.tabDrag == null && activity.workspaceDrag.splitEssentialDrag == null;
+    }
+
+    void setSidebarPresentation(WorkspaceSidebar.Presentation presentation) {
+        if (!canChangeSidebar() || presentation == sidebarPresentation) return;
+        clearSidebarSwipe();
+        activity.ui.haptics.play(activity.root);
+        activity.hideKeyboard();
+        sidebarPresentation = presentation;
+        updateWorkspaceSidebar();
+    }
+
+    void dismissFloatingSidebar() {
+        if (sidebarPresentation == WorkspaceSidebar.Presentation.FLOATING) {
+            sidebarPresentation = WorkspaceSidebar.Presentation.HIDDEN;
+        }
+    }
+
+    void updateWorkspaceSidebar(BrowserActivity.PageReturn pageReturn) {
+        if (activity.workspaceSidebar == null || activity.workspaceDrag.tabDrag != null || activity.workspaceDrag.splitEssentialDrag != null) return;
+        int width = workspaceSidebarWidth();
+        if (width == 0) dismissFloatingSidebar();
+        var presentation = activity.screen == Screen.SPACE ? WorkspaceSidebar.Presentation.DOCKED : sidebarPresentation;
+        if (sidebarSwipePreview && presentation == WorkspaceSidebar.Presentation.HIDDEN) {
+            presentation = WorkspaceSidebar.Presentation.FLOATING;
+        }
+        boolean showRefreshCircle = activity.screen == Screen.PAGE && width > 0
+                && presentation == WorkspaceSidebar.Presentation.HIDDEN;
+        int refreshVisibility = showRefreshCircle ? View.VISIBLE : View.GONE;
+        if (activity.hiddenSidebarRefresh.getVisibility() != refreshVisibility) {
+            activity.searchLoadOutline.setPullProgress(0);
+            activity.hiddenSidebarRefreshOutline.setPullProgress(0);
+            activity.hiddenSidebarRefresh.setVisibility(refreshVisibility);
+        }
+        boolean docked = presentation == WorkspaceSidebar.Presentation.DOCKED;
+        boolean floating = presentation == WorkspaceSidebar.Presentation.FLOATING;
+        activity.spaceButton.setVisibility(activity.screen == Screen.PAGE && !activity.pageControls.compactPage() && width == 0 ? View.VISIBLE : View.GONE);
+        activity.workspaceFolders.liveFolderViews.clear();
+        if (activity.screen == Screen.SPACE) activity.chromePage.removeAllViews();
+        if (width == 0 || presentation == WorkspaceSidebar.Presentation.HIDDEN) {
+            activity.workspaceSidebar.setVisibility(View.GONE);
+            if (width == 0) {
+                clearWorkspaceSidebar();
+                sidebarScroll = null;
+                sidebarSpaceId = null;
+            }
+            activity.pageControls.updateWorkspaceFrame(false);
+            if (activity.screen == Screen.SPACE) activity.workspaceView.renderWorkspace(activity.chromePage, pageReturn);
+            activity.downloadControls.placeDownloadIndicator();
+            return;
+        }
+        Space space = activity.currentSpace();
+        int offset = sidebarScroll != null && space.id.equals(sidebarSpaceId) ? sidebarScroll.getScrollY() : 0;
+        layoutWorkspaceSidebar(activity.ui.dp(width), floating);
+        activity.workspaceSidebar.setVisibility(View.VISIBLE);
+        activity.pageControls.updateWorkspaceFrame(activity.screen == Screen.PAGE && docked);
+        clearWorkspaceSidebar();
+        sidebarScroll = activity.workspaceView.renderWorkspace(activity.workspaceSidebar, null);
+        activity.downloadControls.placeDownloadIndicator();
+        sidebarSpaceId = space.id;
+        ScrollView scroll = sidebarScroll;
+        if (offset > 0) scroll.post(() -> scroll.scrollTo(0, offset));
+    }
+
+    private void clearWorkspaceSidebar() {
+        for (int i = activity.workspaceSidebar.getChildCount() - 1; i >= 0; i--) {
+            if (activity.workspaceSidebar.getChildAt(i) != activity.sidebarAddress) activity.workspaceSidebar.removeViewAt(i);
+        }
+    }
+
+    private void layoutWorkspaceSidebar(int width, boolean floating) {
+        ViewGroup host = floating ? activity.workspaceViewport : activity.workspaceRow;
+        if (activity.workspaceSidebar.getParent() != host) {
+            ((ViewGroup) activity.workspaceSidebar.getParent()).removeView(activity.workspaceSidebar);
+            if (floating) host.addView(activity.workspaceSidebar, 1);
+            else host.addView(activity.workspaceSidebar, 0);
+        }
+        if (floating) {
+            var params = new FrameLayout.LayoutParams(width, -1, Gravity.TOP | Gravity.START);
+            params.setMarginStart(activity.ui.dp(FLOATING_SIDEBAR_INSET));
+            params.topMargin = activity.ui.dp(FLOATING_SIDEBAR_TOP);
+            params.bottomMargin = activity.ui.dp(FLOATING_SIDEBAR_INSET);
+            activity.workspaceSidebar.setLayoutParams(params);
+            activity.workspaceSidebar.setBackground(activity.backdrop());
+        } else {
+            activity.workspaceSidebar.setLayoutParams(new LinearLayout.LayoutParams(width, -1));
+            activity.workspaceSidebar.setBackground(null);
+        }
+        activity.workspaceSidebar.setElevation(floating ? activity.ui.dp(12) : 0);
+        activity.workspaceSidebar.setClipToOutline(floating);
+    }
+}

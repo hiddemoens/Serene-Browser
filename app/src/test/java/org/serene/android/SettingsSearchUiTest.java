@@ -3,7 +3,6 @@ package org.serene.android;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
-import static org.robolectric.util.ReflectionHelpers.callInstanceMethod;
 import static org.robolectric.util.ReflectionHelpers.setField;
 
 import android.view.View;
@@ -33,7 +32,7 @@ public class SettingsSearchUiTest {
         setField(activity, "sync", MozillaSync.get(activity));
         setField(activity, "updates", new AppUpdates(activity, ui, new FrameLayout(activity)));
 
-        callInstanceMethod(activity, "renderSettings");
+        activity.browserSettings.renderSettings();
         var query = TestViews.byType(page, EditText.class);
         assertEquals("Search settings", query.getHint().toString());
         assertTrue(hasVisibleText(page, "Look and feel"));
