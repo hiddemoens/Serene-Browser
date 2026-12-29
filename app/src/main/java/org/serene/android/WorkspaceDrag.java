@@ -228,7 +228,7 @@ final class WorkspaceDrag {
         else dragActions.morphFrom(activity.field);
         dragActions.split(true, null);
         if (fromSidebar) {
-            activity.workspaceView.spaceSwitcher.setVisibility(View.INVISIBLE);
+            activity.workspaceView.spaceSwitcher.animate().alpha(0f).setStartDelay(0).setDuration(95).start();
         } else if (extraHeight > 0) {
             activity.workspaceView.spaceSwitcher.animate().translationY(-extraHeight).setDuration(180).start();
         }
@@ -347,8 +347,8 @@ final class WorkspaceDrag {
         activity.browserFrame.setOnDragListener(null);
         slot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         actions.split(false, () -> activity.browserFrame.removeView(slot));
-        if (activity.workspaceView.spaceSwitcher.getVisibility() == View.INVISIBLE) {
-            activity.workspaceView.spaceSwitcher.setVisibility(View.VISIBLE);
+        if (slot.getLayoutParams().width > 0) {
+            activity.workspaceView.spaceSwitcher.animate().alpha(1f).setStartDelay(150).setDuration(125).start();
         } else {
             activity.workspaceView.spaceSwitcher.animate().translationY(0).setDuration(140).start();
             activity.toolbar.animate().alpha(1).setDuration(150).start();

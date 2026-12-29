@@ -61,8 +61,6 @@ final class Jelly {
 
         void popFromBottom() {
             bottomOrigin = true;
-            setScaleX(.24f);
-            setScaleY(.24f);
         }
 
         void morphFrom(View source) {
@@ -84,25 +82,25 @@ final class Jelly {
                 motion.removeAllListeners();
                 motion.cancel();
             }
-            motion = spring(progress, open ? 1f : 0f);
+            if (bottomOrigin) {
+                // Use elapsed time for each phase. A spring front-loads the whole split.
+                motion = ValueAnimator.ofFloat(progress, open ? 1f : 0f);
+                motion.setDuration(open ? 460 : Math.round(280 * progress));
+                motion.setInterpolator(new android.view.animation.LinearInterpolator());
+            } else motion = spring(progress, open ? 1f : 0f);
             motion.addUpdateListener(frame -> {
                 progress = (float) frame.getAnimatedValue();
                 float reveal = smooth(progress / .65f);
                 if (bottomOrigin) {
-                    setPivotY(getHeight());
-                    float rise = smooth(progress / .56f);
-                    setScaleX(.24f + .76f * rise);
-                    setScaleY(.24f + .76f * rise);
-                    setTranslationY(getHeight() * .24f * (1f - rise));
-                    reveal = smooth((progress - .35f) / .55f);
+                    reveal = smooth((progress - .44f) / .34f);
                 } else if (sourceWidth > 0 && getWidth() > 0 && getHeight() > 0) {
                     setScaleX(1f + (sourceWidth / getWidth() - 1f) * (1f - reveal));
                     setScaleY(1f + (sourceHeight / getHeight() - 1f) * (1f - reveal));
                 }
-                if (!open) setAlpha(smooth(progress / .65f));
+                if (!open && !bottomOrigin) setAlpha(smooth(progress / .65f));
                 for (int i = 0; i < getChildCount(); i++) {
                     View child = getChildAt(i);
-                    child.setAlpha(open ? reveal : smooth((progress - .38f) / .55f));
+                    child.setAlpha(bottomOrigin || open ? reveal : smooth((progress - .38f) / .55f));
                     child.setScaleX(.78f + .22f * reveal);
                     child.setScaleY(.78f + .22f * reveal);
                 }
@@ -119,7 +117,7 @@ final class Jelly {
 
         @Override public void draw(Canvas canvas) {
             if (getChildCount() < grouped) return;
-            float separation = bottomOrigin ? smooth((progress - .42f) / .58f) : progress;
+            float separation = bottomOrigin ? smooth((progress - .52f) / .36f) : progress;
             float top = getPaddingTop(), bottom = getHeight() - getPaddingBottom();
             float radius = (bottom - top) / 2f;
             if (radius <= 0f) return;
@@ -128,6 +126,30 @@ final class Jelly {
             silhouette.rewind();
             float left = grouped == 1 ? getPaddingStart() : 0;
             float right = getWidth() - (grouped == 1 ? getPaddingEnd() : 0);
+            if (bottomOrigin) {
+                // Animate the drawing only so the drop targets stay in place.
+                float rise = smooth(progress / .32f);
+                float spread = smooth((progress - .16f) / .40f);
+                float bounce = (float) Math.sin(Math.PI * smooth((progress - .66f) / .34f));
+                float center = getWidth() * .5f;
+                float inset = (right - left) * .5f;
+                float half = radius * (.42f + .58f * rise);
+                float mid = getHeight() + radius * .42f - (getPaddingBottom() + radius * 1.42f) * rise;
+                float width = half + (inset - half) * spread;
+                half *= 1f + .10f * bounce;
+                top = mid - half;
+                bottom = mid + half;
+                radius = half;
+                left = center - width;
+                right = center + width;
+                if (separation == 0f) {
+                    silhouette.addRoundRect(left, top, right, bottom, radius, radius, Path.Direction.CW);
+                    canvas.clipPath(silhouette);
+                    super.draw(canvas);
+                    canvas.restoreToCount(save);
+                    return;
+                }
+            }
             float start = left;
             for (int i = grouped; i <= getChildCount(); i++) {
                 float seam = right;
@@ -136,7 +158,7 @@ final class Jelly {
                     seam = rtl ? getWidth() - (before.getLeft() + after.getRight()) / 2f
                             : (before.getRight() + after.getLeft()) / 2f;
                 }
-                float halfGap = gap * separation * .5f;
+                float halfGap = gap * separation * .5f * (bottomOrigin ? 1f + .6f * (1f - smooth((progress - .88f) / .12f)) : 1f);
                 float end = i == getChildCount() ? right : seam - halfGap;
                 piece.set(start, top, end, bottom);
                 float corner = Math.min(radius, piece.width() / 2f);
