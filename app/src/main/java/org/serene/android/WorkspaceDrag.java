@@ -8,15 +8,11 @@ import org.serene.android.BrowserActivity.Screen;
 
 import android.animation.ValueAnimator;
 import android.content.ClipData;
-import android.graphics.Bitmap;
-import android.graphics.Canvas;
 import android.view.Gravity;
 import android.view.DragEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.graphics.drawable.GradientDrawable;
 import androidx.core.graphics.ColorUtils;
@@ -136,11 +132,6 @@ final class WorkspaceDrag {
                 new android.transition.ChangeBounds().setDuration(150));
         if (activity.essentialTiles.essentialGap == null) {
             activity.essentialTiles.essentialGap = new View(activity);
-            GradientDrawable outline = new GradientDrawable();
-            outline.setColor(activity.ui.resolve(SELECTED));
-            outline.setCornerRadius(activity.ui.dp(15));
-            outline.setStroke(activity.ui.dp(1), activity.accent());
-            activity.essentialTiles.essentialGap.setBackground(outline);
             activity.essentialTiles.essentialGap.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         } else if (activity.essentialTiles.essentialGap.getParent() instanceof ViewGroup parent) parent.removeView(activity.essentialTiles.essentialGap);
         grid.addView(activity.essentialTiles.essentialGap, index, activity.essentialTiles.essentialTileSize(index, columns));
@@ -165,7 +156,8 @@ final class WorkspaceDrag {
     private Jelly.Row dragActions;
     private FrameLayout dragActionSlot;
     private View dragSource;
-    private Bitmap dragImage;
+    private Object dropDestination;
+    private final TabGap tabGap = new TabGap();
     private float dragX;
     private float dragY;
     private boolean dragPositionKnown;
@@ -189,10 +181,6 @@ final class WorkspaceDrag {
         if (tabDrag != null || drag.space() != activity.currentSpace()) return;
         tabDrag = drag;
         dragSource = source;
-        if (source.getWidth() > 0 && source.getHeight() > 0) {
-            dragImage = Bitmap.createBitmap(source.getWidth(), source.getHeight(), Bitmap.Config.ARGB_8888);
-            source.draw(new Canvas(dragImage));
-        }
         dragPositionKnown = false;
         dragActions = new Jelly.Row(activity, 1, activity.ui.dp(8));
         dragActions.setBackground(activity.backdrop());
@@ -247,6 +235,7 @@ final class WorkspaceDrag {
         }), () -> finishTabDrag(null));
         if (source.startDragAndDrop(ClipData.newPlainText("Tab", ""), new View.DragShadowBuilder(source), drag, 0)) {
             source.setAlpha(0f);
+            tabGap.lift(source);
         } else finishTabDrag(drag.more());
     }
 
@@ -327,39 +316,17 @@ final class WorkspaceDrag {
 
     void finishTabDrag(Runnable action) {
         if (tabDrag == null) return;
+        tabGap.settle(activity.browserFrame, dragSource);
+        dragSource.setVisibility(View.VISIBLE);
         tabDrag = null;
         clearEssentialGap();
         highlightOpenTabs(false);
         View source = dragSource;
         dragSource = null;
-        if (dragImage != null && dragPositionKnown && ValueAnimator.areAnimatorsEnabled()) {
-            ImageView image = new ImageView(activity);
-            image.setImageBitmap(dragImage);
-            int width = dragImage.getWidth();
-            int height = dragImage.getHeight();
-            image.layout(Math.round(dragX - width / 2f), Math.round(dragY - height / 2f),
-                    Math.round(dragX - width / 2f) + width, Math.round(dragY - height / 2f) + height);
-            activity.browserFrame.getOverlay().add(image);
-            if (action == null && source.isAttachedToWindow()) {
-                int[] location = new int[2];
-                source.getLocationInWindow(location);
-                float x = location[0] + source.getWidth() / 2f;
-                float y = location[1] + source.getHeight() / 2f;
-                activity.browserFrame.getLocationInWindow(location);
-                image.animate().translationX(x - location[0] - dragX)
-                        .translationY(y - location[1] - dragY).setDuration(220)
-                        .setInterpolator(new DecelerateInterpolator())
-                        .withEndAction(() -> {
-                            source.setAlpha(1f);
-                            activity.browserFrame.getOverlay().remove(image);
-                        }).start();
-            } else {
-                source.animate().alpha(1f).setDuration(180).start();
-                image.animate().scaleX(.9f).scaleY(.9f).alpha(0f).setDuration(200)
-                        .withEndAction(() -> activity.browserFrame.getOverlay().remove(image)).start();
-            }
-        } else source.setAlpha(1f);
-        dragImage = null;
+        DropMorph morph = dragPositionKnown && source.getWidth() > 0 && source.getHeight() > 0
+                && ValueAnimator.areAnimatorsEnabled()
+                ? new DropMorph(activity.browserFrame, source, dragX, dragY) : null;
+        if (morph == null) source.setAlpha(1f);
         Jelly.Row actions = dragActions;
         FrameLayout slot = dragActionSlot;
         dragActions = null;
@@ -373,7 +340,13 @@ final class WorkspaceDrag {
             activity.workspaceView.spaceSwitcher.animate().translationY(0).setDuration(140).start();
         }
         activity.toolbar.animate().alpha(1).setDuration(150).start();
-        if (action != null) activity.content.post(action);
+        activity.content.post(() -> {
+            dropDestination = source.getTag();
+            if (action != null) action.run();
+            source.setAlpha(1f);
+            if (morph != null) morph.land(dropDestination);
+            dropDestination = null;
+        });
     }
 
     private void trackTabDrag(View view, DragEvent event) {
@@ -425,6 +398,7 @@ final class WorkspaceDrag {
         Shortcut placed = existing != null ? existing : newShortcut
                 ? new Shortcut(UUID.randomUUID().toString(), item.title(), item.url(), item.containerId(), item.customIcon())
                 : item;
+        dropDestination = placed;
         if (!target.contains(placed)) target.add(Math.min(index, target.size()), placed);
         if (!essential) space.folders.move(placed.id(), folder);
         if (tab != null && activity.sessionController.tabs().essentialTab(placed) == null) activity.sessionController.assignTabId(tab, placed.id());
@@ -441,6 +415,7 @@ final class WorkspaceDrag {
             activity.sessionController.tabs().tabs.add(tab);
         }
         removeDraggedShortcut(drag);
+        dropDestination = tab;
         String oldId = tab.id;
         activity.sessionController.assignTabId(tab, UUID.randomUUID().toString());
         String state = drag.space().tabStates.remove(oldId);
@@ -499,14 +474,13 @@ final class WorkspaceDrag {
 
     void relativeDropTarget(View target, Tab tab, Shortcut shortcut, BiConsumer<TabDrag, Boolean> action) {
         int color = activity.accent();
-        var indicator = new android.graphics.drawable.ColorDrawable(color);
         var splitIndicator = new GradientDrawable();
         splitIndicator.setColor(ColorUtils.setAlphaComponent(color, 65));
         splitIndicator.setStroke(activity.ui.dp(2), color);
         splitIndicator.setCornerRadius(activity.ui.dp(10));
         target.setOnDragListener((view, event) -> {
             if (event.getAction() == DragEvent.ACTION_DRAG_ENDED || event.getAction() == DragEvent.ACTION_DRAG_EXITED) {
-                view.getOverlay().remove(indicator);
+                tabGap.clear(view);
                 view.getOverlay().remove(splitIndicator);
             }
             if (!(event.getLocalState() instanceof TabDrag drag) || drag != tabDrag
@@ -518,7 +492,7 @@ final class WorkspaceDrag {
                     int width = view.getWidth(), height = view.getHeight();
                     TabDrop drop = TabDrop.at(event.getX(), event.getY(), width, height, canDropSplit(drag, tab, shortcut));
                     boolean side = drop == TabDrop.LEFT || drop == TabDrop.RIGHT;
-                    view.getOverlay().remove(indicator);
+                    if (side) tabGap.clear(view);
                     view.getOverlay().remove(splitIndicator);
                     if (event.getAction() == DragEvent.ACTION_DROP) {
                         if (side) {
@@ -532,9 +506,8 @@ final class WorkspaceDrag {
                         splitIndicator.setBounds(left, inset, right, height - inset);
                         view.getOverlay().add(splitIndicator);
                     } else {
-                        int top = drop == TabDrop.AFTER ? height - activity.ui.dp(2) : 0;
-                        indicator.setBounds(activity.ui.dp(8), top, width - activity.ui.dp(8), top + activity.ui.dp(2));
-                        view.getOverlay().add(indicator);
+                        if (view == dragSource) tabGap.clear(view);
+                        else tabGap.show(view, drop == TabDrop.AFTER);
                     }
                 }
             }

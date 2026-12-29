@@ -345,6 +345,7 @@ final class WorkspaceView {
         activity.pinPreviews.addPinPreviewButton(row, space, item.url(), item.containerId(), () -> activity.tabMenu.openShortcut(item));
         addTabStripe(row, space, item.id(), item.containerId());
         activity.ui.bindClick(row, () -> activity.essentialTiles.openFromSpace(row, 13, () -> activity.tabMenu.openShortcut(item)));
+        DropMorph.bind(row, icon, item);
         activity.workspaceDrag.draggable(row, new WorkspaceDrag.TabDrag(space, item, null, false,
                 () -> activity.essentialTiles.editShortcut(space.pins, item, null, space)));
         activity.workspaceDrag.relativeDropTarget(row, null, item, (drag, after) -> {
@@ -400,6 +401,7 @@ final class WorkspaceView {
             activity.show(Screen.PAGE);
         }));
         if (!privateMode) {
+            DropMorph.bind(row, icon, tab);
             activity.workspaceDrag.draggable(open, row, new WorkspaceDrag.TabDrag(space, null, tab, false, () -> activity.tabMenu.showTabSheet(tab, false)));
             activity.workspaceDrag.tabInsertionTarget(row, tab, space, owner);
         }

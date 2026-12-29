@@ -135,6 +135,7 @@ final class EssentialTiles {
             tile.setTooltipText(item.title());
             activity.ui.action(tile, selected ? SELECTED : TILE, 15,
                     () -> openFromSpace(tile, 15, () -> activity.tabMenu.openShortcut(item, true)));
+            DropMorph.bind(tile, icon, item);
             activity.workspaceDrag.draggable(tile, new WorkspaceDrag.TabDrag(space, item, attached, true,
                     () -> editShortcut(tiles, item, attached)));
             if (preview != null) {
