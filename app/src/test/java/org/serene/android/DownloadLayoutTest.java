@@ -45,6 +45,6 @@ public class DownloadLayoutTest {
     }
 
     private PageView page(BrowserActivity activity) {
-        return new PageView(activity, activity.ui, progress -> {}, () -> false, () -> false, () -> {});
+        return new PageView(activity, activity.ui, progress -> {}, distance -> false, () -> false, () -> {});
     }
 }

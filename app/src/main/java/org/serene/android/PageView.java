@@ -16,6 +16,7 @@ import org.mozilla.geckoview.PanZoomController;
 import java.util.Arrays;
 import java.util.function.BooleanSupplier;
 import java.util.function.DoubleConsumer;
+import java.util.function.DoublePredicate;
 
 /** Ask Gecko which scroller owns each gesture before allowing a page refresh. */
 final class PageView extends GeckoView {
@@ -23,7 +24,7 @@ final class PageView extends GeckoView {
     private final float threshold;
     private final BrowserHaptics haptics;
     private final DoubleConsumer pullProgress;
-    private final BooleanSupplier showToolbarForRefresh;
+    private final DoublePredicate showToolbarForRefresh;
     private final BooleanSupplier canRefresh;
     private final Runnable refresh;
     private float startX, startY, refreshStartY;
@@ -37,7 +38,7 @@ final class PageView extends GeckoView {
     private GeckoSession lastTapSession;
 
     PageView(Context context, SereneChrome ui, DoubleConsumer pullProgress,
-             BooleanSupplier showToolbarForRefresh, BooleanSupplier canRefresh, Runnable refresh) {
+             DoublePredicate showToolbarForRefresh, BooleanSupplier canRefresh, Runnable refresh) {
         super(context);
         haptics = ui.haptics;
         this.pullProgress = pullProgress;
@@ -154,7 +155,7 @@ final class PageView extends GeckoView {
             super.onTouchEvent(cancel);
             cancel.recycle();
             pulling = true;
-            waitingForToolbar = !showToolbarForRefresh.getAsBoolean();
+            waitingForToolbar = !showToolbarForRefresh.test(dy);
             refreshStartY = startY + slop * 2;
         }
         if (pulling) {
@@ -165,7 +166,7 @@ final class PageView extends GeckoView {
                 resetPull();
                 if (charged && canRefresh.getAsBoolean()) refresh.run();
             } else if (waitingForToolbar) {
-                if (showToolbarForRefresh.getAsBoolean()) {
+                if (showToolbarForRefresh.test(dy)) {
                     waitingForToolbar = false;
                     refreshStartY = event.getY();
                 }

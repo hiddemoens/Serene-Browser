@@ -478,7 +478,7 @@ public final class BrowserActivity extends ComponentActivity {
                 }
                 if (view == browser && screen == Screen.PAGE) pageControls.toolbarScroll.startTouch(sessionController.current().scrollY);
             }
-            if (revealBar.onTouch(event, view.getHeight() / 2f) && view == browser) {
+            if (revealBar.onTouch(event, view.getHeight() / 2f, pageControls.barHidden) && view == browser) {
                 pageControls.revealBarForTouch();
             }
             return false;
@@ -694,7 +694,10 @@ public final class BrowserActivity extends ComponentActivity {
         splitController.updatePanes(next == Screen.PAGE || next == Screen.SPACE);
         panes.setVisibility(next == Screen.PAGE ? View.VISIBLE : View.INVISIBLE);
         chromePage.setVisibility(next == Screen.PAGE ? View.GONE : View.VISIBLE);
-        if (next != Screen.SPACE) chromePage.removeAllViews();
+        if (next != Screen.SPACE) {
+            workspaceView.homeSearch = null;
+            chromePage.removeAllViews();
+        }
         sidebarController.updateWorkspaceSidebar(pageReturn);
         pageControls.positionBar(next);
         pageControls.updateSearchLoadOutline();
@@ -741,7 +744,9 @@ public final class BrowserActivity extends ComponentActivity {
 
     private SearchBarFrame captureSearchBar() {
         Rect bounds = toolbar.pillBounds();
-        if (!toolbar.isShown() || bounds.isEmpty()) return null;
+        Rect visible = new Rect();
+        if (!toolbar.isShown() || bounds.isEmpty() || !toolbar.getLocalVisibleRect(visible)
+                || !visible.contains(bounds)) return null;
         Bitmap image = Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(image);
         canvas.translate(-bounds.left, -bounds.top);
@@ -782,10 +787,13 @@ public final class BrowserActivity extends ComponentActivity {
         root.getOverlay().add(bar);
         toolbar.setAlpha(0f);
 
-        ValueAnimator morph = ValueAnimator.ofFloat(0f, 1f);
+        boolean top = prefs.choice("toolbar") == 1;
+        ValueAnimator morph = top ? Jelly.spring(0f, 1f) : ValueAnimator.ofFloat(0f, 1f);
         searchBarMorph = morph;
-        morph.setDuration(240);
-        morph.setInterpolator(new PathInterpolator(.2f, .72f, .24f, 1f));
+        if (!top) {
+            morph.setDuration(240);
+            morph.setInterpolator(new PathInterpolator(.2f, .72f, .24f, 1f));
+        }
         morph.addUpdateListener(animation -> {
             float progress = animation.getAnimatedFraction();
             Rect from = start.bounds();
@@ -795,6 +803,12 @@ public final class BrowserActivity extends ComponentActivity {
                     from.top + (to.top - from.top) * progress,
                     from.right + (to.right - from.right) * progress,
                     from.bottom + (to.bottom - from.bottom) * progress);
+            if (top) {
+                // Stretch along the direction of travel, settling exactly on both measured pills.
+                float stretch = Math.min(ui.dp(3), Math.abs(to.top - from.top) * .05f)
+                        * 4f * progress * (1f - progress);
+                frame.inset(stretch, -stretch);
+            }
             bar.blend = progress;
             bar.invalidate();
         });

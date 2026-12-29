@@ -119,7 +119,7 @@ public class PageChromeTest {
             Settings.System.putInt(activity.getContentResolver(), Settings.System.HAPTIC_FEEDBACK_ENABLED, 1);
             SereneChrome ui = new SereneChrome(activity);
             AtomicInteger reloads = new AtomicInteger();
-            PageView page = new PageView(activity, ui, progress -> {}, () -> true, () -> true,
+            PageView page = new PageView(activity, ui, progress -> {}, distance -> true, () -> true,
                     reloads::incrementAndGet);
 
             drag(page, MotionEvent.ACTION_DOWN, 0);

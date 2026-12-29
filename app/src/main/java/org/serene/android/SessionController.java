@@ -192,7 +192,6 @@ final class SessionController {
                     activity.pageControls.leaveFullscreen();
                     activity.dismissSheet();
                     activity.pageControls.toolbarScroll.reset(0);
-                    activity.pageControls.setBarHidden(false, true);
                     activity.pageControls.updatePageBackground();
                 }
                 if (current() == tab) activity.pageControls.updateSearchLoadOutline();

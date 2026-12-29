@@ -144,7 +144,7 @@ final class PageActions {
             if (closingFinder == closing) closingFinder = null;
         });
         findSession = null;
-        activity.toolbar.setVisibility(activity.pageControls.barDismissed ? View.INVISIBLE : View.VISIBLE);
+        activity.toolbar.setVisibility(activity.pageControls.barHidden ? View.INVISIBLE : View.VISIBLE);
         activity.hideKeyboard();
     }
 

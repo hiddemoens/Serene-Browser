@@ -43,6 +43,7 @@ final class WorkspaceView {
         this.activity = activity;
     }
 
+    FrameLayout homeSearch;
     private LinearLayout workspaceHeader;
     private boolean headerLight;
 
@@ -92,6 +93,22 @@ final class WorkspaceView {
         SpaceGestureFrame swipe = new SpaceGestureFrame(inSidebar);
         swipe.content = activity.browserSettings.scrollBody(swipe, 17);
         ScrollView scroll = (ScrollView) swipe.content.getParent();
+        if (!inSidebar) {
+            FrameLayout previous = homeSearch;
+            homeSearch = null;
+            if (activity.prefs.choice("toolbar") == 1) {
+                homeSearch = new FrameLayout(activity);
+                swipe.content.setClipToPadding(false);
+                var params = new LinearLayout.LayoutParams(-1, -2);
+                params.leftMargin = params.rightMargin = -activity.ui.dp(17);
+                swipe.content.addView(homeSearch, params);
+                // Workspace refreshes can rebuild the list without repositioning the bar.
+                if (previous != null && activity.toolbar.getParent() == previous) {
+                    previous.removeView(activity.toolbar);
+                    homeSearch.addView(activity.toolbar);
+                }
+            }
+        }
         scroll.setTag(space.id);
         scroll.setFillViewport(true);
         swipe.outgoing = scroll;
@@ -527,6 +544,9 @@ final class WorkspaceView {
             overlay.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             overlay.setAlpha(0f);
             Space destination = target == null ? activity.prefs.privateSpace("") : target;
+            if (!inSidebar && homeSearch != null && !activity.spaceAccess.spaceLocks.requiresUnlock(destination)) {
+                preview.addView(new View(activity), new LinearLayout.LayoutParams(-1, homeSearch.getHeight()));
+            }
             previewTiles = new HashMap<>();
             populateSpace(preview, destination, target == null ? null : activity.sessionController.sessions.get(target.id),
                     target == null, null, inSidebar, previewTiles);

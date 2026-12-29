@@ -15,6 +15,15 @@ if (window === window.top && ["http:", "https:"].includes(location.protocol) &&
     try {
       if (message.preview) {
         if (!Array.isArray(message.urls) || message.urls.length !== 1) throw new Error("Invalid preview request");
+        // On retry, let the hidden provider page initialize its signed-in session first.
+        if (message.waitForLoad && document.readyState !== "complete") {
+          await new Promise(resolve => {
+            window.addEventListener("load", resolve, {once: true, signal: abort.signal});
+            abort.signal.addEventListener("abort", resolve, {once: true});
+            setTimeout(resolve, 8000);
+          });
+          if (abort.signal.aborted) throw abort.signal.reason;
+        }
         const body = await serenePinPreview(message.preview, message.urls[0], abort.signal);
         if (active) port.postMessage({responses: [body]});
         return;
@@ -78,7 +87,7 @@ if (window === window.top && ["http:", "https:"].includes(location.protocol) &&
     } catch (error) {
       if (active) port.postMessage({error: message.preview
         ? (abort.signal.aborted ? "Preview timed out. Try again."
-          : message.preview === "GMAIL" ? "Gmail’s unread mail feed could not be loaded. Open the pinned tab to view your inbox."
+          : message.preview === "GMAIL" ? "Gmail’s unread mail feed could not be loaded. Check your sign-in in this Container."
           : "Could not load the preview. Check your sign-in and access in this Container.")
         : error.name === "AbortError" ? "Live Folder refresh timed out. Try again." : error.message});
     } finally {

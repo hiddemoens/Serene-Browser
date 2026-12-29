@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -21,6 +22,8 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.util.ReflectionHelpers;
+import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
@@ -165,7 +168,35 @@ public class PageToolbarTest {
         assertFalse(reveal(swipe, MotionEvent.ACTION_MOVE, 500, 10, 600));
     }
 
+    @Test public void scrollHideLeavesNoDrawableBlobInsideStatusBar() {
+        var activity = Robolectric.buildActivity(BrowserActivity.class).get();
+        var bar = activity.toolbar = new PageToolbar(activity, true, () -> {});
+        bar.layout(0, 60, 360, 116);
+        activity.pageControls.barHidden = true;
+        ReflectionHelpers.callInstanceMethod(activity.pageControls, "animateReveal",
+                ClassParameter.from(PageToolbar.class, bar), ClassParameter.from(float.class, -88f),
+                ClassParameter.from(boolean.class, true));
+        ValueAnimator animation = ReflectionHelpers.getField(activity.pageControls, "reveal");
+        animation.end();
+        // Translation alone leaves half the collapsed pill on-screen.
+        assertTrue(bar.getBottom() + bar.getTranslationY() > 0);
+        assertEquals(View.INVISIBLE, bar.getVisibility());
+    }
+
+    @Test public void scrollThatHidesBarCannotRevealItAgain() {
+        var swipe = new PageToolbar.RevealSwipe(RuntimeEnvironment.getApplication());
+        assertFalse(reveal(swipe, MotionEvent.ACTION_DOWN, 0, 10, 600, false));
+        assertFalse(reveal(swipe, MotionEvent.ACTION_MOVE, 300, 10, 100));
+        assertFalse(reveal(swipe, MotionEvent.ACTION_UP, 400, 10, 50));
+        assertFalse(reveal(swipe, MotionEvent.ACTION_DOWN, 0, 10, 600));
+        assertTrue(reveal(swipe, MotionEvent.ACTION_MOVE, 300, 10, 100));
+    }
+
     private static boolean reveal(PageToolbar.RevealSwipe swipe, int action, long time, float x, float y) {
+        return reveal(swipe, action, time, x, y, true);
+    }
+
+    private static boolean reveal(PageToolbar.RevealSwipe swipe, int action, long time, float x, float y, boolean hidden) {
         var pointer = new MotionEvent.PointerProperties();
         pointer.toolType = MotionEvent.TOOL_TYPE_FINGER;
         var coords = new MotionEvent.PointerCoords();
@@ -175,7 +206,7 @@ public class PageToolbarTest {
                 new MotionEvent.PointerProperties[]{pointer}, new MotionEvent.PointerCoords[]{coords},
                 0, 0, 1, 1, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
         try {
-            return swipe.onTouch(event, 400);
+            return swipe.onTouch(event, 400, hidden);
         } finally {
             event.recycle();
         }

@@ -32,20 +32,22 @@ final class LiveFolderRequest implements WebExtension.MessageDelegate, WebExtens
     private final PinIntegrations.Target preview;
     private WebExtension.Port channel;
     private boolean closed;
+    private final boolean waitForLoad;
 
     LiveFolderRequest(GeckoRuntime runtime, String container, String source, List<String> urls,
                       BiConsumer<JSONArray, String> complete) {
-        this(runtime, container, source, urls, null, complete);
+        this(runtime, container, source, urls, null, false, complete);
     }
 
-    static LiveFolderRequest preview(GeckoRuntime runtime, String container, PinIntegrations.Target target,
+    static LiveFolderRequest preview(GeckoRuntime runtime, String container, PinIntegrations.Target target, boolean waitForLoad,
                                      BiConsumer<JSONArray, String> complete) {
-        return new LiveFolderRequest(runtime, container, target.page(), List.of(target.resource()), target, complete);
+        return new LiveFolderRequest(runtime, container, target.page(), List.of(target.resource()), target, waitForLoad, complete);
     }
 
     private LiveFolderRequest(GeckoRuntime runtime, String container, String source, List<String> urls,
-                              PinIntegrations.Target preview, BiConsumer<JSONArray, String> complete) {
+                              PinIntegrations.Target preview, boolean waitForLoad, BiConsumer<JSONArray, String> complete) {
         this.urls = urls;
+        this.waitForLoad = waitForLoad;
         this.preview = preview;
         github = source == null;
         page = (github ? "https://github.com/" : source.split("#", 2)[0]) + MARKER;
@@ -58,13 +60,13 @@ final class LiveFolderRequest implements WebExtension.MessageDelegate, WebExtens
         if (calendar || gmail) settings.userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP)
                 .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_DESKTOP);
         session = new GeckoSession(settings.build());
-        session.getSettings().setAllowJavascript(calendar);
+        session.getSettings().setAllowJavascript(calendar || waitForLoad);
         session.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
             @Override public GeckoResult<AllowOrDeny> onLoadRequest(GeckoSession session, LoadRequest request) {
                 boolean allowed = page.equals(request.uri);
                 if (preview != null && request.isRedirect && !allowed) {
                     String error = gmail ? gmailRedirectMessage(request.uri)
-                            : "Open the pinned tab and sign in to " + label + " in this Container.";
+                            : "Sign in to " + label + " in this Container.";
                     handler.post(() -> finish(null, error));
                 } else if (preview == null && !github && request.isRedirect) {
                     try {
@@ -97,10 +99,10 @@ final class LiveFolderRequest implements WebExtension.MessageDelegate, WebExtens
         Uri destination = Uri.parse(address);
         if ("https".equals(destination.getScheme()) && "accounts.google.com".equals(destination.getHost())) {
             Log.d("SereneBrowser", "Gmail Peek redirected to Google Accounts");
-            return "Open the pinned tab and sign in to Gmail in this Container.";
+            return "Sign in to Gmail in this Container.";
         }
         Log.d("SereneBrowser", "Gmail Peek received an unexpected page redirect");
-        return "Gmail redirected the preview to an unexpected page. Open the pinned tab to view your inbox.";
+        return "Gmail redirected the preview to an unexpected page.";
     }
 
     @Override public void onConnect(WebExtension.Port port) {
@@ -112,7 +114,7 @@ final class LiveFolderRequest implements WebExtension.MessageDelegate, WebExtens
         channel = port;
         port.setDelegate(this);
         try {
-            port.postMessage(new JSONObject().put("github", github)
+            port.postMessage(new JSONObject().put("github", github).put("waitForLoad", waitForLoad)
                     .put("preview", preview == null ? "" : preview.provider().name()).put("urls",
                     github || preview != null ? new JSONArray(urls) : new JSONArray().put(port.sender.url.split("#", 2)[0])));
         } catch (JSONException invalid) {

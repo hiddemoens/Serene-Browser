@@ -181,13 +181,17 @@ final class WorkspaceDrag {
     }
 
     // Use physical coordinates so the same slot follows floating offsets and RTL.
-    static FrameLayout.LayoutParams sidebarActionSlot(FrameLayout host, View addressRow) {
+    static FrameLayout.LayoutParams addressActionSlot(FrameLayout host, View addressRow) {
         var bounds = new android.graphics.Rect();
         addressRow.getDrawingRect(bounds);
         host.offsetDescendantRectToMyCoords(addressRow, bounds);
         var slot = new FrameLayout.LayoutParams(bounds.width(), bounds.height(), Gravity.TOP | Gravity.LEFT);
         slot.leftMargin = bounds.left;
         slot.topMargin = bounds.top;
+        // Keep drop targets at the search row's resting position during list scrolling.
+        for (var parent = addressRow.getParent(); parent != host && parent instanceof View view; parent = view.getParent()) {
+            if (view instanceof android.widget.ScrollView) slot.topMargin += view.getScrollY();
+        }
         return slot;
     }
 
@@ -223,12 +227,15 @@ final class WorkspaceDrag {
         int extraHeight = bottom ? activity.ui.dp(10) : 0;
         FrameLayout.LayoutParams slot;
         if (inSidebar) {
-            slot = sidebarActionSlot(activity.browserFrame, activity.sidebarAddress);
+            slot = addressActionSlot(activity.browserFrame, activity.sidebarAddress);
+        } else if (!bottom) {
+            slot = addressActionSlot(activity.browserFrame, activity.toolbar);
+            dragActions.setPadding(activity.toolbar.getPaddingLeft(), activity.toolbar.getPaddingTop(),
+                    activity.toolbar.getPaddingRight(), activity.toolbar.getPaddingBottom());
         } else {
             slot = new FrameLayout.LayoutParams(-1, activity.toolbar.getHeight() + extraHeight,
-                    (bottom ? Gravity.BOTTOM : Gravity.TOP) | Gravity.START);
-            slot.topMargin = bottom ? 0 : activity.root.getPaddingTop();
-            slot.bottomMargin = bottom ? activity.root.getPaddingBottom() : 0;
+                    Gravity.BOTTOM | Gravity.START);
+            slot.bottomMargin = activity.root.getPaddingBottom();
             slot.leftMargin = activity.root.getPaddingLeft();
             slot.rightMargin = activity.root.getPaddingRight();
         }

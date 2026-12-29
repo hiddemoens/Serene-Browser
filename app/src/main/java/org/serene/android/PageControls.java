@@ -40,7 +40,6 @@ final class PageControls {
     private TextView compactSite;
     private TextView compactOpen;
     boolean barHidden;
-    boolean barDismissed;
     final ToolbarScroll toolbarScroll = new ToolbarScroll();
     private Tab outlinedTab;
     Tab animatedPageLoad;
@@ -323,7 +322,7 @@ final class PageControls {
             revealFrame.update(t, Math.signum(offscreen));
             bar.setTranslationY(offscreen * (1f - revealFrame.lift));
             bar.setReveal(revealFrame.width, revealFrame.height, revealFrame.alpha, revealFrame.neck);
-            if (t == 0f && barDismissed && activity.toolbar == bar) bar.setVisibility(View.INVISIBLE);
+            if (hiding && t == 0f && activity.toolbar == bar) bar.setVisibility(View.INVISIBLE);
         });
         reveal.start();
     }
@@ -363,7 +362,6 @@ final class PageControls {
         activity.toolbar.setAlpha(1f);
         activity.toolbar.setTranslationY(0);
         barHidden = false;
-        barDismissed = false;
         toolbarScroll.startTouch(activity.sessionController.current() == null ? 0 : activity.sessionController.current().scrollY);
         boolean page = next == Screen.PAGE;
         boolean compact = page && activity.miniBrowser != null;
@@ -419,7 +417,11 @@ final class PageControls {
             int bottomInset = Math.max(activity.ui.dp(8), activity.homeSyncOutline.glowOutset());
             activity.toolbar.setPadding(activity.ui.dp(15), topInset, activity.ui.dp(15), bottomInset);
             int height = activity.ui.dp(BrowserActivity.SEARCH_FIELD_HEIGHT) + topInset + bottomInset;
-            activity.root.addView(activity.toolbar, top ? 0 : -1, new LinearLayout.LayoutParams(-1, height));
+            if (top && next == Screen.SPACE && activity.workspaceView.homeSearch != null) {
+                activity.workspaceView.homeSearch.addView(activity.toolbar, new FrameLayout.LayoutParams(-1, height));
+            } else {
+                activity.root.addView(activity.toolbar, new LinearLayout.LayoutParams(-1, height));
+            }
             positionUpdateBubble(0);
         }
     }
@@ -583,7 +585,6 @@ final class PageControls {
     private void dismissBar() {
         if (activity.screen != Screen.PAGE || activity.fullscreenSession != null || activity.pageActions.findBar != null || barHidden) return;
         activity.hideKeyboard();
-        barDismissed = true;
         setBarHidden(true, true);
     }
 
@@ -598,8 +599,7 @@ final class PageControls {
         barHidden = hidden;
         bar.animate().cancel();
         if (!hidden) {
-            if (barDismissed && bar.getVisibility() == View.INVISIBLE) bar.setTranslationY(offscreen);
-            barDismissed = false;
+            if (bar.getVisibility() == View.INVISIBLE) bar.setTranslationY(offscreen);
             bar.setVisibility(View.VISIBLE);
             updateSearchLoadOutline();
         }
@@ -609,7 +609,7 @@ final class PageControls {
         } else {
             resetReveal();
             bar.setTranslationY(hidden ? offscreen : 0f);
-            if (barDismissed) bar.setVisibility(View.INVISIBLE);
+            if (barHidden) bar.setVisibility(View.INVISIBLE);
         }
     }
 
@@ -634,7 +634,7 @@ final class PageControls {
             activity.systemBars.show(WindowInsetsCompat.Type.systemBars());
         }
         activity.toolbar.setVisibility(fullscreen || (activity.screen == Screen.PAGE && activity.sessionController.current() != null && activity.sessionController.current().standalone())
-                ? View.GONE : barDismissed ? View.INVISIBLE : View.VISIBLE);
+                ? View.GONE : barHidden ? View.INVISIBLE : View.VISIBLE);
         activity.updateArea.setVisibility(fullscreen || compactPage() ? View.GONE : View.VISIBLE);
         activity.downloadControls.placeDownloadIndicator();
         sizePageBar();
@@ -656,10 +656,11 @@ final class PageControls {
         if (!barHidden) toolbarScroll.holdVisibleUntilNextTouch();
     }
 
-    boolean showToolbarForRefresh() {
+    boolean showToolbarForRefresh(double pullDistance) {
         if (activity.screen != Screen.PAGE || activity.fullscreenSession != null || activity.pageActions.findBar != null
                 || activity.toolbar.getParent() != activity.content || activity.sessionController.current().standalone()) return true;
-        if (activity.sessionController.current().scrollY <= 0) revealBarForTouch();
+        if (barHidden && pullDistance >= activity.ui.dp(BrowserActivity.SEARCH_FIELD_HEIGHT)
+                && activity.sessionController.current().scrollY <= 0) revealBarForTouch();
         return !barHidden && activity.toolbar.getVisibility() == View.VISIBLE && activity.toolbar.getTranslationY() == 0;
     }
 

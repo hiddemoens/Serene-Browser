@@ -57,7 +57,7 @@ final class PinPreviews {
         if (activity.privateSpace != null || activity.currentSpace() != space || activity.spaceAccess.spaceLocks.requiresUnlock(space)) return;
         var provider = target.provider();
         if (provider == PinIntegrations.Provider.CALENDAR && !activity.prefs.enabled("javascript", true)) {
-            activity.toast("Google Calendar previews need JavaScript. Enable it in Site settings or open the pinned tab.");
+            activity.toast("Google Calendar previews need JavaScript. Enable it in Site settings.");
             return;
         }
         activity.dismissSheet();
@@ -66,10 +66,24 @@ final class PinPreviews {
         activity.browserFrame.addView(preview, new FrameLayout.LayoutParams(-1, -1));
         preview.place();
         preview.entrance = SerenePanel.animateEntrance(preview.card, 0f, .48f);
-        preview.request = LiveFolderRequest.preview(BrowserActivity.runtime, container, target, (responses, error) -> {
+        loadPreview(preview, space, target, container, false);
+    }
+
+    private void loadPreview(PinPreview preview, Space space, PinIntegrations.Target target, String container,
+                             boolean retry) {
+        var provider = target.provider();
+        java.util.function.Consumer<String> recover = message -> {
+            if (pinPreview != preview) return;
+            if (!retry && activity.prefs.enabled("javascript", true)) {
+                loadPreview(preview, space, target, container, true);
+            } else {
+                preview.showMessage(message);
+            }
+        };
+        preview.request = LiveFolderRequest.preview(BrowserActivity.runtime, container, target, retry, (responses, error) -> {
             if (pinPreview != preview) return;
             if (error != null) {
-                preview.showMessage(error);
+                recover.accept(error);
                 return;
             }
             new Thread(() -> {
@@ -78,11 +92,7 @@ final class PinPreviews {
                     panel = PinIntegrations.panel(target, responses.getString(0));
                 } catch (org.json.JSONException invalid) {
                     android.util.Log.w("SereneBrowser", "Could not read " + provider.label + " preview");
-                    activity.runOnUiThread(() -> {
-                        if (pinPreview == preview) {
-                            preview.showMessage(provider.label + " did not return a readable preview.");
-                        }
-                    });
+                    activity.runOnUiThread(() -> recover.accept(provider.label + " did not return a readable preview."));
                     return;
                 }
                 activity.runOnUiThread(() -> {
