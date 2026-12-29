@@ -155,6 +155,7 @@ final class WorkspaceDrag {
     TabDrag tabDrag;
     private Jelly.Row dragActions;
     private FrameLayout dragActionSlot;
+    private View shiftedSwitcher;
     private View dragSource;
     private Object dropDestination;
     private final TabGap tabGap = new TabGap();
@@ -177,6 +178,17 @@ final class WorkspaceDrag {
             drag.more().run();
             return true;
         });
+    }
+
+    // Use physical coordinates so the same slot follows floating offsets and RTL.
+    static FrameLayout.LayoutParams sidebarActionSlot(FrameLayout host, View addressRow) {
+        var bounds = new android.graphics.Rect();
+        addressRow.getDrawingRect(bounds);
+        host.offsetDescendantRectToMyCoords(addressRow, bounds);
+        var slot = new FrameLayout.LayoutParams(bounds.width(), bounds.height(), Gravity.TOP | Gravity.LEFT);
+        slot.leftMargin = bounds.left;
+        slot.topMargin = bounds.top;
+        return slot;
     }
 
     private void startTabDrag(View source, TabDrag drag) {
@@ -205,34 +217,30 @@ final class WorkspaceDrag {
             else item.more().run();
         });
 
-        // Match the search bar edge and safe-area padding on phones.
         dragActionSlot = new FrameLayout(activity);
-        boolean fromSidebar = activity.workspaceSidebar.isShown();
-        boolean atTop = !fromSidebar && activity.prefs.choice("toolbar") == 1;
-        int extraHeight = atTop ? 0 : activity.ui.dp(10);
-        int slotWidth = fromSidebar ? activity.workspaceSidebar.getWidth() : -1;
-        int edge = atTop ? Gravity.TOP : Gravity.BOTTOM;
-        var slot = new FrameLayout.LayoutParams(slotWidth, activity.toolbar.getHeight() + extraHeight, edge | Gravity.START);
-        slot.topMargin = atTop ? activity.root.getPaddingTop() : 0;
-        slot.bottomMargin = atTop ? 0 : activity.root.getPaddingBottom();
-        slot.leftMargin = activity.root.getPaddingLeft();
-        slot.rightMargin = activity.root.getPaddingRight();
-        if (fromSidebar && activity.sidebarController.sidebarPresentation == WorkspaceSidebar.Presentation.FLOATING) {
-            slot.bottomMargin += activity.ui.dp(SidebarController.FLOATING_SIDEBAR_INSET);
-            if (activity.root.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) slot.rightMargin += activity.ui.dp(SidebarController.FLOATING_SIDEBAR_INSET);
-            else slot.leftMargin += activity.ui.dp(SidebarController.FLOATING_SIDEBAR_INSET);
+        boolean inSidebar = activity.toolbar.getParent() == activity.sidebarAddress;
+        boolean bottom = !inSidebar && activity.prefs.choice("toolbar") != 1;
+        int extraHeight = bottom ? activity.ui.dp(10) : 0;
+        FrameLayout.LayoutParams slot;
+        if (inSidebar) {
+            slot = sidebarActionSlot(activity.browserFrame, activity.sidebarAddress);
+        } else {
+            slot = new FrameLayout.LayoutParams(-1, activity.toolbar.getHeight() + extraHeight,
+                    (bottom ? Gravity.BOTTOM : Gravity.TOP) | Gravity.START);
+            slot.topMargin = bottom ? 0 : activity.root.getPaddingTop();
+            slot.bottomMargin = bottom ? activity.root.getPaddingBottom() : 0;
+            slot.leftMargin = activity.root.getPaddingLeft();
+            slot.rightMargin = activity.root.getPaddingRight();
         }
         dragActionSlot.addView(dragActions, new FrameLayout.LayoutParams(-1, -1));
         activity.browserFrame.addView(dragActionSlot, slot);
-        if (fromSidebar) dragActions.popFromBottom();
-        else dragActions.morphFrom(activity.field);
+        dragActions.morphFrom(inSidebar ? activity.toolbar : activity.field);
         dragActions.split(true, null);
-        if (fromSidebar) {
-            activity.workspaceView.spaceSwitcher.animate().alpha(0f).setStartDelay(0).setDuration(95).start();
-        } else if (extraHeight > 0) {
-            activity.workspaceView.spaceSwitcher.animate().translationY(-extraHeight).setDuration(180).start();
+        if (bottom) {
+            shiftedSwitcher = activity.workspaceView.spaceSwitcher;
+            shiftedSwitcher.animate().translationY(-extraHeight).setDuration(180).start();
         }
-        if (!fromSidebar) activity.toolbar.animate().alpha(0).setDuration(150).start();
+        activity.toolbar.animate().alpha(0).setDuration(150).start();
         installOpenTabsDropTarget(drag, drag.space(), drag.item() != null, () -> finishTabDrag(() -> {
             if (makeOpenTab(drag) != null) {
                 activity.sessionController.snapshotTabs();
@@ -347,12 +355,11 @@ final class WorkspaceDrag {
         activity.browserFrame.setOnDragListener(null);
         slot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         actions.split(false, () -> activity.browserFrame.removeView(slot));
-        if (slot.getLayoutParams().width > 0) {
-            activity.workspaceView.spaceSwitcher.animate().alpha(1f).setStartDelay(150).setDuration(125).start();
-        } else {
-            activity.workspaceView.spaceSwitcher.animate().translationY(0).setDuration(140).start();
-            activity.toolbar.animate().alpha(1).setDuration(150).start();
+        if (shiftedSwitcher != null) {
+            shiftedSwitcher.animate().translationY(0).setDuration(140).start();
+            shiftedSwitcher = null;
         }
+        activity.toolbar.animate().alpha(1).setDuration(150).start();
         if (!leftSlot && action == null) return;
         activity.content.post(() -> {
             dropDestination = source.getTag();

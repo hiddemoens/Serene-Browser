@@ -168,10 +168,30 @@ final class PageToolbar extends LinearLayout {
         liquidPath.close();
     }
 
+    // Shared with the gesture sketch so the demonstration follows the live pill.
+    static final class RevealFrame {
+        float lift, width, height, alpha, neck;
+
+        void update(float t, float direction) {
+            lift = Jelly.smooth(t / .49f);
+            neck = direction * (1f - Jelly.smooth((t - .27f) / .23f));
+            float open = Jelly.smooth((t - .16f) / .57f);
+            float rebound = (float) Math.sin(Math.max(0f, t - .73f) * Math.PI / .27f);
+            width = open * (1f - .025f * rebound);
+            height = .78f + .22f * lift - .12f * (float) Math.sin(open * Math.PI) + .05f * rebound;
+            alpha = Jelly.smooth((t - .56f) / .18f);
+        }
+    }
+
     private void traceEdgePull() {
         getLocationInWindow(windowPosition);
         float direction = Math.signum(neck);
         float edgeY = (direction > 0 ? getRootView().getHeight() : 0) - windowPosition[1];
+        traceEdgePull(liquidPath, pillFrame, edgeY, neck);
+    }
+
+    static void traceEdgePull(Path liquidPath, RectF pillFrame, float edgeY, float neck) {
+        float direction = Math.signum(neck);
         float x = pillFrame.centerX(), y = pillFrame.centerY();
         float radius = pillFrame.height() / 2f;
         float gap = direction * (edgeY - y) - radius;

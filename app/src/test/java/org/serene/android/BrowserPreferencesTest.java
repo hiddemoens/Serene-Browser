@@ -38,6 +38,19 @@ public class BrowserPreferencesTest {
         assertEquals(4, prefs.columns());
     }
 
+    @Test public void sidebarWidthSurvivesModeChangesAndRecreation() {
+        var context = RuntimeEnvironment.getApplication();
+        var prefs = new BrowserPreferences(context);
+        prefs.choose("floatingSidebarWidthDp", 261);
+        assertEquals(261, prefs.sidebarWidthDp());
+        prefs.choose("sidebarWidthDp", 325);
+        assertEquals(325, prefs.sidebarWidthDp());
+        prefs.setSidebarWidthDp(278);
+        var restored = new BrowserPreferences(context);
+        assertEquals(278, restored.sidebarWidthDp());
+        assertEquals(0, restored.choice("floatingSidebarWidthDp"));
+    }
+
     @Test public void mobileViewDefaultsOffAndPreservesAnExplicitSidebarOptOut() {
         var context = RuntimeEnvironment.getApplication();
         var prefs = new BrowserPreferences(context);

@@ -365,7 +365,7 @@ final class BrowserSettings {
                 config.smallestScreenWidthDp, activity.prefs.mobileView()) > 0;
         rows.section(tablet ? "Tablet mode" : "Phone");
         for (GestureTutorial lesson : GestureTutorial.values()) {
-            if (lesson.isTabletOnly() && !tablet) continue;
+            if (!lesson.available(tablet)) continue;
             rows.add(R.drawable.ic_gesture, lesson.title, lesson.instruction, () -> {
                 LinearLayout card = activity.ui.column();
                 card.setBackground(activity.ui.surface(TILE, 17));
@@ -376,7 +376,7 @@ final class BrowserSettings {
                 card.addView(header);
                 card.addView(activity.ui.text(lesson.instruction, 14, TEXT));
 
-                GestureTutorial.Sketch sketch = new GestureTutorial.Sketch(activity, lesson, tablet,
+                GestureTutorial.Sketch sketch = new GestureTutorial.Sketch(activity, lesson, tablet, activity.prefs.choice("toolbar") == 1,
                         activity.ui.resolve(MUTED), activity.accent(), activity.ui.resolve(PANEL));
                 ImageView play = activity.ui.icon(R.drawable.ic_play, TEXT, "Play " + lesson.title, null);
                 activity.ui.action(play, PANEL, 24, () -> {

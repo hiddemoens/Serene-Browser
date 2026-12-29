@@ -299,6 +299,7 @@ final class PageControls {
     private ValueAnimator release;
     private float tension;
     private ValueAnimator reveal;
+    private final PageToolbar.RevealFrame revealFrame = new PageToolbar.RevealFrame();
 
     private void resetReveal() {
         if (reveal == null) return;
@@ -319,13 +320,9 @@ final class PageControls {
         reveal.addUpdateListener(frame -> {
             float t = (float) frame.getAnimatedValue();
             // Run one contour in both directions, including mid-gesture reversals.
-            float lift = Jelly.smooth(t / .49f);
-            float neck = Math.signum(offscreen) * (1f - Jelly.smooth((t - .27f) / .23f));
-            float open = Jelly.smooth((t - .16f) / .57f);
-            float rebound = (float) Math.sin(Math.max(0f, t - .73f) * Math.PI / .27f);
-            float height = .78f + .22f * lift - .12f * (float) Math.sin(open * Math.PI) + .05f * rebound;
-            bar.setTranslationY(offscreen * (1f - lift));
-            bar.setReveal(open * (1f - .025f * rebound), height, Jelly.smooth((t - .56f) / .18f), neck);
+            revealFrame.update(t, Math.signum(offscreen));
+            bar.setTranslationY(offscreen * (1f - revealFrame.lift));
+            bar.setReveal(revealFrame.width, revealFrame.height, revealFrame.alpha, revealFrame.neck);
             if (t == 0f && barDismissed && activity.toolbar == bar) bar.setVisibility(View.INVISIBLE);
         });
         reveal.start();

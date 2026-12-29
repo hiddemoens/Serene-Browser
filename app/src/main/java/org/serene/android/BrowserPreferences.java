@@ -55,6 +55,15 @@ final class BrowserPreferences {
         return choices;
     }
 
+    int sidebarWidthDp() {
+        // Older builds stored a separate width even when only floating was resized.
+        return prefs.getInt("sidebarWidthDp", choice("floatingSidebarWidthDp"));
+    }
+
+    void setSidebarWidthDp(int width) {
+        prefs.edit().putInt("sidebarWidthDp", width).remove("floatingSidebarWidthDp").apply();
+    }
+
     boolean mobileView() {
         return enabled(MOBILE_VIEW, choice("workspaceSidebar") == 2);
     }
