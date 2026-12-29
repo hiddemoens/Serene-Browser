@@ -24,6 +24,7 @@ final class PageContextMenu extends FrameLayout {
 
     private final FrameLayout host;
     private final ScrollView panel;
+    private android.animation.ValueAnimator entrance;
     private final LinkedHashMap<View, Integer> accessibility = new LinkedHashMap<>();
 
     PageContextMenu(FrameLayout host, SereneChrome ui, int accent, String destination, List<Item> items,
@@ -101,13 +102,13 @@ final class PageContextMenu extends FrameLayout {
         host.addView(this, new LayoutParams(-1, -1));
         panel.setPivotX(Math.max(0, Math.min(bounds.width(), x - bounds.left)));
         panel.setPivotY(bounds.bottom <= y ? bounds.height() : 0);
-        SerenePanel.animateEntrance(panel, 0f, .94f);
+        entrance = SerenePanel.animateEntrance(panel, 0f, .48f);
         panel.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED);
         return true;
     }
 
     @Override protected void onDetachedFromWindow() {
-        panel.animate().cancel();
+        if (entrance != null) entrance.cancel();
         accessibility.forEach(View::setImportantForAccessibility);
         accessibility.clear();
         super.onDetachedFromWindow();

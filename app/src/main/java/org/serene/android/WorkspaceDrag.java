@@ -226,7 +226,7 @@ final class WorkspaceDrag {
         } else if (extraHeight > 0) {
             activity.workspaceView.spaceSwitcher.animate().translationY(-extraHeight).setDuration(180).start();
         }
-        activity.toolbar.animate().alpha(0).setDuration(150).start();
+        if (!fromSidebar) activity.toolbar.animate().alpha(0).setDuration(150).start();
         installOpenTabsDropTarget(drag, drag.space(), drag.item() != null, () -> finishTabDrag(() -> {
             if (makeOpenTab(drag) != null) {
                 activity.sessionController.snapshotTabs();
@@ -338,8 +338,8 @@ final class WorkspaceDrag {
             activity.workspaceView.spaceSwitcher.setVisibility(View.VISIBLE);
         } else {
             activity.workspaceView.spaceSwitcher.animate().translationY(0).setDuration(140).start();
+            activity.toolbar.animate().alpha(1).setDuration(150).start();
         }
-        activity.toolbar.animate().alpha(1).setDuration(150).start();
         activity.content.post(() -> {
             dropDestination = source.getTag();
             if (action != null) action.run();

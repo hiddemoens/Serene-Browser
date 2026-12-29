@@ -23,6 +23,7 @@ abstract class SerenePanel extends Dialog {
     final int accent;
     final LinearLayout body;
     private final ScrollView panel;
+    private ValueAnimator entrance;
     private final int gravity;
     private Runnable onClose = () -> {};
 
@@ -50,6 +51,12 @@ abstract class SerenePanel extends Dialog {
         setOnDismissListener(ignored -> onClose.run());
         panel = new ScrollView(activity);
         panel.setVerticalScrollBarEnabled(false);
+        if (gravity != Gravity.CENTER) {
+            panel.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                v.setPivotX((r - l) / 2f);
+                v.setPivotY(gravity == Gravity.TOP ? 0f : b - t);
+            });
+        }
         panel.setBackground(background);
         panel.setOutlineProvider(new ViewOutlineProvider() {
             @Override public void getOutline(View view, Outline outline) {
@@ -67,17 +74,23 @@ abstract class SerenePanel extends Dialog {
 
     static final PathInterpolator OPEN_EASING = new PathInterpolator(.2f, .72f, .24f, 1f);
 
-    static void animateEntrance(View surface, float offsetY, float initialScale) {
-        surface.animate().cancel();
-        boolean animate = ValueAnimator.areAnimatorsEnabled();
-        surface.setTranslationY(animate ? offsetY : 0f);
-        surface.setScaleX(animate ? initialScale : 1f);
-        surface.setScaleY(animate ? initialScale : 1f);
-        surface.setAlpha(animate ? 0f : 1f);
-        if (animate) {
-            surface.animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
-                    .setDuration(155).setInterpolator(OPEN_EASING).start();
-        }
+    static ValueAnimator animateEntrance(View surface, float offsetY, float initialScale) {
+        if (!ValueAnimator.areAnimatorsEnabled()) return null;
+        ValueAnimator motion = ValueAnimator.ofFloat(0f, 1f);
+        motion.setDuration(360);
+        motion.setInterpolator(new android.view.animation.LinearInterpolator());
+        motion.addUpdateListener(frame -> {
+            float t = (float) frame.getAnimatedValue();
+            float spring = Jelly.settle(t);
+            float stretch = (float) Math.sin(t * Math.PI * 3f) * (1f - t);
+            float size = initialScale + (1f - initialScale) * spring;
+            surface.setTranslationY(offsetY * (1f - spring));
+            surface.setScaleX(size - .055f * stretch);
+            surface.setScaleY(size + .035f * stretch);
+            surface.setAlpha(Jelly.smooth(t / .24f));
+        });
+        motion.start();
+        return motion;
     }
 
     @Override public void show() {
@@ -86,11 +99,12 @@ abstract class SerenePanel extends Dialog {
         if (alreadyShowing) return;
         int width = getContext().getResources().getDisplayMetrics().widthPixels;
         getWindow().setLayout(Math.min(width, ui.dp(gravity == Gravity.CENTER ? 452 : 480)), -2);
-        animateEntrance(panel, ui.dp(gravity == Gravity.TOP ? -16 : gravity == Gravity.CENTER ? 6 : 16), 1f);
+        entrance = animateEntrance(panel, ui.dp(gravity == Gravity.TOP ? -16 : gravity == Gravity.CENTER ? 6 : 16),
+                gravity == Gravity.CENTER ? .95f : .78f);
     }
 
     @Override protected void onStop() {
-        panel.animate().cancel();
+        if (entrance != null) entrance.end();
         super.onStop();
     }
 }

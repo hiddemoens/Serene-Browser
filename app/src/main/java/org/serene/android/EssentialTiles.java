@@ -433,8 +433,8 @@ final class EssentialTiles {
 
         ValueAnimator morph = ValueAnimator.ofFloat(0f, 1f);
         activity.pageMorph = morph;
-        morph.setDuration(240);
-        morph.setInterpolator(new PathInterpolator(.2f, .72f, .24f, 1f));
+        morph.setDuration(355);
+        morph.setInterpolator(new PathInterpolator(.28f, .55f, .25f, 1f));
         morph.addUpdateListener(animation -> {
             float progress = animation.getAnimatedFraction();
             frame.set(
@@ -447,9 +447,23 @@ final class EssentialTiles {
             activity.browser.setScaleY(scale);
             activity.browser.setTranslationX(frame.centerX() - viewport.exactCenterX());
             activity.browser.setTranslationY(frame.centerY() - viewport.exactCenterY());
-            float corner = radius * (1f - progress);
+            // The advancing edge rounds under tension, relaxing into the page.
+            float tension = 4f * progress * (1f - progress);
+            float corner = radius * (1f - progress) + activity.ui.dp(52) * tension;
             opening.rewind();
-            opening.addRoundRect(frame, corner, corner, Path.Direction.CW);
+            float bend = Math.min(frame.height() * .1f, activity.ui.dp(35) * tension);
+            float l = frame.left, r = frame.right, t = frame.top, b = frame.bottom;
+            float mid = frame.centerY();
+            opening.moveTo(l + corner, t);
+            opening.lineTo(r - corner, t);
+            opening.quadTo(r, t, r, t + corner);
+            opening.cubicTo(r, mid, r - bend, mid, r, b - corner);
+            opening.quadTo(r, b, r - corner, b);
+            opening.lineTo(l + corner, b);
+            opening.quadTo(l, b, l, b - corner);
+            opening.cubicTo(l + bend, mid, l, mid, l, t + corner);
+            opening.quadTo(l, t, l + corner, t);
+            opening.close();
             cover.update(progress);
         });
         morph.addListener(new AnimatorListenerAdapter() {

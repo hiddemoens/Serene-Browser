@@ -219,10 +219,18 @@ public final class BrowserActivity extends ComponentActivity {
         workspaceRow = ui.row();
         workspaceRow.setGravity(Gravity.TOP);
         workspaceViewport.addView(workspaceRow, new FrameLayout.LayoutParams(-1, -1));
-        workspaceSidebar = ui.column();
+        workspaceSidebar = new LinearLayout(this) {
+            @Override public void draw(android.graphics.Canvas canvas) {
+                int save = canvas.save();
+                if (sidebarController.drawLiquidSidebar(canvas, this)) dispatchDraw(canvas);
+                else super.draw(canvas);
+                canvas.restoreToCount(save);
+            }
+        };
+        workspaceSidebar.setOrientation(LinearLayout.VERTICAL);
         workspaceSidebar.setOutlineProvider(new android.view.ViewOutlineProvider() {
             @Override public void getOutline(View view, android.graphics.Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), ui.dp(18));
+                sidebarController.sidebarOutline(view, outline);
             }
         });
         workspaceSidebar.setVisibility(View.GONE);
