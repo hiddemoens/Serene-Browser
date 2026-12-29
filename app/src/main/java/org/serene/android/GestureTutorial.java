@@ -7,6 +7,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PathMeasure;
 import android.view.View;
 
 enum GestureTutorial {
@@ -63,6 +64,8 @@ enum GestureTutorial {
         private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
         private final Path hand;
+        private final Path filled = new Path();
+        private final PathMeasure measure = new PathMeasure();
         private ValueAnimator animator;
         private float time;
 
@@ -98,7 +101,7 @@ enum GestureTutorial {
                 return;
             }
             animator = ValueAnimator.ofFloat(0, 1);
-            animator.setDuration(2200);
+            animator.setDuration(needsHold() ? 2550 : 2200);
             animator.setInterpolator(new android.view.animation.LinearInterpolator());
             animator.addUpdateListener(value -> {
                 time = (float) value.getAnimatedValue();
@@ -118,6 +121,10 @@ enum GestureTutorial {
             super.onDetachedFromWindow();
         }
 
+        private boolean needsHold() {
+            return lesson == TABS || lesson == EDIT_TAB || lesson == ADD_ESSENTIAL;
+        }
+
         private boolean isSidebar() {
             return switch (lesson) {
                 case FLOAT, DOCK, HIDE, REVEAL -> true;
@@ -132,7 +139,7 @@ enum GestureTutorial {
             canvas.translate((getWidth() - 300 * scale) / 2, (getHeight() - 154 * scale) / 2);
             canvas.scale(scale, scale);
 
-            boolean hold = lesson == TABS || lesson == EDIT_TAB || lesson == ADD_ESSENTIAL;
+            boolean hold = needsHold();
             float begin = hold ? .31f : .16f;
             float progress = Jelly.smooth((time - begin) / (.74f - begin));
             float x = mix(startX, endX, progress);
@@ -141,17 +148,18 @@ enum GestureTutorial {
             if (lesson.isTabletOnly()) drawSidebar(canvas, progress);
             else drawContent(canvas, progress, x, y);
 
-            if (time < .8f) {
+            // Leave the destination unobstructed when the hand lifts.
+            if (time < .74f) {
                 float angle = (float) Math.atan2(endY - startY, endX - startX);
                 canvas.save();
                 canvas.translate(startX, startY);
                 canvas.rotate((float) Math.toDegrees(angle));
                 float distance = (float) Math.hypot(endX - startX, endY - startY);
                 pen.setColor(accent);
-                pen.setAlpha(Math.round(210 * (1 - Jelly.smooth((time - .65f) / .15f))));
+                pen.setAlpha(Math.round(210 * (1 - Jelly.smooth((progress - .68f) / .32f))));
                 pen.setStrokeWidth(1.7f);
                 for (float mark = 9; mark < distance - 7; mark += 8) {
-                    canvas.drawLine(mark, 0, mark + 2.5f, 0, pen);
+                    if (mark > distance * progress + 6) canvas.drawLine(mark, 0, mark + 2.5f, 0, pen);
                 }
                 canvas.drawLine(distance - 6, -5, distance, 0, pen);
                 canvas.drawLine(distance - 6, 5, distance, 0, pen);
@@ -165,6 +173,17 @@ enum GestureTutorial {
                 canvas.translate(x, y - 5 * release);
                 float size = 1.12f - .12f * press + .1f * release;
                 canvas.scale(size, size);
+                // Approach More from the side so the hand clears the bottom controls.
+                if (lesson == EDIT_TAB) canvas.rotate(-70 * progress);
+                // Keep the hand readable over moving rows and the direction guide.
+                pen.setStyle(Paint.Style.FILL);
+                pen.setColor(panel);
+                pen.setAlpha(Math.round(205 * (1 - release)));
+                canvas.save();
+                canvas.scale(1, .84f);
+                canvas.drawPath(hand, pen);
+                canvas.restore();
+                pen.setStyle(Paint.Style.STROKE);
                 pen.setColor(accent);
                 pen.setAlpha(Math.round(255 * (1 - release)));
                 if (hold && time < begin) {
@@ -188,8 +207,8 @@ enum GestureTutorial {
             if (tablet) {
                 pen.setColor(ink);
                 canvas.drawLine(113, 13, 113, 133, pen);
-                if (lesson != ADD_ESSENTIAL) {
-                    outline(canvas, 40, 20, 104, 32, 6, lesson == REFRESH && progress > .7f ? accent : ink);
+                if (lesson != ADD_ESSENTIAL && lesson != REFRESH) {
+                    outline(canvas, 40, 20, 104, 32, 6, ink);
                 }
                 if (lesson == REFRESH || lesson == RESIZE) drawRows(canvas, 40, 46, 64, ink);
                 if (lesson != RESIZE) outline(canvas, pageLeft, 21, pageRight, 123, 5, ink);
@@ -210,6 +229,7 @@ enum GestureTutorial {
                     canvas.restore();
                     float firstDot = tabsLeft + 25;
                     pen.setColor(ink);
+                    canvas.drawCircle(firstDot, 121, 2, pen);
                     canvas.drawCircle(firstDot + 18, 121, 2, pen);
                     pen.setColor(accent);
                     canvas.drawCircle(mix(firstDot, firstDot + 18, progress), 121, 3, pen);
@@ -218,13 +238,32 @@ enum GestureTutorial {
                     float offset = 13 * progress * (1 - Jelly.settle(Jelly.smooth((time - .75f) / .22f)));
                     outline(canvas, pageLeft + 5, 29 + offset, pageRight - 13, 52 + offset, 4, ink);
                     outline(canvas, pageLeft + 5, 59 + offset, pageRight - 23, 70 + offset, 3, ink);
-                    if (!tablet) outline(canvas, 112, 110, 188, 124, 7, progress > .7f ? accent : ink);
+                    if (tablet) outline(canvas, 40, 20, 104, 32, 6, ink);
+                    else outline(canvas, 112, 110, 188, 124, 7, ink);
+                    measure.setPath(path, true);
+                    filled.rewind();
+                    float fill = Math.min(1, progress / .89f);
+                    measure.getSegment(0, measure.getLength() * fill, filled, true);
+                    pen.setColor(accent);
+                    pen.setAlpha(Math.round(255 * (1 - Jelly.smooth((time - .86f) / .13f))));
+                    pen.setStrokeWidth(2 + .9f * Jelly.smooth((progress - .89f) / .11f));
+                    canvas.drawPath(filled, pen);
                 }
                 case TABS -> {
                     float right = tabsLeft + 68;
-                    outline(canvas, tabsLeft, 65 - 22 * progress, right, 80 - 22 * progress, 4, ink);
-                    outline(canvas, tabsLeft, 87 - 22 * progress, right, 102 - 22 * progress, 4, ink);
-                    outline(canvas, tabsLeft, y - 11, right, y + 4, 4, accent);
+                    float first = 65 - 22 * Jelly.smooth((progress - .08f) / .34f);
+                    float second = 87 - 22 * Jelly.smooth((progress - .54f) / .34f);
+                    outline(canvas, tabsLeft, first, right, first + 15, 4, ink);
+                    outline(canvas, tabsLeft, second, right, second + 15, 4, ink);
+                    float lift = Jelly.smooth((time - .22f) / .09f)
+                            * (1 - Jelly.settle(Jelly.smooth((time - .75f) / .2f)));
+                    float top = y - 11 + 2 * progress - lift * 3;
+                    pen.setStyle(Paint.Style.FILL);
+                    pen.setColor(panel);
+                    canvas.drawRoundRect(tabsLeft - lift, top, right + lift, top + 15, 4, 4, pen);
+                    pen.setStyle(Paint.Style.STROKE);
+                    outline(canvas, tabsLeft - lift, top, right + lift, top + 15, 4, accent);
+                    canvas.drawCircle(tabsLeft + 8, top + 7.5f, 2, pen);
                 }
                 case EDIT_TAB -> drawEditGesture(canvas, tabsLeft, x, y, progress);
                 case ADD_ESSENTIAL -> drawAddEssential(canvas, tabsLeft, x, y);
@@ -243,7 +282,12 @@ enum GestureTutorial {
         }
 
         private void drawAddEssential(Canvas canvas, float left, float x, float y) {
-            float morph = Jelly.smooth((time - .8f) / .16f);
+            float morph = Jelly.settle(Jelly.smooth((time - .78f) / .21f));
+            // Space heading is the drop target, not the empty grid underneath it.
+            pen.setColor(y <= 54 ? accent : ink);
+            pen.setStrokeWidth(2);
+            canvas.drawCircle(left + 5, 43, 3, pen);
+            canvas.drawLine(left + 12, 43, left + 36, 43, pen);
             float centerX = mix(x, left + 13, morph);
             float centerY = mix(y, 65, morph);
             float halfWidth = mix(34, 10, morph);
@@ -269,32 +313,43 @@ enum GestureTutorial {
             outline(canvas, left, 47, left + 68, 61, 4, progress == 0 ? accent : ink);
             outline(canvas, left, 68, left + 68, 82, 4, ink);
 
-            if (time >= .86f) {
+            if (time >= .8f) {
                 float menuLeft = tablet ? 129 : left - 3;
                 float menuRight = tablet ? 247 : left + 71;
+                float open = Jelly.settle((time - .8f) / .2f);
+                canvas.save();
+                canvas.scale(open, open, (menuLeft + menuRight) / 2, 127);
                 pen.setStyle(Paint.Style.FILL);
                 pen.setColor(panel);
                 canvas.drawRoundRect(menuLeft, 59, menuRight, 127, 6, 6, pen);
                 pen.setStyle(Paint.Style.STROKE);
                 outline(canvas, menuLeft, 59, menuRight, 127, 6, accent);
                 drawRows(canvas, menuLeft + 7, 67, menuRight - menuLeft - 14, accent);
+                canvas.restore();
                 return;
             }
 
-            canvas.save();
-            float rise = Jelly.smooth((time - .19f) / .15f);
-            canvas.scale(tablet ? rise : 1, rise, left + 34, 125);
-            float split = Jelly.smooth((time - .31f) / .14f);
-            canvas.clipRect(left, 105, left + 68, 127);
-            for (int action = 0; action < 3; action++) {
-                float start = left + 23 + (action - 1) * 23 * split;
-                outline(canvas, start, 107, start + 21, 125, 4, action == 2 ? accent : ink);
+            float rise = Jelly.smooth((time - .19f) / .10f);
+            float spread = Jelly.smooth((time - .23f) / .13f);
+            float split = Jelly.smooth((time - .36f) / .11f);
+            if (tablet && rise == 0) return;
+            if (split == 0) {
+                float half = tablet ? mix(7, 34, spread) : 34;
+                float mid = tablet ? mix(132, 116, rise) : 116;
+                float radius = tablet ? 7 * rise : 7;
+                outline(canvas, left + 34 - half, mid - radius, left + 34 + half, mid + radius, radius, ink);
+            } else {
+                for (int action = 0; action < 3; action++) {
+                    float start = left + action * 23;
+                    outline(canvas, start, 109, start + 23 - 2 * split, 123, 2 + 5 * split,
+                            action == 2 ? accent : ink);
+                }
+                pen.setColor(accent);
+                for (int dot = 0; dot < 3; dot++) canvas.drawCircle(left + 52 + dot * 4, 116, .8f, pen);
             }
-            pen.setColor(accent);
-            for (int dot = 0; dot < 3; dot++) canvas.drawCircle(left + 29 + 23 * split + dot * 4, 116, .8f, pen);
-            canvas.restore();
             if (progress > 0) {
-                outline(canvas, x - 23, y - 8, x + 23, y + 8, 4, accent);
+                float width = mix(33, 10, Jelly.smooth(progress));
+                outline(canvas, x - width, y - 7, x + width, y + 7, 4, accent);
             }
         }
 

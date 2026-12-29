@@ -371,21 +371,20 @@ final class BrowserSettings {
                 card.setBackground(activity.ui.surface(TILE, 17));
                 card.setPadding(activity.ui.dp(14), activity.ui.dp(14), activity.ui.dp(14), activity.ui.dp(14));
                 TextView title = activity.ui.title(lesson.title, 17);
-                title.setPadding(0, 0, 0, activity.ui.dp(6));
-                card.addView(title);
+                LinearLayout header = activity.ui.row();
+                header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+                card.addView(header);
                 card.addView(activity.ui.text(lesson.instruction, 14, TEXT));
 
-                FrameLayout preview = new FrameLayout(activity);
                 GestureTutorial.Sketch sketch = new GestureTutorial.Sketch(activity, lesson, tablet,
                         activity.ui.resolve(MUTED), activity.accent(), activity.ui.resolve(PANEL));
-                preview.addView(sketch, new FrameLayout.LayoutParams(-1, -1));
                 ImageView play = activity.ui.icon(R.drawable.ic_play, TEXT, "Play " + lesson.title, null);
                 activity.ui.action(play, PANEL, 24, () -> {
                     play.setVisibility(View.INVISIBLE);
                     sketch.replay(() -> play.setVisibility(View.VISIBLE));
                 });
-                preview.addView(play, new FrameLayout.LayoutParams(activity.ui.dp(48), activity.ui.dp(48), Gravity.CENTER));
-                card.addView(preview, new LinearLayout.LayoutParams(-1, activity.ui.dp(152)));
+                header.addView(play, activity.square(48));
+                card.addView(sketch, new LinearLayout.LayoutParams(-1, activity.ui.dp(164)));
                 LinearLayout slot = activity.ui.column();
                 slot.addView(card);
                 slot.setPadding(0, 0, 0, activity.ui.dp(10));
