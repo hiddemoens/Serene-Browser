@@ -33,6 +33,9 @@ final class AppUpdates {
     private boolean manual;
     private boolean restored;
     private String verifiedVersion;
+    private String offeredVersion;
+    // Survives activity recreation, cleared on process death.
+    private static String dismissedVersion;
 
     AppUpdates(BrowserActivity activity, SereneChrome ui, FrameLayout host) {
         this.activity = activity;
@@ -42,7 +45,10 @@ final class AppUpdates {
             if (!activity.getPackageManager().canRequestPackageInstalls()) toast("Install permission was not granted");
             else if (verifiedVersion != null) install();
         });
-        bubble = new UpdateBubble(host, ui, this::dismiss);
+        bubble = new UpdateBubble(host, ui, () -> {
+            if (offeredVersion != null) dismissedVersion = offeredVersion;
+            dismiss();
+        });
     }
 
     void theme(int accent, SpaceBackdrop background) {
@@ -66,10 +72,10 @@ final class AppUpdates {
         generation++;
         if (task != null) task.cancel(true);
         task = null;
+        offeredVersion = null;
         bubble.hide();
     }
 
-    static final String CHECK_DESCRIPTION = "Check GitHub on launch and every 10 minutes while open";
 
     void stop() { schedule.stop(); }
 
@@ -84,9 +90,9 @@ final class AppUpdates {
         });
     }
 
-    void start(boolean automatic) {
+    void start() {
         if (BuildConfig.DEBUG) return;
-        boolean due = schedule.start(automatic);
+        boolean due = schedule.start();
         if (task != null || bubble.getVisibility() == View.VISIBLE) return;
         if (!restored) {
             restored = true;
@@ -96,7 +102,11 @@ final class AppUpdates {
                 if (apk.isFile()) {
                     try {
                         String version = SereneRelease.verify(activity, apk);
-                        finish(id, () -> ready(version));
+                        finish(id, () -> {
+                            verifiedVersion = version;
+                            if (shouldOffer(version, manual)) ready(version);
+                            else if (activity.foreground && activity.privateSpace == null) start();
+                        });
                         return;
                     } catch (Exception stale) {
                         apk.delete();
@@ -104,7 +114,7 @@ final class AppUpdates {
                 }
                 finish(id, () -> {
                     if (manual) check(true);
-                    else if (activity.foreground && activity.privateSpace == null) start(activity.prefs.enabled("updateChecks", true));
+                    else if (activity.foreground && activity.privateSpace == null) start();
                 });
             });
         } else if (due) {
@@ -124,6 +134,7 @@ final class AppUpdates {
     }
 
     private void check(boolean requested) {
+        offeredVersion = null;
         manual = requested;
         schedule.checked();
         if (manual) showChecking();
@@ -132,6 +143,7 @@ final class AppUpdates {
             try {
                 SereneRelease release = SereneRelease.latest();
                 finish(id, () -> {
+                    if (release != null && !shouldOffer(release.version(), manual)) return;
                     if (release == null) {
                         if (manual) bubble.showBriefly("You’re up to date",
                                 versionLabel(BuildConfig.VERSION_NAME));
@@ -141,6 +153,7 @@ final class AppUpdates {
                     } else if (apk.isFile() && release.version().equals(verifiedVersion)) {
                         ready(release.version());
                     } else {
+                        offeredVersion = release.version();
                         String size = Formatter.formatShortFileSize(activity, release.size());
                         bubble.show("Update available", versionLabel(release.version()) + " · " + size,
                                 "Download", () -> download(release));
@@ -162,6 +175,7 @@ final class AppUpdates {
     }
 
     private void download(SereneRelease release) {
+        offeredVersion = null;
         bubble.show("Downloading update…", "0%", null, null);
         bubble.setProgress(0);
         verifiedVersion = null;
@@ -202,7 +216,12 @@ final class AppUpdates {
         bubble.show(text, null, "Retry", () -> download(release));
     }
 
+    static boolean shouldOffer(String version, boolean requested) {
+        return requested || !version.equals(dismissedVersion);
+    }
+
     private void ready(String version) {
+        offeredVersion = version;
         verifiedVersion = version;
         bubble.show("Ready to install", versionLabel(version), "Install", this::install);
     }

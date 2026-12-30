@@ -275,8 +275,6 @@ final class BrowserSettings {
         rows.link(R.drawable.ic_downloads, "Layout and settings backup", null, () -> activity.show(Screen.LAYOUT_BACKUP));
         if (activity.updates != null) {
             rows.row(R.drawable.ic_refresh, "Check for updates", AppUpdates.SOURCE, activity.updates::check);
-            if (!BuildConfig.DEBUG) rows.toggle(R.drawable.ic_history, "Automatic checks",
-                    AppUpdates.CHECK_DESCRIPTION, "updateChecks", true);
         }
         rows.divider(20);
         rows.add(R.drawable.ic_space, "Licenses and source", "About", this::settingsAbout);

@@ -105,22 +105,21 @@ public class AppUpdatesTest {
     @Test public void checksShareProcessDeadlineAndManualChecksResetIt() {
         org.robolectric.util.ReflectionHelpers.setStaticField(UpdateSchedule.class, "lastCheck", -1L);
         var activity = org.robolectric.Robolectric.buildActivity(BrowserActivity.class).get();
-        var schedule = new UpdateSchedule(activity, enabled -> fail());
-        assertFalse(schedule.start(false));
-        assertTrue(schedule.start(true));
+        var schedule = new UpdateSchedule(activity, () -> fail());
+        assertTrue(schedule.start());
         schedule.checked();
         schedule.stop();
         var main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper());
         main.idleFor(java.time.Duration.ofMinutes(5));
-        var reopened = new UpdateSchedule(activity, enabled -> fail());
-        assertFalse(reopened.start(true));
+        var reopened = new UpdateSchedule(activity, () -> fail());
+        assertFalse(reopened.start());
         reopened.checked();
         reopened.stop();
         main.idleFor(java.time.Duration.ofSeconds(599));
-        assertFalse(reopened.start(true));
+        assertFalse(reopened.start());
         reopened.stop();
         main.idleFor(java.time.Duration.ofSeconds(1));
-        assertTrue(reopened.start(true));
+        assertTrue(reopened.start());
         reopened.stop();
     }
 

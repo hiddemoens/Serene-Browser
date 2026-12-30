@@ -28,7 +28,7 @@ When Background Web Push is enabled under **Settings → Privacy and security**,
 
 ## Updates and support
 
-The GitHub build contacts GitHub to check for releases and to download updates you choose. You can turn off automatic checks in **Settings → App updates**. The Google Play build receives updates through Google Play. GitHub handles release requests and repository activity under its own privacy statement. [GitHub General Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
+The GitHub build automatically checks GitHub for releases and downloads updates you choose. The Google Play build receives updates through Google Play. GitHub handles release requests and repository activity under its own privacy statement. [GitHub General Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
 
 If you contact the project, the maintainer uses the information you send, such as your email address, your message and any diagnostic details you choose to share, to respond and maintain the app. The legal basis where the GDPR applies is the legitimate interest in providing support and resolving issues. Private correspondence is kept for as long as needed to resolve and follow up on the request, or as required by law. Public GitHub issues and comments can be read by others. Keep passwords, logs with personal information and account details out of public reports.
 

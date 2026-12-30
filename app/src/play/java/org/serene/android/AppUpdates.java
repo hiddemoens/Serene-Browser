@@ -25,9 +25,12 @@ final class AppUpdates {
     private final AppUpdateManager manager;
     private final ActivityResultLauncher<IntentSenderRequest> launcher;
     private final InstallStateUpdatedListener listener = state -> status(state.installStatus(), false);
-    static final String CHECK_DESCRIPTION = "Check Google Play on launch and every 10 minutes while open";
     private final UpdateSchedule schedule;
+    // Keep Play decisions across activity recreation, only for this process.
+    private static int offeredVersion;
+    private static int declinedVersion;
     private boolean checking;
+    private boolean manualRequested;
 
     AppUpdates(BrowserActivity activity, SereneChrome ui, FrameLayout host) {
         this(activity, ui, host, AppUpdateManagerFactory.create(activity));
@@ -39,12 +42,16 @@ final class AppUpdates {
         prefs = activity.getSharedPreferences("updates", 0);
         bubble = new UpdateBubble(host, ui, this::bubbleDismissed);
         this.manager = manager;
-        launcher = activity.registerForActivityResult(new ActivityResultContracts.StartIntentSenderForResult(), result -> {
-            pending(result.getResultCode() == Activity.RESULT_OK);
-            if (result.getResultCode() != Activity.RESULT_OK && result.getResultCode() != Activity.RESULT_CANCELED)
-                error();
-        });
+        launcher = activity.registerForActivityResult(new ActivityResultContracts.StartIntentSenderForResult(),
+                result -> onUpdateResult(result.getResultCode()));
         manager.registerListener(listener);
+    }
+
+    void onUpdateResult(int result) {
+        pending(result == Activity.RESULT_OK);
+        if (result == Activity.RESULT_CANCELED) declinedVersion = offeredVersion;
+        else if (result != Activity.RESULT_OK) error();
+        offeredVersion = 0;
     }
 
     private void bubbleDismissed() { bubble.hide(); }
@@ -61,8 +68,8 @@ final class AppUpdates {
         return activity.foreground && activity.privateSpace == null && !activity.isFinishing() && !activity.isDestroyed();
     }
 
-    void start(boolean automatic) {
-        if (schedule.start(automatic)) {
+    void start() {
+        if (schedule.start()) {
             query(false, true);
         } else if (prefs.getBoolean("playPending", false)) {
             query(false, false);
@@ -79,12 +86,15 @@ final class AppUpdates {
         prefs.edit().putBoolean("playPending", value).apply();
     }
 
-    private void query(boolean manual, boolean prompt) {
+    private void query(boolean requested, boolean prompt) {
+        manualRequested |= requested;
         if (checking) return;
         checking = true;
         if (prompt) schedule.checked();
         manager.getAppUpdateInfo().addOnCompleteListener(task -> {
             checking = false;
+            boolean manual = manualRequested;
+            manualRequested = false;
             if (!visible()) return;
             if (!task.isSuccessful()) {
                 if (manual) error();
@@ -93,9 +103,9 @@ final class AppUpdates {
             AppUpdateInfo info = task.getResult();
             if (status(info.installStatus(), manual)) return;
             pending(false);
-            if (!prompt) return;
+            if (!prompt && !manual) return;
             if (info.updateAvailability() == UpdateAvailability.UPDATE_NOT_AVAILABLE) {
-                if (manual) bubble.showBriefly("Up to date", SOURCE);
+                if (manual) bubble.showBriefly("You’re up to date", SOURCE);
                 return;
             }
             if (info.updateAvailability() != UpdateAvailability.UPDATE_AVAILABLE
@@ -103,8 +113,11 @@ final class AppUpdates {
                 if (manual) error();
                 return;
             }
+            if (!manual && info.availableVersionCode() == declinedVersion) return;
+            offeredVersion = info.availableVersionCode();
             pending(true);
             if (!manager.startUpdateFlowForResult(info, launcher, AppUpdateOptions.newBuilder(AppUpdateType.FLEXIBLE).build())) {
+                offeredVersion = 0;
                 pending(false);
                 if (manual) error();
             }
@@ -131,7 +144,7 @@ final class AppUpdates {
             case InstallStatus.CANCELED:
             case InstallStatus.INSTALLED:
                 pending(false);
-                return true;
+                return false;
             default:
                 return false;
         }

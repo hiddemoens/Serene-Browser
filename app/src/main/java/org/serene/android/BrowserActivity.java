@@ -402,7 +402,7 @@ public final class BrowserActivity extends ComponentActivity {
     void leavePrivate() {
         hideKeyboard();
         discardPrivate();
-        if (foreground && updates != null) updates.start(prefs.enabled("updateChecks", true));
+        if (foreground && updates != null) updates.start();
         sessionController.restoreSpace();
         show(Screen.SPACE);
         spaceAccess.updateSpaceCaptureProtection(screen);
@@ -499,7 +499,7 @@ public final class BrowserActivity extends ComponentActivity {
         super.onStart();
         if (screen == Screen.PRIVACY) show(Screen.PRIVACY);
         else ((SereneApplication) getApplication()).refreshWebsitePush();
-        if (updates != null && privateSpace == null) updates.start(prefs.enabled("updateChecks", true));
+        if (updates != null && privateSpace == null) updates.start();
         foreground = true;
         workspaceFolders.liveFolders.setActive(privateSpace == null && !spaceAccess.spaceLocks.requiresUnlock(store.active));
         if (firstStart || changesPending || System.currentTimeMillis() - sync.getLastSync() >= 300000L)
