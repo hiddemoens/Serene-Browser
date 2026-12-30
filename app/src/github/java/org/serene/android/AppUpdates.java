@@ -1,7 +1,6 @@
 package org.serene.android;
 
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.net.Uri;
 import android.provider.Settings;
 import android.text.format.Formatter;
@@ -18,12 +17,12 @@ import java.io.IOException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 
 /** Browser-owned update checks, downloads and installation. */
 final class AppUpdates {
+    static final String SOURCE = "GitHub Releases";
     private final BrowserActivity activity;
-    private final SharedPreferences prefs;
+    private final UpdateSchedule schedule;
     private final UpdateBubble bubble;
     private final File apk;
     private final ActivityResultLauncher<Intent> permission;
@@ -37,7 +36,7 @@ final class AppUpdates {
 
     AppUpdates(BrowserActivity activity, SereneChrome ui, FrameLayout host) {
         this.activity = activity;
-        prefs = activity.getSharedPreferences("updates", 0);
+        schedule = new UpdateSchedule(activity, this::start);
         apk = new File(activity.getCacheDir(), "updates/Serene-Browser.apk");
         permission = activity.registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
             if (!activity.getPackageManager().canRequestPackageInstalls()) toast("Install permission was not granted");
@@ -70,7 +69,11 @@ final class AppUpdates {
         bubble.hide();
     }
 
-    void close() { dismiss(); }
+    static final String CHECK_DESCRIPTION = "Check GitHub on launch and every 10 minutes while open";
+
+    void stop() { schedule.stop(); }
+
+    void close() { stop(); dismiss(); }
 
     // Ignore callbacks from cancelled work, including callbacks already queued on the UI thread.
     private void finish(int id, Runnable result) {
@@ -81,12 +84,10 @@ final class AppUpdates {
         });
     }
 
-    static boolean due(long now, long last) {
-        return last == 0 || now < last || now - last >= TimeUnit.DAYS.toMillis(1);
-    }
-
     void start(boolean automatic) {
-        if (BuildConfig.DEBUG || task != null || bubble.getVisibility() == View.VISIBLE) return;
+        if (BuildConfig.DEBUG) return;
+        boolean due = schedule.start(automatic);
+        if (task != null || bubble.getVisibility() == View.VISIBLE) return;
         if (!restored) {
             restored = true;
             int id = ++generation;
@@ -103,10 +104,10 @@ final class AppUpdates {
                 }
                 finish(id, () -> {
                     if (manual) check(true);
-                    else start(automatic);
+                    else if (activity.foreground && activity.privateSpace == null) start(activity.prefs.enabled("updateChecks", true));
                 });
             });
-        } else if (automatic && due(System.currentTimeMillis(), prefs.getLong("checked", 0))) {
+        } else if (due) {
             check(false);
         }
     }
@@ -124,7 +125,7 @@ final class AppUpdates {
 
     private void check(boolean requested) {
         manual = requested;
-        prefs.edit().putLong("checked", System.currentTimeMillis()).apply();
+        schedule.checked();
         if (manual) showChecking();
         int id = ++generation;
         task = worker.submit(() -> {

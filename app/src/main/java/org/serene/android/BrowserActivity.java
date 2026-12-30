@@ -304,7 +304,7 @@ public final class BrowserActivity extends ComponentActivity {
         downloadControls.downloadShortcut.addView(downloadControls.downloadIndicator, new FrameLayout.LayoutParams(-1, -1));
         downloadControls.sidebarDownloads = new DownloadIndicator(this, ui, true, downloadControls::openDownloads);
         updateArea = new FrameLayout(this);
-        if (BuildConfig.GITHUB_UPDATES) updates = new AppUpdates(this, ui, updateArea);
+        updates = new AppUpdates(this, ui, updateArea);
         browserFrame = new FrameLayout(this);
         browserFrame.addView(root, new FrameLayout.LayoutParams(-1, -1));
         // Keep the bubble aligned with content while giving its elevation shadow the full window.
@@ -402,6 +402,7 @@ public final class BrowserActivity extends ComponentActivity {
     void leavePrivate() {
         hideKeyboard();
         discardPrivate();
+        if (foreground && updates != null) updates.start(prefs.enabled("updateChecks", true));
         sessionController.restoreSpace();
         show(Screen.SPACE);
         spaceAccess.updateSpaceCaptureProtection(screen);
@@ -590,6 +591,7 @@ public final class BrowserActivity extends ComponentActivity {
 
     @Override protected void onStop() {
         foreground = false;
+        if (updates != null) updates.stop();
         essentialTiles.clearWorkspaceTiles();
         if (downloadControls.downloadAbsorption != null) downloadControls.downloadAbsorption.end();
         if (readerView != null) readerView.dismiss();

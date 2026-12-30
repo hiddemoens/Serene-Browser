@@ -102,11 +102,26 @@ public class AppUpdatesTest {
         assertFalse(SereneRelease.compatible(1, null, 2, null));
     }
 
-    @Test public void dailyChecksHandleClockChanges() {
-        assertTrue(AppUpdates.due(123, 0));
-        assertTrue(AppUpdates.due(123, 124));
-        assertFalse(AppUpdates.due(86_400_000, 1));
-        assertTrue(AppUpdates.due(86_400_001, 1));
+    @Test public void checksShareProcessDeadlineAndManualChecksResetIt() {
+        org.robolectric.util.ReflectionHelpers.setStaticField(UpdateSchedule.class, "lastCheck", -1L);
+        var activity = org.robolectric.Robolectric.buildActivity(BrowserActivity.class).get();
+        var schedule = new UpdateSchedule(activity, enabled -> fail());
+        assertFalse(schedule.start(false));
+        assertTrue(schedule.start(true));
+        schedule.checked();
+        schedule.stop();
+        var main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper());
+        main.idleFor(java.time.Duration.ofMinutes(5));
+        var reopened = new UpdateSchedule(activity, enabled -> fail());
+        assertFalse(reopened.start(true));
+        reopened.checked();
+        reopened.stop();
+        main.idleFor(java.time.Duration.ofSeconds(599));
+        assertFalse(reopened.start(true));
+        reopened.stop();
+        main.idleFor(java.time.Duration.ofSeconds(1));
+        assertTrue(reopened.start(true));
+        reopened.stop();
     }
 
     @Test public void installerCanOnlyReceiveFilesFromUpdateDirectory() {

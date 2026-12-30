@@ -274,9 +274,9 @@ final class BrowserSettings {
         rows.section("Maintenance");
         rows.link(R.drawable.ic_downloads, "Layout and settings backup", null, () -> activity.show(Screen.LAYOUT_BACKUP));
         if (activity.updates != null) {
-            rows.row(R.drawable.ic_refresh, "Check for updates", "GitHub Releases", activity.updates::check);
+            rows.row(R.drawable.ic_refresh, "Check for updates", AppUpdates.SOURCE, activity.updates::check);
             if (!BuildConfig.DEBUG) rows.toggle(R.drawable.ic_history, "Automatic checks",
-                    "Check GitHub once a day when you open the browser", "updateChecks", true);
+                    AppUpdates.CHECK_DESCRIPTION, "updateChecks", true);
         }
         rows.divider(20);
         rows.add(R.drawable.ic_space, "Licenses and source", "About", this::settingsAbout);
