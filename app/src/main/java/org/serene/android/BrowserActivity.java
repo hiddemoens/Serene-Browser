@@ -88,7 +88,7 @@ public final class BrowserActivity extends ComponentActivity {
     ReaderView readerView;
 
     enum Screen {
-        PAGE, SPACE, SETTINGS, GESTURE_TUTORIALS, APPEARANCE, BROWSING, SEARCH_SHORTCUTS, SEARCH_SHORTCUT, HARDWARE_SHORTCUTS,
+        PAGE, SPACE, SETTINGS, GESTURES, GESTURE_TUTORIALS, APPEARANCE, BROWSING, SEARCH_SHORTCUTS, SEARCH_SHORTCUT, HARDWARE_SHORTCUTS,
         PRIVACY, PAYMENT_CARDS, SITES, SYNC, SPACES, SPACE_SETTINGS, ROUTING, ROUTING_RULE, APP_LINK_CHOICES,
         CONTAINERS, CONTAINER_SETTINGS, LAYOUT_BACKUP, BOOKMARKS, HISTORY, RECENTLY_CLOSED, PASSWORDS, DOWNLOADS,
         INTEGRATIONS, LIVE_FOLDER_SETTINGS
@@ -714,7 +714,7 @@ public final class BrowserActivity extends ComponentActivity {
         switch (next) {
             case PAGE, SPACE -> { }
             case SETTINGS -> browserSettings.renderSettings();
-            case GESTURE_TUTORIALS -> browserSettings.settingsRows(next, null);
+            case GESTURES, GESTURE_TUTORIALS -> browserSettings.settingsRows(next, null);
             case APPEARANCE, BROWSING, SEARCH_SHORTCUTS, HARDWARE_SHORTCUTS, PRIVACY, SITES,
                     INTEGRATIONS, SYNC, SPACES, ROUTING, CONTAINERS, LAYOUT_BACKUP, PAYMENT_CARDS ->
                     browserSettings.settingsRows(next, null);

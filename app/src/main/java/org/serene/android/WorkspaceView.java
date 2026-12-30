@@ -141,8 +141,11 @@ final class WorkspaceView {
             return unlock;
         }
         if (!privateMode) {
-            activity.ui.bindLongClick(heading, () -> activity.workspaceFolders.createTabFolder(space, TabFolders.ROOT));
-            activity.ui.bindLongClick(list, () -> activity.workspaceFolders.createTabFolder(space, TabFolders.ROOT));
+            if (activity.prefs.enabled("folderLongPress", true)) {
+                Runnable createFolder = () -> activity.workspaceFolders.createTabFolder(space, TabFolders.ROOT);
+                activity.ui.bindLongClick(heading, createFolder);
+                activity.ui.bindLongClick(list, createFolder);
+            }
             activity.workspaceDrag.dropTarget(heading, drag -> activity.workspaceDrag.placeDragged(drag, true, null));
         }
         if (!tiles.isEmpty() || !privateMode && !space.splitEssentials.isEmpty()) {

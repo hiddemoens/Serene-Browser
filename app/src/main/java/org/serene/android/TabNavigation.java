@@ -225,7 +225,8 @@ final class TabNavigation {
             return;
         }
         switch (activity.screen) {
-            case GESTURE_TUTORIALS, SYNC, SPACES, CONTAINERS, APPEARANCE, BROWSING, PRIVACY, SITES, INTEGRATIONS,
+            case GESTURE_TUTORIALS -> activity.show(Screen.GESTURES);
+            case GESTURES, SYNC, SPACES, CONTAINERS, APPEARANCE, BROWSING, PRIVACY, SITES, INTEGRATIONS,
                     LAYOUT_BACKUP -> activity.show(Screen.SETTINGS);
             case ROUTING, SPACE_SETTINGS -> activity.show(Screen.SPACES);
             case APP_LINK_CHOICES -> activity.show(Screen.SPACE_SETTINGS);

@@ -23,6 +23,19 @@ public class LayoutBackupTest {
     private final Context context = RuntimeEnvironment.getApplication();
     private final BrowserPreferences prefs = new BrowserPreferences(context);
 
+    @Test public void folderLongPressRestoresGloballyAndDefaultsOnForOlderBackups() throws Exception {
+        prefs.enable("folderLongPress", false);
+        byte[] file = LayoutBackup.export(store("folders"), prefs, new HardwareShortcuts(), false);
+        prefs.enable("folderLongPress", true);
+        LayoutBackup.read(new ByteArrayInputStream(file)).applySettings(prefs);
+        assertFalse(prefs.enabled("folderLongPress", true));
+
+        JSONObject legacy = new JSONObject(new String(file, StandardCharsets.UTF_8));
+        legacy.getJSONObject("settings").remove("folderLongPress");
+        LayoutBackup.read(new ByteArrayInputStream(legacy.toString().getBytes(StandardCharsets.UTF_8))).applySettings(prefs);
+        assertTrue(prefs.enabled("folderLongPress", false));
+    }
+
     @Test public void sidebarPositionIsIndependentAndOlderBackupsDefaultToTop() throws Exception {
         assertTrue(prefs.toolbarAtTop(true));
         assertFalse(prefs.toolbarAtTop(false));

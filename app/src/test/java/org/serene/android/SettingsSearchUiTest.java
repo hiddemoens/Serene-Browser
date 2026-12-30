@@ -43,6 +43,18 @@ public class SettingsSearchUiTest {
         assertTrue(results.getChildCount() > 0);
         assertTrue(results.getChildCount() < results.getAdapter().getItemCount());
 
+        query.setText("default browser");
+        layout(page);
+        assertTrue(hasVisibleText(page, "Browsing and search"));
+
+        query.setText("integrations");
+        layout(page);
+        assertTrue(hasVisibleText(page, "Workspace"));
+
+        query.setText("layout and settings backup");
+        layout(page);
+        assertTrue(hasVisibleText(page, "Maintenance"));
+
         query.setText("pinch");
         layout(page);
         assertTrue(hasVisibleText(page, "Always allow zoom"));
@@ -62,6 +74,11 @@ public class SettingsSearchUiTest {
         query.setText("rename container");
         layout(page);
         assertTrue(hasVisibleText(page, "Rename Container"));
+
+        query.setText("long press for new folder");
+        layout(page);
+        assertTrue(hasVisibleText(page, "Gestures"));
+        assertTrue(hasVisibleText(page, "Long press for new folder"));
 
         query.setText("theme");
         layout(page);

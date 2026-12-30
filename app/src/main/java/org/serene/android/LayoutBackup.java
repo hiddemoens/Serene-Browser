@@ -16,7 +16,7 @@ final class LayoutBackup {
             "theme", 2, "workspaceSidebar", 2, "columns", 2, "toolbar", 1, BrowserPreferences.SIDEBAR_TOOLBAR, 1,
             "websiteTheme", 2, "textSize", 5, "startup", 1);
     private static final Map<String, Boolean> SWITCHES = Map.of(
-            "fullUrl", false, "zoom", false, "backgroundAudio", true);
+            "fullUrl", false, "zoom", false, "backgroundAudio", true, "folderLongPress", true);
 
     record Import(WorkspaceStore layout, JSONObject settings, HardwareShortcuts hardware) {
         void applySettings(BrowserPreferences prefs) throws JSONException {
@@ -78,6 +78,7 @@ final class LayoutBackup {
             int value = settings.getInt(entry.getKey());
             if (value < 0 || value > entry.getValue()) throw new JSONException("Invalid browser setting");
         }
+        if (!settings.has("folderLongPress")) settings.put("folderLongPress", true);
         for (String key : SWITCHES.keySet()) settings.getBoolean(key);
         for (var provider : PinIntegrations.Provider.values())
             if (settings.has(provider.pref)) settings.getBoolean(provider.pref);

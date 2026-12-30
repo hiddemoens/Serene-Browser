@@ -160,7 +160,7 @@ final class BrowserSettings {
             }
             if (index.isEmpty()) {
                 mainSettings(new SettingsRows(Screen.SETTINGS, "Settings", null, index));
-                for (Screen page : List.of(Screen.GESTURE_TUTORIALS, Screen.APPEARANCE, Screen.BROWSING, Screen.PRIVACY, Screen.SITES,
+                for (Screen page : List.of(Screen.GESTURES, Screen.GESTURE_TUTORIALS, Screen.APPEARANCE, Screen.BROWSING, Screen.PRIVACY, Screen.SITES,
                         Screen.INTEGRATIONS, Screen.SYNC, Screen.SPACES, Screen.ROUTING, Screen.CONTAINERS,
                         Screen.SEARCH_SHORTCUTS, Screen.HARDWARE_SHORTCUTS, Screen.LAYOUT_BACKUP, Screen.PAYMENT_CARDS)) {
                     settingsRows(page, index);
@@ -261,31 +261,25 @@ final class BrowserSettings {
             return row;
         });
         rows.section("Browser");
-        boolean defaultBrowser = isDefaultBrowser();
-        rows.row(R.drawable.ic_globe,
-                defaultBrowser ? "Default browser" : "Make default browser",
-                defaultBrowser ? activity.getString(R.string.browser_short_name) + " is your default browser" : null,
-                this::requestDefaultBrowser);
         rows.link(R.drawable.ic_palette, "Look and feel", null, () -> activity.show(Screen.APPEARANCE));
         rows.link(R.drawable.ic_sliders, "Browsing and search", null, () -> activity.show(Screen.BROWSING));
+        rows.link(R.drawable.ic_gesture, "Gestures", null, () -> activity.show(Screen.GESTURES));
         rows.link(R.drawable.ic_shield, "Privacy and security", null, () -> activity.show(Screen.PRIVACY));
         rows.link(R.drawable.ic_globe, "Site settings", null, () -> activity.show(Screen.SITES));
-        rows.link(R.drawable.zen_picker_extension_puzzle, "Integrations", "Previews for supported pinned tabs",
-                () -> activity.show(Screen.INTEGRATIONS));
-        rows.link(R.drawable.ic_downloads, "Layout and settings backup", null, () -> activity.show(Screen.LAYOUT_BACKUP));
-        rows.link(R.drawable.ic_gesture, "Gesture tutorials", null,
-                () -> activity.show(Screen.GESTURE_TUTORIALS));
         rows.divider(10);
         rows.section("Workspace");
         rows.link(R.drawable.ic_space, "Spaces", null, () -> activity.show(Screen.SPACES));
         rows.link(R.drawable.ic_container, "Containers", null, () -> activity.show(Screen.CONTAINERS));
+        rows.link(R.drawable.zen_picker_extension_puzzle, "Integrations", "Previews for supported pinned tabs",
+                () -> activity.show(Screen.INTEGRATIONS));
         rows.section("Library");
         rows.link(R.drawable.ic_bookmark, "Bookmarks", null, () -> activity.libraryScreen.openLibrary(Screen.BOOKMARKS));
         rows.link(R.drawable.ic_history, "History", null, () -> activity.libraryScreen.openLibrary(Screen.HISTORY));
         rows.link(R.drawable.ic_downloads, "Downloads", null, activity.downloadControls::openDownloads);
         rows.link(R.drawable.ic_lock, "Saved passwords", null, activity.passwordScreen::openSavedPasswords);
+        rows.section("Maintenance");
+        rows.link(R.drawable.ic_downloads, "Layout and settings backup", null, () -> activity.show(Screen.LAYOUT_BACKUP));
         if (activity.updates != null) {
-            rows.section("App updates");
             rows.row(R.drawable.ic_refresh, "Check for updates", "GitHub Releases", activity.updates::check);
             if (!BuildConfig.DEBUG) rows.toggle(R.drawable.ic_history, "Automatic checks",
                     "Check GitHub once a day when you open the browser", "updateChecks", true);
@@ -318,6 +312,7 @@ final class BrowserSettings {
 
     void settingsRows(Screen page, List<SettingsSearch.Result> index) {
         String title = switch (page) {
+            case GESTURES -> "Gestures";
             case GESTURE_TUTORIALS -> "Gesture tutorials";
             case APPEARANCE -> "Look and feel";
             case BROWSING -> "Browsing and search";
@@ -335,6 +330,7 @@ final class BrowserSettings {
             default -> throw new IllegalArgumentException(page.name());
         };
         Screen parent = switch (page) {
+            case GESTURE_TUTORIALS -> Screen.GESTURES;
             case ROUTING -> Screen.SPACES;
             case SEARCH_SHORTCUTS, HARDWARE_SHORTCUTS -> Screen.BROWSING;
             case PAYMENT_CARDS -> Screen.PRIVACY;
@@ -342,6 +338,7 @@ final class BrowserSettings {
         };
         SettingsRows rows = new SettingsRows(page, title, index == null ? settingsPage(title, parent) : null, index);
         switch (page) {
+            case GESTURES -> renderGestures(rows);
             case GESTURE_TUTORIALS -> renderGestureTutorials(rows);
             case APPEARANCE -> renderAppearance(rows);
             case BROWSING -> renderBrowsing(rows);
@@ -357,6 +354,15 @@ final class BrowserSettings {
             case LAYOUT_BACKUP -> renderBackupSettings(rows);
             case PAYMENT_CARDS -> renderPaymentCards(rows);
         }
+    }
+
+    private void renderGestures(SettingsRows rows) {
+        rows.section("Gesture settings");
+        rows.toggle(R.drawable.zen_picker_folder, "Long press for new folder",
+                "Touch and hold a Space heading or empty area to create a folder", "folderLongPress", true);
+        rows.section("Learn gestures");
+        rows.link(R.drawable.ic_gesture, "Gesture tutorials", null,
+                () -> activity.show(Screen.GESTURE_TUTORIALS));
     }
 
     private void renderGestureTutorials(SettingsRows rows) {
@@ -624,6 +630,11 @@ final class BrowserSettings {
 
     private void renderBrowsing(SettingsRows rows) {
         rows.section("General");
+        boolean defaultBrowser = isDefaultBrowser();
+        rows.row(R.drawable.ic_globe,
+                defaultBrowser ? "Default browser" : "Make default browser",
+                defaultBrowser ? activity.getString(R.string.browser_short_name) + " is your default browser" : null,
+                this::requestDefaultBrowser);
         rows.row(R.drawable.ic_search, "Search engine", activity.store.searchEngine, this::chooseSearch);
         rows.link(R.drawable.ic_search, "Site search shortcuts", null, () -> activity.show(Screen.SEARCH_SHORTCUTS));
         rows.link(R.drawable.ic_sliders, "Hardware shortcuts", null, () -> activity.show(Screen.HARDWARE_SHORTCUTS));
@@ -1077,9 +1088,6 @@ final class BrowserSettings {
                     space.icon = icon;
                     activity.saveAndRefresh();
                 }, () -> {}));
-        if (rows.body != null || space != activity.currentSpace()) {
-            rows.row(R.drawable.ic_palette, "Edit Space theme", null, () -> activity.spaceEditor.editSpaceTheme(space));
-        }
         rows.row(R.drawable.ic_container, "Default Container", activity.store.containerName(space.containerId),
                 () -> activity.spaceEditor.chooseDefault(space));
         rows.row(R.drawable.ic_open_in_new, "App link choices", null, () -> {
@@ -1088,6 +1096,12 @@ final class BrowserSettings {
         });
         rows.row(R.drawable.ic_lock, "Screen lock", space.locked ? "On" : "Off",
                 () -> activity.spaceEditor.changeSpaceLock(space));
+        rows.divider(8);
+        rows.row(R.drawable.zen_picker_folder, "New folder", null, () -> {
+            Runnable create = () -> activity.workspaceFolders.createTabFolder(space, TabFolders.ROOT);
+            if (activity.spaceAccess.spaceLocks.requiresUnlock(space)) activity.spaceAccess.unlockSpace(space, create);
+            else create.run();
+        });
         rows.divider(8);
         rows.row(R.drawable.ic_close, "Unload Space", null, () -> activity.tabMenu.confirmUnload(space, null));
         rows.row(R.drawable.ic_trash, "Delete Space", null, () -> activity.spaceEditor.confirmDeleteSpace(space));
