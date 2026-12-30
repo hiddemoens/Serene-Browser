@@ -96,7 +96,7 @@ final class WorkspaceView {
         if (!inSidebar) {
             FrameLayout previous = homeSearch;
             homeSearch = null;
-            if (activity.prefs.choice("toolbar") == 1) {
+            if (activity.prefs.toolbarAtTop(false)) {
                 homeSearch = new FrameLayout(activity);
                 swipe.content.setClipToPadding(false);
                 var params = new LinearLayout.LayoutParams(-1, -2);
@@ -115,6 +115,7 @@ final class WorkspaceView {
         host.addView(swipe, new LinearLayout.LayoutParams(-1, 0, 1));
         activity.workspaceDrag.openTabsStart = populateSpace(swipe.content, space, activity.sessionController.tabs(), activity.privateSpace != null, pageReturn, inSidebar, null);
         addSpaceSwitcher(host, space, swipe);
+        if (inSidebar && !activity.prefs.toolbarAtTop(true)) host.bringChildToFront(activity.sidebarAddress);
         return (ScrollView) swipe.content.getParent();
     }
 

@@ -224,18 +224,7 @@ final class SidebarController {
 
     private float sidebarRadius(int w, int h) {
         float d = activity.ui.dp(46);
-        float expand = Jelly.smooth((sidebarReveal - .16f) / .77f);
-        float tall = Jelly.smooth((sidebarReveal - .3f) / .7f);
-        float center = Math.max(d, Math.min(h - d, fingerY));
-        float pull = 4f * expand * (1f - expand);
-        float left = d * .24f * pull * (1f - expand);
-        panel.set(left, (center - d/2) * (1f - tall),
-                left + d + (w - d) * expand, h - (h - center - d/2) * (1f - tall));
-        // Stay almost circular while the bead grows, relaxing only as the panel docks.
-        float round = 1f - Jelly.smooth((sidebarReveal - .52f) / .46f);
-        float cap = .5f * Math.min(panel.width(), panel.height());
-        float resting = Math.min(cap, activity.ui.dp(18));
-        return resting + (cap - resting) * round;
+        return Jelly.sidebarBounds(panel, w, h, fingerY, sidebarReveal, d, activity.ui.dp(18));
     }
 
     void sidebarOutline(View view, android.graphics.Outline outline) {
@@ -256,29 +245,9 @@ final class SidebarController {
         float t = sidebarReveal;
         float center = Math.max(d, Math.min(h - d, fingerY));
         float r = sidebarRadius(w, h);
-        float left = panel.left, top = panel.top, bottom = panel.bottom;
-        liquid.rewind();
-        liquid.addRoundRect(panel, r, r, android.graphics.Path.Direction.CW);
-
-        // Add the tether with the same winding. Its shoulders overlap the surface
-        // inside the straight edge, leaving all four corner arcs independent.
         float edge = -inset - sidebar.getTranslationX()
                 * (sidebar.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? -1 : 1) - 1f;
-        float neck = 1f - Jelly.smooth((t - .72f) / .27f);
-        if (neck > 0f && edge < left) {
-            float shoulder = Math.min(d * 1.15f, (bottom - top) * .32f) * neck;
-            float anchor = Math.max(top + shoulder, Math.min(bottom - shoulder, center));
-            float waist = shoulder * .5f;
-            float join = (edge + left) * .5f;
-            float inside = left + r;
-            liquid.moveTo(inside, anchor + shoulder);
-            liquid.cubicTo(left, anchor + shoulder, left, anchor + waist, join, anchor + waist);
-            liquid.cubicTo(edge, anchor + waist, edge, anchor + shoulder, edge, anchor + shoulder);
-            liquid.lineTo(edge, anchor - shoulder);
-            liquid.cubicTo(edge, anchor - shoulder, edge, anchor - waist, join, anchor - waist);
-            liquid.cubicTo(left, anchor - waist, left, anchor - shoulder, inside, anchor - shoulder);
-            liquid.close();
-        }
+        Jelly.traceSidebar(liquid, panel, r, center, d, edge, t);
 
         boolean rtl = sidebar.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
         if (rtl) canvas.scale(-1, 1, w / 2f, 0);
@@ -303,12 +272,10 @@ final class SidebarController {
                 float visible = sidebarSwipeDirection == WorkspaceSidebar.Swipe.RIGHT ? progress : 1f - progress;
                 ViewGroup sidebar = activity.workspaceSidebar;
                 sidebarReveal = Math.max(0f, Math.min(1f, visible));
-                float emerge = Jelly.smooth(sidebarReveal / .28f);
-                float dock = 1f - Jelly.smooth((sidebarReveal - .89f) / .11f);
-                sidebar.setTranslationX(-towardEnd * (inset * dock + activity.ui.dp(46) * (1f - emerge)));
+                sidebar.setTranslationX(towardEnd * Jelly.sidebarOffset(sidebarReveal, inset, activity.ui.dp(46)));
                 sidebar.setPivotX(towardEnd > 0 ? 0 : sidebar.getWidth());
                 sidebar.setScaleX(1f + .35f * (visible - sidebarReveal));
-                float content = Jelly.smooth((sidebarReveal - .69f) / .29f);
+                float content = Jelly.sidebarContentAlpha(sidebarReveal);
                 for (int i = 0; i < sidebar.getChildCount(); i++) sidebar.getChildAt(i).setAlpha(content);
                 sidebar.setClipToOutline(sidebarReveal >= 1f);
                 sidebar.invalidateOutline();

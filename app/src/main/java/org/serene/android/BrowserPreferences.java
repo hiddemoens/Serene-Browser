@@ -18,6 +18,7 @@ import java.util.TreeMap;
 
 /** Device-local preferences. Desktop changes never overwrite phone display choices. */
 final class BrowserPreferences {
+    static final String SIDEBAR_TOOLBAR = "sidebarToolbar";
     static final String MOBILE_VIEW = "mobileView";
     static final String APP_LINK_BROWSER = "";
     private static final String APP_LINK_CHOICE = "appLinkChoice.";
@@ -25,6 +26,10 @@ final class BrowserPreferences {
 
     BrowserPreferences(Context context) {
         prefs = context.getSharedPreferences("browser", Context.MODE_PRIVATE);
+    }
+
+    boolean toolbarAtTop(boolean sidebar) {
+        return sidebar ? choice(SIDEBAR_TOOLBAR) == 0 : choice("toolbar") == 1;
     }
 
     int choice(String key) { return prefs.getInt(key, 0); }

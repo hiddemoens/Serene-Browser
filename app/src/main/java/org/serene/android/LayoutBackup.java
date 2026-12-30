@@ -13,7 +13,7 @@ final class LayoutBackup {
     static final int MAX_BYTES = 16 * 1024 * 1024;
     private static final int VERSION = 1;
     private static final Map<String, Integer> CHOICES = Map.of(
-            "theme", 2, "workspaceSidebar", 2, "columns", 2, "toolbar", 1,
+            "theme", 2, "workspaceSidebar", 2, "columns", 2, "toolbar", 1, BrowserPreferences.SIDEBAR_TOOLBAR, 1,
             "websiteTheme", 2, "textSize", 5, "startup", 1);
     private static final Map<String, Boolean> SWITCHES = Map.of(
             "fullUrl", false, "zoom", false, "backgroundAudio", true);
@@ -73,6 +73,7 @@ final class LayoutBackup {
         JSONObject data = new JSONObject(new String(bytes.toByteArray(), StandardCharsets.UTF_8));
         if (data.getInt("version") != VERSION) throw new IOException("Unsupported backup version");
         JSONObject settings = data.getJSONObject("settings");
+        if (!settings.has(BrowserPreferences.SIDEBAR_TOOLBAR)) settings.put(BrowserPreferences.SIDEBAR_TOOLBAR, 0);
         for (var entry : CHOICES.entrySet()) {
             int value = settings.getInt(entry.getKey());
             if (value < 0 || value > entry.getValue()) throw new JSONException("Invalid browser setting");

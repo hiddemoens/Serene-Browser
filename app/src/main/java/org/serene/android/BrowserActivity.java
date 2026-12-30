@@ -476,9 +476,9 @@ public final class BrowserActivity extends ComponentActivity {
                         break;
                     }
                 }
-                if (view == browser && screen == Screen.PAGE) pageControls.toolbarScroll.startTouch(sessionController.current().scrollY);
             }
-            if (revealBar.onTouch(event, view.getHeight() / 2f, pageControls.barHidden) && view == browser) {
+            if (view != browser || screen != Screen.PAGE) return false;
+            if (revealBar.onTouch(event, view.getHeight(), pageControls.barHidden)) {
                 pageControls.revealBarForTouch();
             }
             return false;
@@ -1035,6 +1035,7 @@ public final class BrowserActivity extends ComponentActivity {
                         && sidebarController.sidebarPresentation == WorkspaceSidebar.Presentation.HIDDEN) {
                     sidebarController.setSidebarPresentation(WorkspaceSidebar.Presentation.FLOATING);
                 }
+                pageControls.revealBarForTouch();
                 address.requestFocus();
                 address.selectAll();
                 getSystemService(InputMethodManager.class).showSoftInput(address, 0);

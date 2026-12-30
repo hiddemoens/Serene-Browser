@@ -68,31 +68,6 @@ public class PageChromeTest {
         assertEquals(TabDrop.AFTER, TabDrop.at(300, 24, 320, 48, false));
     }
 
-    @Test public void searchBubbleHidesAfterScrollingDown() {
-        var scroll = new ToolbarScroll();
-        scroll.reset(300);
-        assertFalse(scroll.shouldHide(303, 2, 8));
-        assertTrue(scroll.shouldHide(304, 2, 8));
-        scroll.reset(450);
-        assertFalse(scroll.shouldHide(445, 2, 8));
-        assertFalse(scroll.shouldHide(448, 2, 8));
-        assertTrue(scroll.shouldHide(449, 2, 8));
-        assertFalse(scroll.shouldHide(0, 2, 8));
-    }
-
-    @Test public void summonedBubbleStaysVisibleUntilNextTouch() {
-        var scroll = new ToolbarScroll();
-        scroll.startTouch(300);
-        scroll.holdVisibleUntilNextTouch();
-        assertFalse(scroll.shouldHide(500, 1, 8));
-        scroll.reset(500);
-        assertFalse(scroll.shouldHide(600, 1, 8));
-
-        scroll.startTouch(600);
-        assertFalse(scroll.shouldHide(604, 1, 8));
-        assertTrue(scroll.shouldHide(608, 1, 8));
-    }
-
     @Test public void systemBarColorUsesPageEdgeAndIgnoresSmallHighlights() {
         Bitmap sample = Bitmap.createBitmap(9, 2, Bitmap.Config.ARGB_8888);
         assertNull(PageView.topEdgeColor(sample));

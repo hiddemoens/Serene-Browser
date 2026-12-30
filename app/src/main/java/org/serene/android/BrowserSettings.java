@@ -364,26 +364,18 @@ final class BrowserSettings {
         boolean tablet = WorkspaceSidebar.widthDp(config.screenWidthDp,
                 config.smallestScreenWidthDp, activity.prefs.mobileView()) > 0;
         rows.section(tablet ? "Tablet mode" : "Phone");
+        var playback = rows.body == null ? null : new GestureTutorial.Playback();
         for (GestureTutorial lesson : GestureTutorial.values()) {
             if (!lesson.available(tablet)) continue;
             rows.add(R.drawable.ic_gesture, lesson.title, lesson.instruction, () -> {
                 LinearLayout card = activity.ui.column();
                 card.setBackground(activity.ui.surface(TILE, 17));
                 card.setPadding(activity.ui.dp(14), activity.ui.dp(14), activity.ui.dp(14), activity.ui.dp(14));
-                TextView title = activity.ui.title(lesson.title, 17);
-                LinearLayout header = activity.ui.row();
-                header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-                card.addView(header);
+                card.addView(activity.ui.title(lesson.title, 17));
                 card.addView(activity.ui.text(lesson.instruction, 14, TEXT));
 
-                GestureTutorial.Sketch sketch = new GestureTutorial.Sketch(activity, lesson, tablet, activity.prefs.choice("toolbar") == 1,
+                GestureTutorial.Sketch sketch = new GestureTutorial.Sketch(activity, playback, lesson, tablet, activity.prefs.toolbarAtTop(tablet),
                         activity.ui.resolve(MUTED), activity.accent(), activity.ui.resolve(PANEL));
-                ImageView play = activity.ui.icon(R.drawable.ic_play, TEXT, "Play " + lesson.title, null);
-                activity.ui.action(play, PANEL, 24, () -> {
-                    play.setVisibility(View.INVISIBLE);
-                    sketch.replay(() -> play.setVisibility(View.VISIBLE));
-                });
-                header.addView(play, activity.square(48));
                 card.addView(sketch, new LinearLayout.LayoutParams(-1, activity.ui.dp(164)));
                 LinearLayout slot = activity.ui.column();
                 slot.addView(card);
@@ -585,7 +577,9 @@ final class BrowserSettings {
                     BrowserPreferences.MOBILE_VIEW, activity.prefs.mobileView());
         }
         rows.choose(R.drawable.ic_layout, "Essentials per row", "columns", "4", "3", "5");
-        if (!tablet || activity.prefs.mobileView()) {
+        if (tablet && !activity.prefs.mobileView()) {
+            rows.choose(R.drawable.ic_toolbar, "Address bar", BrowserPreferences.SIDEBAR_TOOLBAR, "Top", "Bottom");
+        } else {
             rows.choose(R.drawable.ic_toolbar, "Address bar", "toolbar", "Bottom", "Top");
         }
         rows.section("Touch feedback");

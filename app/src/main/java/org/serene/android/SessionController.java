@@ -77,11 +77,6 @@ final class SessionController {
                 tab.scrollY = Math.max(0, y);
             }
         });
-        session.setCompositorScrollDelegate(new GeckoSession.CompositorScrollDelegate() {
-            @Override public void onScrollChanged(GeckoSession session, GeckoSession.ScrollPositionUpdate update) {
-                if (current() == tab) activity.pageControls.updateBarOnScroll(update);
-            }
-        });
         session.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
             @Override public GeckoResult<AllowOrDeny> onLoadRequest(
                     GeckoSession session, LoadRequest request) {
@@ -191,7 +186,6 @@ final class SessionController {
                     if (activity.browser.getSession() != session) activity.show(Screen.PAGE);
                     activity.pageControls.leaveFullscreen();
                     activity.dismissSheet();
-                    activity.pageControls.toolbarScroll.reset(0);
                     activity.pageControls.updatePageBackground();
                 }
                 if (current() == tab) activity.pageControls.updateSearchLoadOutline();

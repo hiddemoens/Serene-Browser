@@ -23,6 +23,23 @@ public class LayoutBackupTest {
     private final Context context = RuntimeEnvironment.getApplication();
     private final BrowserPreferences prefs = new BrowserPreferences(context);
 
+    @Test public void sidebarPositionIsIndependentAndOlderBackupsDefaultToTop() throws Exception {
+        assertTrue(prefs.toolbarAtTop(true));
+        assertFalse(prefs.toolbarAtTop(false));
+        prefs.choose(BrowserPreferences.SIDEBAR_TOOLBAR, 1);
+        prefs.choose("toolbar", 1);
+        byte[] file = LayoutBackup.export(store("sidebar"), prefs, new HardwareShortcuts(), false);
+        prefs.choose(BrowserPreferences.SIDEBAR_TOOLBAR, 0);
+        LayoutBackup.read(new ByteArrayInputStream(file)).applySettings(prefs);
+        assertFalse(prefs.toolbarAtTop(true));
+        assertTrue(prefs.toolbarAtTop(false));
+
+        JSONObject legacy = new JSONObject(new String(file, StandardCharsets.UTF_8));
+        legacy.getJSONObject("settings").remove(BrowserPreferences.SIDEBAR_TOOLBAR);
+        LayoutBackup.read(new ByteArrayInputStream(legacy.toString().getBytes(StandardCharsets.UTF_8))).applySettings(prefs);
+        assertTrue(prefs.toolbarAtTop(true));
+    }
+
     @Test public void replacesLayoutAndSettingsWithoutCarryingBrowsingData() throws Exception {
         WorkspaceStore source = store("source");
         Space space = source.active;

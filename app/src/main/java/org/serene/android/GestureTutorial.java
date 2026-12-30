@@ -1,23 +1,23 @@
 package org.serene.android;
 
-import android.animation.Animator;
-import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PathMeasure;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.view.View;
 
 enum GestureTutorial {
     SPACES("Switch Spaces", "Swipe sideways over your tabs. Swipe left past the last Space for Private browsing.",
             174, 76, 115, 76),
-    HIDE_PILL("Hide the address pill", "Start on the address pill and flick it toward the nearest screen edge.",
+    HIDE_PILL("Hide the address pill", "Flick the address pill toward the nearest screen edge. Scrolling keeps it visible.",
             150, 118, 150, 140),
-    PILL("Bring back the address pill", "Swipe up and back down without lifting your finger. Cover more than half the page height in total within one second.",
-            150, 91, 150, 49),
+    PILL("Bring back the address pill", "Swipe vertically more than two-thirds of the page height within one second. Up and down both count if you keep your finger on the screen.",
+            150, 100, 150, 45),
     REFRESH("Refresh a webpage", "At the top of a webpage, pull down until the address outline fills, then release.",
             151, 44, 151, 94),
     TABS("Move a tab", "Touch and hold a tab until it lifts, then drag it to its new spot.",
@@ -63,12 +63,45 @@ enum GestureTutorial {
         };
     }
 
+    static final class Playback {
+        static final int MOTION_MS = 2200;
+        private final ValueAnimator clock = ValueAnimator.ofFloat(0, 1);
+        private final java.util.ArrayList<Sketch> cards = new java.util.ArrayList<>();
+        private final Rect visible = new Rect();
+
+        Playback() {
+            clock.setDuration(MOTION_MS + 800);
+            clock.setRepeatCount(ValueAnimator.INFINITE);
+            clock.setInterpolator(new android.view.animation.LinearInterpolator());
+            clock.addUpdateListener(frame -> {
+                float time = Math.min(1f, frame.getAnimatedFraction() * frame.getDuration() / MOTION_MS);
+                for (int i = 0; i < cards.size(); i++) {
+                    Sketch card = cards.get(i);
+                    if (card.time != time && card.getLocalVisibleRect(visible)) {
+                        card.time = time;
+                        card.invalidate();
+                    }
+                }
+            });
+        }
+
+        void setVisible(Sketch card, boolean visible) {
+            if (visible && ValueAnimator.areAnimatorsEnabled()) {
+                if (!cards.contains(card)) cards.add(card);
+                if (!clock.isStarted()) clock.start();
+            } else if (cards.remove(card) && cards.isEmpty()) {
+                clock.cancel();
+            }
+        }
+    }
+
     static final class Sketch extends View {
-        private static final int FLICK_MS = 1500;
+        private final Playback playback;
         private final GestureTutorial lesson;
         private final boolean tablet;
         private final boolean topBar;
         private final PageToolbar.RevealFrame pill = new PageToolbar.RevealFrame();
+        private final RectF sidebarFrame = new RectF();
         private final RectF pillFrame = new RectF();
         private final float startX, startY, endX, endY;
         private final int ink;
@@ -79,14 +112,14 @@ enum GestureTutorial {
         private final Path hand;
         private final Path filled = new Path();
         private final PathMeasure measure = new PathMeasure();
-        private ValueAnimator animator;
         private float time;
 
-        Sketch(Context context, GestureTutorial lesson, boolean tablet, boolean topBar, int ink, int accent, int panel) {
+        Sketch(Context context, Playback playback, GestureTutorial lesson, boolean tablet, boolean topBar, int ink, int accent, int panel) {
             super(context);
+            this.playback = playback;
             this.lesson = lesson;
             this.tablet = tablet;
-            this.topBar = topBar || tablet;
+            this.topBar = topBar;
             float offset = tablet ? switch (lesson) {
                 case SPACES, TABS, EDIT_TAB, ADD_ESSENTIAL -> -79;
                 case REFRESH -> 38;
@@ -111,32 +144,13 @@ enum GestureTutorial {
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         }
 
-        void replay(Runnable finished) {
-            if (animator != null) animator.cancel();
-            if (!ValueAnimator.areAnimatorsEnabled()) {
-                time = 1;
-                invalidate();
-                finished.run();
-                return;
-            }
-            animator = ValueAnimator.ofFloat(0, 1);
-            animator.setDuration(lesson == HIDE_PILL ? FLICK_MS : needsHold() ? 2550 : 2200);
-            animator.setInterpolator(new android.view.animation.LinearInterpolator());
-            animator.addUpdateListener(value -> {
-                time = (float) value.getAnimatedValue();
-                invalidate();
-            });
-            animator.addListener(new AnimatorListenerAdapter() {
-                @Override public void onAnimationEnd(Animator animation) {
-                    animator = null;
-                    finished.run();
-                }
-            });
-            animator.start();
+        @Override public void onVisibilityAggregated(boolean visible) {
+            super.onVisibilityAggregated(visible);
+            playback.setVisible(this, visible);
         }
 
         @Override protected void onDetachedFromWindow() {
-            if (animator != null) animator.cancel();
+            playback.setVisible(this, false);
             super.onDetachedFromWindow();
         }
 
@@ -242,9 +256,9 @@ enum GestureTutorial {
                 outline(canvas, 110, top, 190, top + 20, 4, ink);
                 outline(canvas, 110, top + 25, 167, top + 31, 3, ink);
             }
-            // Dismiss on the outward flick. Reveal on the return stroke.
-            float phase = lesson == HIDE_PILL ? 1 - (time - .31f) * FLICK_MS / 440
-                    : (time - .44f) * 2200 / 470;
+            // Halfway back, travel reaches 82.5 units, just over two-thirds of the 122-unit page.
+            float phase = lesson == HIDE_PILL ? 1 - (time - .31f) * Playback.MOTION_MS / 440
+                    : (time - .44f) * Playback.MOTION_MS / 470;
             float t = Math.max(0, Math.min(1, phase));
             pill.update(t, topBar ? -1 : 1);
             float center = topBar ? mix(5, 28, pill.lift) : mix(141, 118, pill.lift);
@@ -276,7 +290,7 @@ enum GestureTutorial {
                 pen.setColor(ink);
                 canvas.drawLine(113, 13, 113, 133, pen);
                 if (lesson != ADD_ESSENTIAL && lesson != REFRESH && lesson != EDIT_TAB) {
-                    outline(canvas, 40, 20, 104, 32, 6, ink);
+                    drawSidebarBar(canvas, 40, 104, 12, 134, ink);
                 }
                 if (lesson == REFRESH || lesson == RESIZE) drawRows(canvas, 40, 46, 64, ink);
                 if (lesson != RESIZE) outline(canvas, pageLeft, 21, pageRight, 123, 5, ink);
@@ -296,6 +310,8 @@ enum GestureTutorial {
                     drawRows(canvas, tabsLeft - 84 * progress, 39, 68, ink);
                     drawRows(canvas, tabsLeft + 84 - 84 * progress, 39, 68, accent);
                     canvas.restore();
+                    canvas.save();
+                    if (tablet && !topBar) canvas.translate(0, -14);
                     float firstDot = tabsLeft + 25;
                     pen.setColor(ink);
                     canvas.drawCircle(firstDot, 121, 2, pen);
@@ -304,12 +320,13 @@ enum GestureTutorial {
                     float stretch = (float) Math.sin(progress * Math.PI);
                     float center = mix(firstDot, firstDot + 18, progress);
                     canvas.drawOval(center - 3 - 4 * stretch, 118 + stretch, center + 3 + 4 * stretch, 124 - stretch, pen);
+                    canvas.restore();
                 }
                 case REFRESH -> {
                     float offset = (topBar && !tablet ? 9 : 0) + 13 * progress * (1 - Jelly.settle(Jelly.smooth((time - .75f) / .22f)));
                     outline(canvas, pageLeft + 5, 29 + offset, pageRight - 13, 52 + offset, 4, ink);
                     outline(canvas, pageLeft + 5, 59 + offset, pageRight - 23, 70 + offset, 3, ink);
-                    if (tablet) outline(canvas, 40, 20, 104, 32, 6, ink);
+                    if (tablet) drawSidebarBar(canvas, 40, 104, 12, 134, ink);
                     else if (topBar) outline(canvas, 112, 17, 188, 31, 7, ink);
                     else outline(canvas, 112, 110, 188, 124, 7, ink);
                     measure.setPath(path, true);
@@ -386,7 +403,7 @@ enum GestureTutorial {
             outline(canvas, left, 68, left + 68, 82, 4, ink);
 
             if (time >= .8f) {
-                if (tablet) outline(canvas, 40, 20, 104, 32, 6, ink);
+                if (tablet) drawSidebarBar(canvas, 40, 104, 12, 134, ink);
                 float menuLeft = tablet ? 129 : left - 3;
                 float menuRight = tablet ? 247 : left + 71;
                 float open = Jelly.settle((time - .8f) / .2f);
@@ -447,10 +464,16 @@ enum GestureTutorial {
             }
         }
 
+        private void drawSidebarBar(Canvas canvas, float left, float right, float top, float bottom, int color) {
+            float y = topBar ? top + 8 : bottom - 20;
+            outline(canvas, left, y, right, y + 12, 6, color);
+        }
+
         private void drawSidebar(Canvas canvas, float progress) {
             if (lesson == SIDEBAR_WIDTH) {
                 float edge = mix(startX, endX, progress);
-                drawRows(canvas, 40, 26, edge - 49, ink);
+                drawSidebarBar(canvas, 40, edge - 9, 12, 134, ink);
+                drawRows(canvas, 40, 42, edge - 49, ink);
                 outline(canvas, edge + 4, 15, 264, 131, 6, ink);
                 drawRows(canvas, edge + 14, 30, 238 - edge, ink);
                 pen.setColor(accent);
@@ -462,12 +485,7 @@ enum GestureTutorial {
                 case DOCK -> progress;
                 default -> 0;
             };
-            float visible = switch (lesson) {
-                case HIDE -> 1 - progress;
-                case REVEAL -> progress;
-                default -> 1;
-            };
-            float left = mix(-49, mix(39, 31, docked), visible);
+            float left = mix(39, 31, docked);
             float top = mix(28, 12, docked);
             float bottom = mix(126, 134, docked);
             float right = left + 80;
@@ -484,16 +502,48 @@ enum GestureTutorial {
 
             canvas.save();
             canvas.clipRect(31, 12, 266, 134);
-            if (visible > 0) {
+            if (lesson == HIDE || lesson == REVEAL) {
+                // Commit the last part of the swipe as the fingers lift.
+                float release = Jelly.settle(Jelly.smooth((time - .74f) / .26f));
+                float motion = .82f * progress + .18f * release;
+                drawLiquidSidebar(canvas, lesson == HIDE ? 1 - motion : motion);
+            } else {
                 pen.setStyle(Paint.Style.FILL);
                 pen.setColor(panel);
                 float radius = mix(8, 2, docked);
                 canvas.drawRoundRect(left, top, right, bottom, radius, radius, pen);
                 pen.setStyle(Paint.Style.STROKE);
                 outline(canvas, left, top, right, bottom, radius, accent);
-                drawRows(canvas, left + 9, top + 14, 62, accent);
+                drawSidebarBar(canvas, left + 9, right - 9, top, bottom, accent);
+                drawRows(canvas, left + 9, top + (topBar ? 28 : 12), 62, accent);
             }
             canvas.restore();
+        }
+
+        private void drawLiquidSidebar(Canvas canvas, float visible) {
+            if (visible <= 0) return;
+            float t = Math.min(1, visible);
+            float diameter = 16;
+            float left = 39 + Jelly.sidebarOffset(t, 8, diameter);
+            canvas.translate(left, 28);
+            canvas.scale(1 + .35f * (visible - t), 1);
+            float center = startY - 28;
+            float radius = Jelly.sidebarBounds(sidebarFrame, 80, 98, center, t, diameter, 8);
+            Jelly.traceSidebar(path, sidebarFrame, radius, center, diameter, 30 - left, t);
+            // Merge the overlapping contours before stroking the tutorial silhouette.
+            path.op(path, Path.Op.UNION);
+            pen.setStyle(Paint.Style.FILL);
+            pen.setColor(panel);
+            canvas.drawPath(path, pen);
+            pen.setStyle(Paint.Style.STROKE);
+            pen.setColor(accent);
+            canvas.drawPath(path, pen);
+            int alpha = Math.round(255 * Jelly.sidebarContentAlpha(t));
+            if (alpha == 0) return;
+            canvas.clipPath(path);
+            int color = Color.argb(alpha, Color.red(accent), Color.green(accent), Color.blue(accent));
+            drawSidebarBar(canvas, 9, 71, 0, 98, color);
+            drawRows(canvas, 9, topBar ? 28 : 12, 62, color);
         }
 
         private void drawRows(Canvas canvas, float left, float top, float width, int color) {

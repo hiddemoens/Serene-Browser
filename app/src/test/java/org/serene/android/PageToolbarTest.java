@@ -168,7 +168,7 @@ public class PageToolbarTest {
         assertFalse(reveal(swipe, MotionEvent.ACTION_MOVE, 500, 10, 600));
     }
 
-    @Test public void scrollHideLeavesNoDrawableBlobInsideStatusBar() {
+    @Test public void pillDismissalLeavesNoDrawableBlobInsideStatusBar() {
         var activity = Robolectric.buildActivity(BrowserActivity.class).get();
         var bar = activity.toolbar = new PageToolbar(activity, true, () -> {});
         bar.layout(0, 60, 360, 116);
@@ -183,7 +183,7 @@ public class PageToolbarTest {
         assertEquals(View.INVISIBLE, bar.getVisibility());
     }
 
-    @Test public void scrollThatHidesBarCannotRevealItAgain() {
+    @Test public void revealRequiresHiddenBarAtTouchStart() {
         var swipe = new PageToolbar.RevealSwipe(RuntimeEnvironment.getApplication());
         assertFalse(reveal(swipe, MotionEvent.ACTION_DOWN, 0, 10, 600, false));
         assertFalse(reveal(swipe, MotionEvent.ACTION_MOVE, 300, 10, 100));
@@ -206,7 +206,7 @@ public class PageToolbarTest {
                 new MotionEvent.PointerProperties[]{pointer}, new MotionEvent.PointerCoords[]{coords},
                 0, 0, 1, 1, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
         try {
-            return swipe.onTouch(event, 400, hidden);
+            return swipe.onTouch(event, 600, hidden);
         } finally {
             event.recycle();
         }

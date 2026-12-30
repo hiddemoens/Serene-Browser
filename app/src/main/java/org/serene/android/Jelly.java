@@ -38,6 +38,55 @@ final class Jelly {
         return t * t * (3f - 2f * t);
     }
 
+    static float sidebarOffset(float t, float inset, float diameter) {
+        float emerge = smooth(t / .28f);
+        float dock = 1f - smooth((t - .89f) / .11f);
+        return -inset * dock - diameter * (1f - emerge);
+    }
+
+    static float sidebarContentAlpha(float t) {
+        return smooth((t - .69f) / .29f);
+    }
+
+    static float sidebarBounds(RectF panel, float w, float h, float fingerY, float t, float d, float corner) {
+        float expand = Jelly.smooth((t - .16f) / .77f);
+        float tall = Jelly.smooth((t - .3f) / .7f);
+        float center = Math.max(d, Math.min(h - d, fingerY));
+        float pull = 4f * expand * (1f - expand);
+        float left = d * .24f * pull * (1f - expand);
+        panel.set(left, (center - d/2) * (1f - tall),
+                left + d + (w - d) * expand, h - (h - center - d/2) * (1f - tall));
+        // Stay almost circular while the bead grows, relaxing only as the panel docks.
+        float round = 1f - Jelly.smooth((t - .52f) / .46f);
+        float cap = .5f * Math.min(panel.width(), panel.height());
+        float resting = Math.min(cap, corner);
+        return resting + (cap - resting) * round;
+    }
+
+    static void traceSidebar(Path liquid, RectF panel, float r, float center, float d, float edge, float t) {
+        float left = panel.left, top = panel.top, bottom = panel.bottom;
+        liquid.rewind();
+        liquid.addRoundRect(panel, r, r, Path.Direction.CW);
+
+        // Add the tether with the same winding. Its shoulders overlap the surface
+        // inside the straight edge, leaving all four corner arcs independent.
+        float neck = 1f - Jelly.smooth((t - .72f) / .27f);
+        if (neck > 0f && edge < left) {
+            float shoulder = Math.min(d * 1.15f, (bottom - top) * .32f) * neck;
+            float anchor = Math.max(top + shoulder, Math.min(bottom - shoulder, center));
+            float waist = shoulder * .5f;
+            float join = (edge + left) * .5f;
+            float inside = left + r;
+            liquid.moveTo(inside, anchor + shoulder);
+            liquid.cubicTo(left, anchor + shoulder, left, anchor + waist, join, anchor + waist);
+            liquid.cubicTo(edge, anchor + waist, edge, anchor + shoulder, edge, anchor + shoulder);
+            liquid.lineTo(edge, anchor - shoulder);
+            liquid.cubicTo(edge, anchor - shoulder, edge, anchor - waist, join, anchor - waist);
+            liquid.cubicTo(left, anchor - waist, left, anchor - shoulder, inside, anchor - shoulder);
+            liquid.close();
+        }
+    }
+
     static float union(float a, float b, float softness) {
         float overlap = Math.max(0f, softness - Math.abs(a - b));
         return Math.min(a, b) - overlap * overlap / (4f * softness);

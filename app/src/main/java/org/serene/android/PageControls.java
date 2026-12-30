@@ -40,7 +40,6 @@ final class PageControls {
     private TextView compactSite;
     private TextView compactOpen;
     boolean barHidden;
-    final ToolbarScroll toolbarScroll = new ToolbarScroll();
     private Tab outlinedTab;
     Tab animatedPageLoad;
     int animatedPageGeneration;
@@ -146,7 +145,6 @@ final class PageControls {
         activity.address.setImeOptions(EditorInfo.IME_ACTION_GO);
         activity.address.setOnFocusChangeListener((view, focused) -> {
             updateToolbar();
-            if (focused) setBarHidden(false, true);
             if (activity.toolbar.getParent() == activity.content && activity.screen == Screen.PAGE && !compactPage()) {
                 animateAddressFocus(focused);
             }
@@ -361,8 +359,6 @@ final class PageControls {
         activity.toolbar.animate().cancel();
         activity.toolbar.setAlpha(1f);
         activity.toolbar.setTranslationY(0);
-        barHidden = false;
-        toolbarScroll.startTouch(activity.sessionController.current() == null ? 0 : activity.sessionController.current().scrollY);
         boolean page = next == Screen.PAGE;
         boolean compact = page && activity.miniBrowser != null;
         if (!compact) reserveCompactToolbar(false, 0);
@@ -371,10 +367,11 @@ final class PageControls {
             parent.removeView(activity.toolbar);
         }
         boolean top = activity.prefs.choice("toolbar") == 1;
+        barHidden = barHidden && page && !inSidebar;
         boolean standalone = page && activity.sessionController.current() != null && activity.sessionController.current().standalone();
         boolean showToolbar = !activity.spaceAccess.spaceLocks.requiresUnlock(activity.currentSpace()) && activity.fullscreenSession == null
                 && !standalone && (page || next == Screen.SPACE);
-        activity.toolbar.setVisibility(!showToolbar ? View.GONE : activity.pageActions.findBar == null ? View.VISIBLE
+        activity.toolbar.setVisibility(!showToolbar ? View.GONE : activity.pageActions.findBar == null ? (barHidden ? View.INVISIBLE : View.VISIBLE)
                 : inSidebar ? View.INVISIBLE : View.GONE);
         activity.field.setVisibility(compact ? View.GONE : View.VISIBLE);
         compactControls.setVisibility(compact ? View.VISIBLE : View.GONE);
@@ -566,29 +563,13 @@ final class PageControls {
         }
     }
 
-    void updateBarOnScroll(GeckoSession.ScrollPositionUpdate update) {
-        float offset = Math.max(0, update.scrollY);
-        if (barHidden) {
-            toolbarScroll.reset(offset);
-            return;
-        }
-        if (activity.screen != Screen.PAGE || activity.fullscreenSession != null || activity.pageActions.findBar != null || activity.address.hasFocus()
-                || update.source != GeckoSession.ScrollPositionUpdate.SOURCE_USER_INTERACTION) {
-            toolbarScroll.reset(offset);
-            return;
-        }
-        if (toolbarScroll.shouldHide(offset, update.zoom, activity.ui.dp(2 * BrowserActivity.SEARCH_FIELD_HEIGHT))) {
-            setBarHidden(true, true);
-        }
-    }
-
     private void dismissBar() {
         if (activity.screen != Screen.PAGE || activity.fullscreenSession != null || activity.pageActions.findBar != null || barHidden) return;
         activity.hideKeyboard();
-        setBarHidden(true, true);
+        setBarHidden(true);
     }
 
-    void setBarHidden(boolean hidden, boolean animate) {
+    private void setBarHidden(boolean hidden) {
         if (activity.screen != Screen.PAGE || activity.toolbar.getParent() == activity.sidebarAddress
                 || activity.fullscreenSession != null || activity.pageActions.findBar != null || activity.sessionController.current().standalone()
                 || hidden == barHidden) return;
@@ -604,7 +585,7 @@ final class PageControls {
             updateSearchLoadOutline();
         }
         if (compactPage()) layoutPageBar(downloadSpace);
-        if (animate && ValueAnimator.areAnimatorsEnabled()) {
+        if (ValueAnimator.areAnimatorsEnabled()) {
             animateReveal(bar, offscreen, hidden);
         } else {
             resetReveal();
@@ -652,8 +633,7 @@ final class PageControls {
 
     void revealBarForTouch() {
         if (!barHidden) return;
-        setBarHidden(false, true);
-        if (!barHidden) toolbarScroll.holdVisibleUntilNextTouch();
+        setBarHidden(false);
     }
 
     boolean showToolbarForRefresh(double pullDistance) {

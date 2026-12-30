@@ -81,8 +81,6 @@ final class SplitController {
         activity.pageControls.updateSearchLoadOutline();
         if (activity.screen == Screen.PAGE && wasStandalone != tab.standalone()) activity.pageControls.positionBar(Screen.PAGE);
         activity.pageControls.updateToolbar();
-        activity.pageControls.toolbarScroll.startTouch(tab.scrollY);
-        activity.pageControls.setBarHidden(false, false);
         activity.pageControls.updatePageBackground();
         activity.pageControls.scheduleSiteColor();
     }

@@ -361,7 +361,7 @@ final class PageToolbar extends LinearLayout {
             slop = ViewConfiguration.get(context).getScaledTouchSlop();
         }
 
-        boolean onTouch(MotionEvent event, float requiredDistance, boolean hidden) {
+        boolean onTouch(MotionEvent event, int pageHeight, boolean hidden) {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN -> {
                     tracking = hidden && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER;
@@ -380,7 +380,7 @@ final class PageToolbar extends LinearLayout {
                     }
                     addSample(event.getX(), event.getY());
                     float distance = completedDistance + Math.abs(tipY - turnY);
-                    boolean reveal = distance > requiredDistance
+                    boolean reveal = pageHeight > 0 && distance > pageHeight * (2f / 3f)
                             && distance > 1.5f * (maxX - minX);
                     if (reveal || event.getActionMasked() == MotionEvent.ACTION_UP) tracking = false;
                     return reveal;
