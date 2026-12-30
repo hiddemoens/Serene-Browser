@@ -87,9 +87,11 @@ public final class BrowserActivity extends ComponentActivity {
     static GeckoRuntime runtime;
     ReaderView readerView;
 
+    Runnable screenBackAction;
+
     enum Screen {
         PAGE, SPACE, SETTINGS, GESTURES, GESTURE_TUTORIALS, APPEARANCE, BROWSING, SEARCH_SHORTCUTS, SEARCH_SHORTCUT, HARDWARE_SHORTCUTS,
-        PRIVACY, PAYMENT_CARDS, SITES, SYNC, SPACES, SPACE_SETTINGS, ROUTING, ROUTING_RULE, APP_LINK_CHOICES,
+        PRIVACY, AD_BLOCKING, PAYMENT_CARDS, SITES, SYNC, SPACES, SPACE_SETTINGS, ROUTING, ROUTING_RULE, APP_LINK_CHOICES,
         CONTAINERS, CONTAINER_SETTINGS, LAYOUT_BACKUP, BOOKMARKS, HISTORY, RECENTLY_CLOSED, PASSWORDS, DOWNLOADS,
         INTEGRATIONS, LIVE_FOLDER_SETTINGS
     }
@@ -359,6 +361,10 @@ public final class BrowserActivity extends ComponentActivity {
         if (workspaceSidebar.getVisibility() == View.VISIBLE || sidebarController.workspaceSidebarWidth() > 0) sidebarController.updateWorkspaceSidebar();
         pageControls.sizePageBar();
         pageControls.scheduleSiteColor();
+    }
+
+    AdBlocking adBlocking() {
+        return ((SereneApplication) getApplication()).adBlocking();
     }
 
     Space currentSpace() {
@@ -681,6 +687,7 @@ public final class BrowserActivity extends ComponentActivity {
         if (screen == Screen.SPACE) essentialTiles.leaveWorkspace(next);
         else if (next != Screen.SPACE || screen != Screen.PAGE) essentialTiles.clearWorkspaceTiles();
         screen = next;
+        screenBackAction = null;
         if (next == Screen.PAGE && sessionController.current() != null) {
             routingBridge.refresh(sessionController.current());
         }
@@ -715,7 +722,7 @@ public final class BrowserActivity extends ComponentActivity {
             case PAGE, SPACE -> { }
             case SETTINGS -> browserSettings.renderSettings();
             case GESTURES, GESTURE_TUTORIALS -> browserSettings.settingsRows(next, null);
-            case APPEARANCE, BROWSING, SEARCH_SHORTCUTS, HARDWARE_SHORTCUTS, PRIVACY, SITES,
+            case APPEARANCE, BROWSING, SEARCH_SHORTCUTS, HARDWARE_SHORTCUTS, PRIVACY, AD_BLOCKING, SITES,
                     INTEGRATIONS, SYNC, SPACES, ROUTING, CONTAINERS, LAYOUT_BACKUP, PAYMENT_CARDS ->
                     browserSettings.settingsRows(next, null);
             case SPACE_SETTINGS -> browserSettings.renderSpaceDetails(browserSettings.settingsSpace,

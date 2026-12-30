@@ -29,3 +29,8 @@ Existing synced GitHub icon selections use the generic Ionicons code glyph.
 
 Grain, sand, denim and tweed texture tiles from Zen Browser 1.27.1b, distributed under MPL 2.0. Serene ships unmodified copies of grain-bg.png, sand-bg.png, denim-bg.png and tweed-bg.png under local resource names.
 [Zen texture source](https://github.com/zen-browser/desktop/tree/1.27.1b/src/zen/images) · [Zen license](https://github.com/zen-browser/desktop/blob/1.27.1b/LICENSE)
+
+uBlock Origin 1.78.2 by Raymond Hill and contributors (GPL 3.0 or later).
+Serene adapts the bundled extension to read ad blocking settings from the browser.
+[Upstream source and build instructions](https://github.com/gorhill/uBlock/tree/1.78.2) · [GPL 3.0](https://www.gnu.org/licenses/gpl-3.0.html)
+The adapted extension and its license are in app/src/main/assets/ublock-origin in the Serene source linked above.

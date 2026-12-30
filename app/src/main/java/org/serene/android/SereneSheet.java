@@ -189,6 +189,20 @@ final class SereneSheet extends SerenePanel {
         return currentMenu;
     }
 
+    void section(String text) {
+        TextView heading = ui.title(text, 14);
+        heading.setTextColor(accent);
+        heading.setPadding(ui.dp(10), ui.dp(12), 0, ui.dp(3));
+        androidx.core.view.ViewCompat.setAccessibilityHeading(heading, true);
+        currentMenu.addView(heading);
+    }
+
+    void submenuWithSummary(int icon, String title, String summary, Runnable populate) {
+        addRow(icon, title, true, 0f, () -> {
+            if (menuAnimation == null) openSubmenu(title, populate);
+        }, summary);
+    }
+
     void message(String text) {
         TextView message = ui.text(text, 15, MUTED);
         message.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(12));
@@ -245,13 +259,29 @@ final class SereneSheet extends SerenePanel {
     }
 
     private LinearLayout addRow(int icon, String title, boolean enabled, float iconRotation, Runnable select) {
+        return addRow(icon, title, enabled, iconRotation, select, null);
+    }
+
+    private LinearLayout addRow(int icon, String title, boolean enabled, float iconRotation,
+                                Runnable select, String summary) {
         LinearLayout row = ui.row();
         row.setMinimumHeight(ui.dp(49));
         row.setPadding(0, ui.dp(6), ui.dp(10), ui.dp(6));
         View rowIcon = ui.icon(icon, accent, null, null);
         row.addView(rowIcon, ui.dp(42), ui.dp(32));
-        row.addView(ui.text(title, 16, TEXT), new LinearLayout.LayoutParams(0, -2, 1));
-        row.setContentDescription(title);
+        TextView label = ui.text(title, 16, TEXT);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -2, 1);
+        if (summary == null) {
+            row.addView(label, size);
+            row.setContentDescription(title);
+        } else {
+            LinearLayout labels = ui.column();
+            labels.addView(label);
+            labels.addView(ui.text(summary, 13, MUTED));
+            row.addView(labels, size);
+            row.addView(ui.icon(R.drawable.ic_next, MUTED, null, null), ui.dp(20), ui.dp(20));
+            row.setContentDescription(title + ", " + summary);
+        }
         ui.action(row, Color.TRANSPARENT, 14, iconRotation == 0f ? select : () -> {
             row.setClickable(false);
             rowIcon.animate().rotationBy(iconRotation).setDuration(180).withEndAction(() -> {

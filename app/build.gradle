@@ -65,6 +65,11 @@ android {
         }
     }
 
+    androidResources {
+        // Keep WebExtension _locales directories while retaining the other AAPT exclusions.
+        ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+    }
+
     testOptions.unitTests.includeAndroidResources = true
     buildFeatures.buildConfig = true
 

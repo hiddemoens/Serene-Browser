@@ -52,12 +52,16 @@ class MozillaSync private constructor(private val context: Context) {
     data class Page(val title: String, val url: String, val device: String)
     data class LibraryItem(val guid: String, val title: String, val url: String, val folder: String,
                            val mobileId: String? = null)
-    data class Target(val id: String, val name: String)
     data class SavedLogin(val id: String, val origin: String, val username: String, val realm: String?)
 
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val prefs = context.getSharedPreferences("mozilla", Context.MODE_PRIVATE)
+    init {
+        // Remove the obsolete incoming tab cache on upgrade.
+        if (prefs.contains("received")) prefs.edit().remove("received").apply()
+    }
+
     private val library = SyncLibrary(context, prefs)
     private val deviceName = context.getString(R.string.browser_name) + " on " + Build.MODEL
     private var account: FxaClient? = null
@@ -71,11 +75,7 @@ class MozillaSync private constructor(private val context: Context) {
 
     @Volatile var busy = false
         private set
-    @Volatile var pages: List<Page> = loadPages("remote")
-        private set
-    @Volatile var received: List<Page> = loadPages("received")
-        private set
-    @Volatile var targets: List<Target> = emptyList()
+    @Volatile var pages: List<Page> = loadRemotePages()
         private set
     @Volatile var desktopRecords: String? = null
         private set
@@ -524,7 +524,7 @@ class MozillaSync private constructor(private val context: Context) {
             else FxaClient(FxaConfig(FxaServer.Release, CLIENT_ID, REDIRECT))
         try {
             client.processEvent(FxaEvent.Initialize(DeviceConfig(deviceName, DeviceType.MOBILE,
-                listOf(DeviceCapability.SEND_TAB))))
+                emptyList())))
             account = client
             return client
         } catch (failure: Exception) {
@@ -581,22 +581,17 @@ class MozillaSync private constructor(private val context: Context) {
         check(prefs.edit().putString("account", protect(client.toJSONString())).commit())
     }
 
-    private fun loadPages(name: String): List<Page> {
-        val array = runCatching { JSONArray(prefs.getString(name, "[]")) }.getOrNull() ?: return emptyList()
+    private fun loadRemotePages(): List<Page> {
+        val array = runCatching { JSONArray(prefs.getString("remote", "[]")) }.getOrNull() ?: return emptyList()
         return (0 until array.length()).mapNotNull { i ->
             array.optJSONArray(i)?.let { Page(it.optString(0), it.optString(1), it.optString(2)) }
         }
     }
 
-    private fun savePages(name: String, list: List<Page>) {
+    private fun saveRemotePages(list: List<Page>) {
         val array = JSONArray()
         for (page in list) array.put(JSONArray().put(page.title).put(page.url).put(page.device))
-        prefs.edit().putString(name, array.toString()).apply()
-    }
-
-    fun dismiss(page: Page) {
-        received = received - page
-        savePages("received", received)
+        prefs.edit().putString("remote", array.toString()).apply()
     }
 
     val desktopUid get() = if (connected) prefs.getString("uid", null) else null
@@ -642,7 +637,6 @@ class MozillaSync private constructor(private val context: Context) {
             "Spaces sync failed. Retry after desktop Zen has synced."
         }
         prefs.edit().putString("spacesStatus", desktopStatus).apply()
-        if (!spacesOnly) refreshDevices(client)
         saveAccount(client)
         if (failures.isNotEmpty()) throw SyncFailure("Could not sync ${failures.joinToString()}. Tap Sync now to retry.")
     }
@@ -722,38 +716,9 @@ class MozillaSync private constructor(private val context: Context) {
             }
         }
         pages = remote
-        savePages("remote", pages)
+        saveRemotePages(pages)
         prefs.edit().putLong("lastSync", now).apply()
         return failures
-    }
-
-    private fun refreshDevices(client: FxaClient) {
-        try {
-            val arrivals = client.pollDeviceCommands().filterIsInstance<IncomingDeviceCommand.TabReceived>()
-                .mapNotNull { cmd ->
-                    val entry = cmd.payload.entries.lastOrNull() ?: return@mapNotNull null
-                    if (entry.isPrivate) return@mapNotNull null
-                    Page(entry.title, entry.url, cmd.sender?.displayName ?: "Another device")
-                }
-            if (arrivals.isNotEmpty()) {
-                received = (arrivals + received).distinct()
-                savePages("received", received)
-            }
-        } catch (_: FxaException) {
-            // Device commands can be unavailable while regular Sync still succeeds.
-        }
-        targets = try {
-            client.getDevices(true).filter {
-                !it.isCurrentDevice && DeviceCapability.SEND_TAB in it.capabilities
-            }.map { Target(it.id, it.displayName) }
-        } catch (_: FxaException) { emptyList() }
-    }
-
-    fun send(id: String, title: String, url: String, done: Consumer<String?>) = run(done) {
-        check(connected)
-        val client = client()
-        client.sendSingleTab(id, title, url)
-        saveAccount(client)
     }
 
     fun disconnect(done: Consumer<String?>) = run(done) {
@@ -777,9 +742,7 @@ class MozillaSync private constructor(private val context: Context) {
             desktopRecords = null
             desktopAccount = null
             desktopStatus = "Enable Spaces sync on desktop Zen"
-            received = emptyList()
             pages = emptyList()
-            targets = emptyList()
         }
     }
 }

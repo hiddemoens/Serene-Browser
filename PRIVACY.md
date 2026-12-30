@@ -10,6 +10,10 @@ Serene Browser stores settings, Spaces, Containers, tabs, bookmarks, browsing hi
 
 The maintainer does not receive your browsing history, search queries, cookies or website credentials through the app. Serene Browser does not include project-operated advertising or analytics.
 
+## Ad blocking
+
+Serene Browser uses uBlock Origin to filter requests and hide ad elements on your device. uBlock Origin can fetch updated filter lists from their publishers. Sites you explicitly pause are saved on this device and apply across Spaces. In Private Space, Serene Browser asks before saving an exception. You can remove exceptions under **Settings → Privacy and security → Ad blocking**.
+
 ## Mozilla Sync and passkeys
 
 You can browse without an account. If you connect a Mozilla account, Serene Browser uses Mozilla’s sign-in and Sync services. Sync can exchange open tabs and Zen Spaces, including settings for Containers, pinned tabs, Essentials and custom icons. Bookmarks, history, passwords and addresses have separate controls. Password and address sync require you to enable them. Website cookies and signed-in sessions stay on the device. Mozilla handles account information and encrypted Sync data under its own notice. [Mozilla Accounts Privacy Notice](https://www.mozilla.org/en-US/privacy/mozilla-accounts/)

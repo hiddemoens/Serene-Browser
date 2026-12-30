@@ -220,26 +220,11 @@ final class TabNavigation {
         }
         if (activity.pageActions.findBar != null) { activity.pageActions.closeFinder(); return; }
         if (activity.address.hasFocus()) { activity.hideKeyboard(); return; }
-        if (activity.screen == activity.browserSettings.settingsSearchDestination) {
-            activity.show(Screen.SETTINGS);
+        if (activity.screenBackAction != null) {
+            activity.screenBackAction.run();
             return;
         }
         switch (activity.screen) {
-            case GESTURE_TUTORIALS -> activity.show(Screen.GESTURES);
-            case GESTURES, SYNC, SPACES, CONTAINERS, APPEARANCE, BROWSING, PRIVACY, SITES, INTEGRATIONS,
-                    LAYOUT_BACKUP -> activity.show(Screen.SETTINGS);
-            case ROUTING, SPACE_SETTINGS -> activity.show(Screen.SPACES);
-            case APP_LINK_CHOICES -> activity.show(Screen.SPACE_SETTINGS);
-            case ROUTING_RULE -> activity.show(Screen.ROUTING);
-            case CONTAINER_SETTINGS -> activity.show(Screen.CONTAINERS);
-            case PAYMENT_CARDS -> activity.show(Screen.PRIVACY);
-            case SEARCH_SHORTCUTS, HARDWARE_SHORTCUTS -> activity.show(Screen.BROWSING);
-            case SEARCH_SHORTCUT -> activity.show(Screen.SEARCH_SHORTCUTS);
-            case SETTINGS -> activity.browserSettings.settingsBack(activity.browserSettings.returnFromSettings);
-            case RECENTLY_CLOSED -> activity.show(Screen.HISTORY);
-            case HISTORY, BOOKMARKS, PASSWORDS -> activity.show(activity.libraryScreen.libraryBack);
-            case DOWNLOADS -> activity.show(activity.downloadControls.downloadsBack());
-            case LIVE_FOLDER_SETTINGS -> activity.show(activity.workspaceFolders.liveFolderPage.back());
             case SPACE -> {
                 if (activity.privateSpace != null) {
                     activity.ui.haptics.play(activity.root);

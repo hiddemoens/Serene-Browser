@@ -9,6 +9,8 @@ import android.net.Uri;
 import android.view.View;
 import android.widget.LinearLayout;
 
+import androidx.core.view.ViewCompat;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -31,8 +33,9 @@ final class TabMenu {
         View icon = regular ? activity.siteIcon(tab.url, tab.title, 23, null) : activity.ui.icon(R.drawable.ic_private, activity.accent(), null, null);
         String host = Uri.parse(tab.url).getHost();
         SereneSheet menu = activity.newSheet(icon, host == null ? "New tab" : host, !regular);
+        TabSplit split = regular ? activity.sessionController.splitFor(tab) : null;
+        Runnable tabActions = null;
         if (regular) {
-            TabSplit split = activity.sessionController.splitFor(tab);
             if (!fromDrag) {
                 boolean saved = activity.store.bookmarks.stream().anyMatch(item -> item.matches(tab.url, tab.containerId));
                 menu.tile(saved ? R.drawable.ic_bookmark_filled : R.drawable.ic_bookmark, saved ? "Remove bookmark" : "Bookmark",
@@ -73,40 +76,11 @@ final class TabMenu {
                 menu.tile(R.drawable.ic_layout, "Essentials", "Add to Essentials", true,
                         () -> saveShortcut(tab, true));
             }
-            if (savedEssential == null) {
-                Shortcut savedTab = activity.store.savedTab(space,
-                        new Shortcut(tab.id, activity.tabTitle(tab), tab.url, tab.containerId));
-                if (savedTab != null) {
-                    menu.row(R.drawable.ic_refresh, "Reset to saved URL", true,
-                            () -> resetToSavedUrl(space, tab, savedTab));
-                }
-            }
-            if (split == null && activity.splitController.canSplit(tab) && activity.sessionController.tabs().tabs.stream().anyMatch(other -> other != tab && activity.splitController.canSplit(other))) {
-                menu.submenuRow(R.drawable.ic_split_side_by_side, "Split with tab", true,
-                        () -> activity.splitController.addSplitCandidates(menu, tab));
-            } else if (split != null) {
-                menu.row(SplitController.splitIcon(split.stacked()),
-                        split.stacked() ? "Show side by side" : "Show top and bottom", true, 90f, () -> {
-                            TabSplit activeSplit = activity.sessionController.splitFor(tab);
-                            if (activeSplit == null || !activeSplit.id().equals(split.id())) return;
-                            activity.splitController.replaceSplit(activeSplit, activeSplit.orient(activeSplit.stacked() ? "vsep" : "hsep"));
-                            activity.tabNavigation.select(tab);
-                            activity.saveAndRefresh();
-                        });
-                menu.row(R.drawable.ic_close, "Separate tabs", true, () -> {
-                    activity.currentSpace().splits.remove(split);
-                    activity.tabNavigation.select(tab);
-                    activity.saveAndRefresh();
-                });
-            }
-            if (!tab.hasTile(activity.store.essentialsFor(tab.containerId))) {
-                menu.submenuRow(R.drawable.ic_space, "Move to Space", web && activity.store.spaces.size() > 1,
-                        () -> addMoveDestinations(menu, tab));
-            }
-            menu.row(R.drawable.ic_close, "Unload tab", web && tab.session.isOpen(),
-                    () -> confirmUnload(activity.store.active, tab));
+            tabActions = () -> addTabActions(menu, tab, space, split, savedEssential, page);
+            if (!page) tabActions.run();
         }
         if (page) {
+            menu.section("Page tools");
             if (web) {
                 ExternalAppLink appLink = ExternalAppLink.parse(tab.url);
                 if (appLink != null && appLink.webApp(activity) != null) {
@@ -124,25 +98,17 @@ final class TabMenu {
                 } else menu.rowKeepingOpen(R.drawable.ic_globe, "Translate page", true, () -> activity.pageActions.translatePage(menu, tab));
             }
             menu.row(R.drawable.ic_search, "Find in page", true, () -> activity.pageActions.openFinder(tab.session));
-            menu.rowKeepingOpen(R.drawable.ic_lock, "Site permissions", web,
-                    () -> activity.pageActions.showSitePermissions(menu, tab));
+            if (regular || web) menu.section("Manage");
+            if (web) menu.submenuWithSummary(R.drawable.ic_shield, "Site controls",
+                    "Ad blocking, permissions, desktop site",
+                    () -> addSiteControls(menu, tab, regular));
+            if (regular) menu.submenuWithSummary(R.drawable.ic_tabs, "Tab actions",
+                    "Move, split, unload", tabActions);
             WebsiteApp installable = tab.installableApp;
             if (regular && installable != null && installable.contains(tab.url)) {
                 menu.row(R.drawable.ic_plus, "Install web app", true, () -> {
                     if (!installable.pin(activity)) activity.toast("Home screen installation is unavailable");
                 });
-            }
-            LinearLayout desktop = menu.row(R.drawable.ic_laptop, "Desktop site", true, () -> {
-                tab.desktop = !tab.desktop;
-                activity.prefs.applySession(tab.session, tab.desktop);
-                tab.session.reload();
-            });
-            desktop.addView(activity.browserSettings.switchIndicator(tab.desktop));
-            desktop.setContentDescription("Desktop site, " + (tab.desktop ? "on" : "off"));
-            if (regular) {
-                menu.submenuRow(R.drawable.ic_container, "Open page in Container", web,
-                        () -> addContainerDestinations(menu, tab.url));
-                menu.submenuRow(R.drawable.ic_send, "Send to device", web, () -> activity.syncScreen.addSendTargets(menu, tab));
             }
             menu.navigation(R.drawable.ic_back, "Back", tab.canGoBack, tab.session::goBack);
             menu.navigation(R.drawable.ic_forward, "Forward", tab.canGoForward, tab.session::goForward);
@@ -151,6 +117,83 @@ final class TabMenu {
                     () -> activity.pageActions.shareLink(tab.url, "Share page"));
         }
         menu.show();
+    }
+
+    private void addTabActions(SereneSheet menu, Tab tab, Space space, TabSplit split, Shortcut savedEssential, boolean page) {
+        boolean web = isWebUrl(tab.url);
+        if (savedEssential == null) {
+            Shortcut savedTab = activity.store.savedTab(space,
+                    new Shortcut(tab.id, activity.tabTitle(tab), tab.url, tab.containerId));
+            if (savedTab != null) {
+                menu.row(R.drawable.ic_refresh, "Reset to saved URL", true,
+                        () -> resetToSavedUrl(space, tab, savedTab));
+            }
+        }
+        if (split == null && activity.splitController.canSplit(tab) && activity.sessionController.tabs().tabs.stream().anyMatch(other -> other != tab && activity.splitController.canSplit(other))) {
+            menu.submenuRow(R.drawable.ic_split_side_by_side, "Split with tab", true,
+                    () -> activity.splitController.addSplitCandidates(menu, tab));
+        } else if (split != null) {
+            menu.row(SplitController.splitIcon(split.stacked()),
+                    split.stacked() ? "Show side by side" : "Show top and bottom", true, 90f, () -> {
+                        TabSplit activeSplit = activity.sessionController.splitFor(tab);
+                        if (activeSplit == null || !activeSplit.id().equals(split.id())) return;
+                        activity.splitController.replaceSplit(activeSplit, activeSplit.orient(activeSplit.stacked() ? "vsep" : "hsep"));
+                        activity.tabNavigation.select(tab);
+                        activity.saveAndRefresh();
+                    });
+            menu.row(R.drawable.ic_close, "Separate tabs", true, () -> {
+                activity.currentSpace().splits.remove(split);
+                activity.tabNavigation.select(tab);
+                activity.saveAndRefresh();
+            });
+        }
+        if (!tab.hasTile(activity.store.essentialsFor(tab.containerId))) {
+            menu.submenuRow(R.drawable.ic_space, "Move to Space", web && activity.store.spaces.size() > 1,
+                    () -> addMoveDestinations(menu, tab));
+        }
+        if (page) {
+            menu.submenuRow(R.drawable.ic_container, "Open page in Container", web,
+                    () -> addContainerDestinations(menu, tab.url));
+        }
+        menu.row(R.drawable.ic_close, "Unload tab", web && tab.session.isOpen(),
+                () -> confirmUnload(activity.store.active, tab));
+    }
+
+    private void addSiteControls(SereneSheet menu, Tab tab, boolean regular) {
+        addAdBlockingActions(menu, tab, regular);
+        menu.rowKeepingOpen(R.drawable.ic_lock, "Site permissions", true,
+                () -> activity.pageActions.showSitePermissions(menu, tab));
+        LinearLayout desktop = menu.row(R.drawable.ic_laptop, "Desktop site", true, () -> {
+            tab.desktop = !tab.desktop;
+            activity.prefs.applySession(tab.session, tab.desktop);
+            tab.session.reload();
+        });
+        desktop.addView(activity.browserSettings.switchIndicator(tab.desktop));
+        desktop.setContentDescription("Desktop site, " + (tab.desktop ? "on" : "off"));
+    }
+
+    private void addAdBlockingActions(SereneSheet menu, Tab tab, boolean regular) {
+        String host = AdBlocking.host(tab.url);
+        if (host == null) return;
+        AdBlocking blocking = activity.adBlocking();
+        boolean enabled = blocking.enabled();
+        LinearLayout global = menu.row(R.drawable.ic_shield, "Block ads globally", true,
+                () -> blocking.setEnabled(!enabled, tab::reloadIfOpen));
+        global.addView(activity.browserSettings.switchIndicator(enabled));
+        ViewCompat.setStateDescription(global, enabled ? "On" : "Off");
+
+        boolean paused = blocking.pausedHosts().contains(host);
+        LinearLayout site = menu.row(R.drawable.ic_shield, "Pause on this site", enabled, () -> {
+            Runnable change = () -> blocking.setPaused(host, !paused, () -> {
+                if (host.equals(AdBlocking.host(tab.url))) tab.reloadIfOpen();
+            });
+            if (regular) change.run();
+            else activity.popup(R.drawable.ic_shield, paused ? "Resume ad blocking?" : "Pause ad blocking?")
+                    .setMessage("Save this change for " + host + " across all Spaces on this device?")
+                    .cancelButton("Cancel").confirm(paused ? "Resume" : "Save and pause", false, change).show();
+        });
+        site.addView(activity.browserSettings.switchIndicator(paused));
+        ViewCompat.setStateDescription(site, paused ? "On" : "Off");
     }
 
     private void addEssentialActions(SereneSheet menu, Tab tab, Space space, ArrayList<Shortcut> essentials,

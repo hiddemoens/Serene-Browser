@@ -18,8 +18,12 @@ class SereneApplication : Application() {
     var websitePushAvailable: Boolean = false
         private set
 
+    @get:JvmName("adBlocking")
+    internal val adBlocking by lazy { AdBlocking(this) }
+
     private val browserRuntime = lazy(LazyThreadSafetyMode.NONE) {
         GeckoRuntime.create(this).also {
+            adBlocking.install(it)
             it.setWebNotificationDelegate(WebsiteNotifications(this))
             it.webPushController.setDelegate(websitePush?.takeIf { push -> push.isEnabled })
         }

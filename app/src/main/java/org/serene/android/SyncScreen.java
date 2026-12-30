@@ -1,7 +1,6 @@
 package org.serene.android;
 
 import static org.serene.android.SereneChrome.*;
-import static org.serene.android.WebLinks.*;
 import static org.serene.android.WorkspaceStore.*;
 
 import org.serene.android.BrowserActivity.Screen;
@@ -123,15 +122,6 @@ final class SyncScreen {
                         () -> activity.switchSpace(space), activity.ui.icon(R.drawable.ic_next, MUTED, null, null)));
             }
         }
-        if (!activity.sync.getReceived().isEmpty()) rows.section("Sent to this device");
-        for (MozillaSync.Page page : activity.sync.getReceived()) {
-            if (isWebUrl(page.getUrl())) body.addView(activity.browserSettings.settingRow(R.drawable.ic_laptop, page.getTitle(), page.getDevice(),
-                    () -> {
-                        activity.sync.dismiss(page);
-                        activity.tabMenu.openShortcut(new Shortcut(page.getTitle(), page.getUrl(), activity.store.active.containerId));
-                    }));
-        }
-
     }
 
     private void startSignIn() {
@@ -280,18 +270,5 @@ final class SyncScreen {
         }
         if (error != null) activity.toast(error);
         if (activity.screen == Screen.SYNC) activity.show(activity.screen);
-    }
-
-    void addSendTargets(SereneSheet menu, Tab tab) {
-        var devices = activity.sync.getTargets();
-        if (devices.isEmpty()) {
-            menu.message(activity.sync.getConnected() ? "No synced devices found." : "Connect Mozilla Sync to send tabs.");
-            menu.row(R.drawable.ic_sync, "Open Sync settings", true, activity.browserSettings::openSync);
-            return;
-        }
-        for (var device : devices) {
-            menu.row(R.drawable.ic_send, device.getName(), true, () -> activity.sync.send(device.getId(),
-                    activity.tabTitle(tab), tab.url, error -> activity.toast(error == null ? "Tab sent" : error)));
-        }
     }
 }

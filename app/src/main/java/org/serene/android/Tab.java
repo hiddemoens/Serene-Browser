@@ -36,6 +36,10 @@ final class Tab {
         return launchedApp != null && launchedApp.contains(url);
     }
 
+    void reloadIfOpen() {
+        if (session.isOpen()) session.reload();
+    }
+
     Tab(GeckoSession session, String containerId, String url) {
         this.session = session;
         this.containerId = containerId;

@@ -64,12 +64,6 @@ final class BrowserSettings {
         activity.show(Screen.SETTINGS);
     }
 
-    void openSync() {
-        returnFromSettings = activity.screen;
-        activity.hideKeyboard();
-        activity.show(Screen.SYNC);
-    }
-
     private void chooseHaptics() {
         BrowserHaptics haptics = activity.ui.haptics;
         SereneDialog dialog = activity.popup(R.drawable.ic_sliders, "Haptics");
@@ -160,7 +154,7 @@ final class BrowserSettings {
             }
             if (index.isEmpty()) {
                 mainSettings(new SettingsRows(Screen.SETTINGS, "Settings", null, index));
-                for (Screen page : List.of(Screen.GESTURES, Screen.GESTURE_TUTORIALS, Screen.APPEARANCE, Screen.BROWSING, Screen.PRIVACY, Screen.SITES,
+                for (Screen page : List.of(Screen.GESTURES, Screen.GESTURE_TUTORIALS, Screen.APPEARANCE, Screen.BROWSING, Screen.PRIVACY, Screen.AD_BLOCKING, Screen.SITES,
                         Screen.INTEGRATIONS, Screen.SYNC, Screen.SPACES, Screen.ROUTING, Screen.CONTAINERS,
                         Screen.SEARCH_SHORTCUTS, Screen.HARDWARE_SHORTCUTS, Screen.LAYOUT_BACKUP, Screen.PAYMENT_CARDS)) {
                     settingsRows(page, index);
@@ -317,6 +311,7 @@ final class BrowserSettings {
             case APPEARANCE -> "Look and feel";
             case BROWSING -> "Browsing and search";
             case PRIVACY -> "Privacy and security";
+            case AD_BLOCKING -> "Ad blocking";
             case SITES -> "Site settings";
             case INTEGRATIONS -> "Integrations";
             case SYNC -> "Mozilla Sync";
@@ -333,7 +328,7 @@ final class BrowserSettings {
             case GESTURE_TUTORIALS -> Screen.GESTURES;
             case ROUTING -> Screen.SPACES;
             case SEARCH_SHORTCUTS, HARDWARE_SHORTCUTS -> Screen.BROWSING;
-            case PAYMENT_CARDS -> Screen.PRIVACY;
+            case AD_BLOCKING, PAYMENT_CARDS -> Screen.PRIVACY;
             default -> Screen.SETTINGS;
         };
         SettingsRows rows = new SettingsRows(page, title, index == null ? settingsPage(title, parent) : null, index);
@@ -343,6 +338,7 @@ final class BrowserSettings {
             case APPEARANCE -> renderAppearance(rows);
             case BROWSING -> renderBrowsing(rows);
             case PRIVACY -> renderPrivacy(rows);
+            case AD_BLOCKING -> renderAdBlocking(rows);
             case SITES -> renderSites(rows);
             case INTEGRATIONS -> activity.pinPreviews.renderIntegrations(rows);
             case SYNC -> activity.syncScreen.renderSync(rows);
@@ -407,7 +403,7 @@ final class BrowserSettings {
         }
     }
 
-    void settingsBack(Screen parent) {
+    private void settingsBack(Screen parent) {
         if (activity.screen == Screen.SETTINGS && (settingsQueryBeforeReveal != null || !settingsQuery.isEmpty())) {
             activity.hideKeyboard();
             settingsQuery = settingsQueryBeforeReveal == null ? "" : settingsQueryBeforeReveal;
@@ -682,6 +678,8 @@ final class BrowserSettings {
 
     private void renderPrivacy(SettingsRows rows) {
         rows.section("Protection");
+        rows.link(R.drawable.ic_shield, "Ad blocking", "uBlock Origin and site exceptions",
+                () -> activity.show(Screen.AD_BLOCKING));
         rows.chooseWithDescription(R.drawable.ic_shield, "Tracking protection", "tracking",
                 "Standard blocks known trackers while keeping most sites working.\n\n"
                         + "Strict blocks a wider range of trackers. Some site features may stop working.",
@@ -708,6 +706,30 @@ final class BrowserSettings {
             activity.tabNavigation.openTab("https://github.com/hiddemoens/Serene-Browser/blob/main/PRIVACY.md", activity.currentSpace().containerId);
             activity.show(Screen.PAGE);
         });
+    }
+
+    private void renderAdBlocking(SettingsRows rows) {
+        AdBlocking blocking = activity.adBlocking();
+        String description = "Block ads with uBlock Origin in regular and Private Spaces";
+        rows.add(R.drawable.ic_shield, "Block ads", description,
+                () -> settingsSwitch(R.drawable.ic_shield, "Block ads", description,
+                        blocking.enabled(), enabled -> {
+                            Tab tab = activity.sessionController.current();
+                            blocking.setEnabled(enabled, tab == null ? null : tab::reloadIfOpen);
+                        }));
+        rows.section("Paused sites");
+        var hosts = blocking.pausedHosts();
+        if (hosts.isEmpty() && rows.body != null) {
+            rows.body.addView(activity.ui.text("Pause ad blocking from a page’s menu.", 14, MUTED));
+        }
+        for (String host : hosts) {
+            rows.row(R.drawable.ic_globe, host, "Resume ad blocking", () -> {
+                Tab tab = activity.sessionController.current();
+                Runnable reload = tab != null && host.equals(AdBlocking.host(tab.url)) ? tab::reloadIfOpen : null;
+                blocking.setPaused(host, false, reload);
+                activity.show(Screen.AD_BLOCKING);
+            });
+        }
     }
 
     private void renderPaymentCards(SettingsRows rows) {
@@ -1144,7 +1166,9 @@ final class BrowserSettings {
     LinearLayout settingsPage(String title, Screen back) {
         LinearLayout header = activity.ui.row();
         header.setPadding(activity.ui.dp(6), activity.ui.dp(8), activity.ui.dp(16), activity.ui.dp(10));
-        header.addView(activity.ui.icon(R.drawable.ic_back, TEXT, "Back", () -> settingsBack(back)),
+        Runnable goBack = () -> settingsBack(back);
+        activity.screenBackAction = goBack;
+        header.addView(activity.ui.icon(R.drawable.ic_back, TEXT, "Back", goBack),
                 new LinearLayout.LayoutParams(activity.ui.dp(48), activity.ui.dp(52)));
         header.addView(activity.ui.title(title, 26));
         activity.chromePage.addView(header);
