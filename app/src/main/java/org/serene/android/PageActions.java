@@ -152,8 +152,6 @@ final class PageActions {
         activity.dismissSheet();
         activity.hideKeyboard();
         Tab tab = activity.sessionController.createTab(activity.currentSpace(), url, source.containerId);
-        tab.desktop = source.desktop;
-        activity.prefs.applySession(tab.session, tab.desktop);
         tab.session.open(BrowserActivity.runtime);
         presentLinkPreview(source, tab, url);
         tab.session.loadUri(url);

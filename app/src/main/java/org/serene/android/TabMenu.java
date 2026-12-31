@@ -165,6 +165,7 @@ final class TabMenu {
                 () -> activity.pageActions.showSitePermissions(menu, tab));
         LinearLayout desktop = menu.row(R.drawable.ic_laptop, "Desktop site", true, () -> {
             tab.desktop = !tab.desktop;
+            activity.prefs.rememberDesktop(tab.url, tab.session.getSettings().getUsePrivateMode(), tab.desktop);
             activity.prefs.applySession(tab.session, tab.desktop);
             tab.session.reload();
         });

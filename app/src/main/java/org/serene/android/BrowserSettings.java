@@ -497,7 +497,7 @@ final class BrowserSettings {
         activity.prefs.applyRuntime(BrowserActivity.runtime);
         for (SpaceTabs owner : activity.sessionController.sessions.values()) {
             for (Tab tab : owner.tabs) {
-                if (key.equals("desktop")) tab.desktop = activity.prefs.enabled("desktop", false);
+                if (key.equals("desktop")) tab.desktop = activity.prefs.desktopFor(tab.url, tab.session.getSettings().getUsePrivateMode());
                 activity.prefs.applySession(tab.session, tab.desktop);
             }
         }

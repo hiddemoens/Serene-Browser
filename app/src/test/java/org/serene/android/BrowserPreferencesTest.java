@@ -11,6 +11,22 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public class BrowserPreferencesTest {
+    @Test public void desktopChoiceSurvivesRecreationAndStaysScopedToHost() {
+        var context = RuntimeEnvironment.getApplication();
+        var prefs = new BrowserPreferences(context);
+        prefs.rememberDesktop("https://Example.org/news", false, true);
+        var restored = new BrowserPreferences(context);
+        assertTrue(restored.desktopFor("https://example.org/account", false));
+        assertFalse(restored.desktopFor("https://other.example.org", false));
+        assertFalse(restored.desktopFor("https://example.org", true));
+        restored.rememberDesktop("https://example.org", true, false);
+        assertTrue(restored.desktopFor("https://example.org", false));
+        restored.enable("desktop", true);
+        restored.rememberDesktop("https://example.org", false, false);
+        assertFalse(new BrowserPreferences(context).desktopFor("https://example.org", false));
+        assertTrue(restored.desktopFor("https://other.example.org", false));
+    }
+
     @Test public void phonePaletteSurvivesSyncAndRecreation() {
         var context = RuntimeEnvironment.getApplication();
         var prefs = new BrowserPreferences(context);

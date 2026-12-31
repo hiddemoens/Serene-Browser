@@ -170,6 +170,18 @@ final class BrowserPreferences {
                 .setCookieBehaviorPrivateMode(cookieBehavior);
     }
 
+    boolean desktopFor(String url, boolean privateMode) {
+        boolean fallback = enabled("desktop", false);
+        String host = privateMode ? null : AdBlocking.host(url);
+        return host == null ? fallback : enabled("desktop." + host, fallback);
+    }
+
+    void rememberDesktop(String url, boolean privateMode, boolean desktop) {
+        if (privateMode) return;
+        String host = AdBlocking.host(url);
+        if (host != null) enable("desktop." + host, desktop);
+    }
+
     void applySession(GeckoSession session, boolean desktop) {
         GeckoSessionSettings settings = session.getSettings();
         settings.setAllowJavascript(enabled("javascript", true));
