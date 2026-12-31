@@ -307,7 +307,7 @@ final class EssentialTiles {
                     } else if (index == 0) activity.spaceEditor.askName("Rename", item.title(), name -> {
                         if (!list.contains(item)) return;
                         list.set(list.indexOf(item), new Shortcut(item.id(), name, item.url(), item.containerId(),
-                                item.customIcon()));
+                                item.customIcon(), item.desktop()));
                         if (list == activity.store.bookmarks) activity.sync.editMobile(item, name, false, activity.libraryScreen::libraryChanged);
                         activity.saveAndRefresh();
                     });
@@ -349,7 +349,7 @@ final class EssentialTiles {
             activity.toast("An Essential already uses this URL");
             return;
         }
-        essentials.set(index, new Shortcut(tile.id(), tile.title(), url, tile.containerId(), tile.customIcon()));
+        essentials.set(index, new Shortcut(tile.id(), tile.title(), url, tile.containerId(), tile.customIcon(), tile.desktop()));
         activity.saveAndRefresh();
         activity.toast("Essential URL updated");
     }

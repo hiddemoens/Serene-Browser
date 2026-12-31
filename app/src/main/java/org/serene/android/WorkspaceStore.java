@@ -69,7 +69,15 @@ final class WorkspaceStore {
             };
         }
     }
-    record Shortcut(String id, String title, String url, String containerId, String customIcon) {
+    record Shortcut(String id, String title, String url, String containerId, String customIcon, Boolean desktop) {
+        Shortcut(String id, String title, String url, String containerId, String customIcon) {
+            this(id, title, url, containerId, customIcon, null);
+        }
+
+        Shortcut withDesktop(Boolean value) {
+            return new Shortcut(id, title, url, containerId, customIcon, value);
+        }
+
         Shortcut(String id, String title, String url, String containerId) {
             this(id, title, url, containerId, "");
         }
@@ -406,13 +414,27 @@ final class WorkspaceStore {
     }
 
     Shortcut savedTab(Space space, Shortcut page) {
+        return savedTab(space, page.id(), page.containerId());
+    }
+
+    Shortcut savedTab(Space space, String id, String container) {
         for (Shortcut pin : space.pins) {
-            if (pin.id().equals(page.id()) && pin.containerId().equals(page.containerId())) return pin;
+            if (pin.id().equals(id) && pin.containerId().equals(container)) return pin;
         }
-        for (Shortcut tile : essentialsFor(page.containerId())) {
-            if (tile.id().equals(page.id())) return tile;
+        var tiles = essentials.get(container);
+        if (tiles != null) for (Shortcut tile : tiles) {
+            if (tile.id().equals(id)) return tile;
         }
         return null;
+    }
+
+    void rememberDesktop(Space space, String id, String container, boolean desktop) {
+        if (!spaces.contains(space)) return;
+        Shortcut saved = savedTab(space, id, container);
+        if (saved == null) return;
+        var items = space.pins.contains(saved) ? space.pins : essentials.get(container);
+        items.set(items.indexOf(saved), saved.withDesktop(desktop));
+        save();
     }
 
     List<Shortcut> sidebarTabs(Space space) {

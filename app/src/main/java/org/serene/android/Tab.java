@@ -16,6 +16,7 @@ final class Tab {
     String url;
     String title = "";
     boolean desktop;
+    Boolean desktopOverride;
     int scrollY;
     boolean hasPainted;
     boolean loadSucceeded;

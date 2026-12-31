@@ -292,8 +292,15 @@ final class DesktopSpaces {
             imported.add(item.id());
             if (item.id().startsWith(prefix)) imported.add(item.id().substring(prefix.length()));
         }
+        Map<String, Boolean> desktop = new LinkedHashMap<>();
+        for (Shortcut item : current) {
+            if (item.desktop() != null) desktop.put(item.id(), item.desktop());
+        }
         current.removeIf(item -> linked(store, item.id(), uid) || imported.contains(item.id()));
-        current.addAll(0, incoming);
+        int index = 0;
+        for (Shortcut item : incoming) {
+            current.add(index++, item.withDesktop(desktop.get(item.id())));
+        }
     }
 
     private static void mergePages(WorkspaceStore store, Map<String, Space> incoming, String uid) {

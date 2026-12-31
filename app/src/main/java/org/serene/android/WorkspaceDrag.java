@@ -440,7 +440,8 @@ final class WorkspaceDrag {
         // An Essential and a Space pin have different roles in desktop sync.
         boolean newShortcut = drag.item() == null || drag.essential() != essential;
         Shortcut placed = existing != null ? existing : newShortcut
-                ? new Shortcut(UUID.randomUUID().toString(), item.title(), item.url(), item.containerId(), item.customIcon())
+                ? new Shortcut(UUID.randomUUID().toString(), item.title(), item.url(), item.containerId(), item.customIcon(),
+                        tab == null ? item.desktop() : tab.desktopOverride)
                 : item;
         dropDestination = placed;
         if (!target.contains(placed)) target.add(Math.min(index, target.size()), placed);

@@ -26,6 +26,12 @@ final class BrowserPreferences {
 
     BrowserPreferences(Context context) {
         prefs = context.getSharedPreferences("browser", Context.MODE_PRIVATE);
+        // Discard hostname overrides from early 0.1.7 builds.
+        var cleanup = prefs.edit();
+        for (String key : prefs.getAll().keySet()) {
+            if (key.startsWith("desktop.")) cleanup.remove(key);
+        }
+        cleanup.apply();
     }
 
     boolean toolbarAtTop(boolean sidebar) {
@@ -168,18 +174,6 @@ final class BrowserPreferences {
                 .setEnhancedTrackingProtectionCategory(strict ? ContentBlocking.EtpCategory.STRICT : ContentBlocking.EtpCategory.STANDARD)
                 .setCookieBehavior(cookieBehavior)
                 .setCookieBehaviorPrivateMode(cookieBehavior);
-    }
-
-    boolean desktopFor(String url, boolean privateMode) {
-        boolean fallback = enabled("desktop", false);
-        String host = privateMode ? null : AdBlocking.host(url);
-        return host == null ? fallback : enabled("desktop." + host, fallback);
-    }
-
-    void rememberDesktop(String url, boolean privateMode, boolean desktop) {
-        if (privateMode) return;
-        String host = AdBlocking.host(url);
-        if (host != null) enable("desktop." + host, desktop);
     }
 
     void applySession(GeckoSession session, boolean desktop) {

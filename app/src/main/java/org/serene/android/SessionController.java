@@ -70,7 +70,7 @@ final class SessionController {
             }
         });
         activity.routingBridge.registerRouting(space, tab);
-        tab.desktop = activity.prefs.desktopFor(url, space == activity.privateSpace);
+        tab.desktop = activity.prefs.enabled("desktop", false);
         activity.prefs.applySession(session, tab.desktop);
         session.setScrollDelegate(new GeckoSession.ScrollDelegate() {
             @Override public void onScrollChanged(GeckoSession session, int x, int y) {
@@ -80,7 +80,6 @@ final class SessionController {
         session.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
             @Override public GeckoResult<AllowOrDeny> onLoadRequest(
                     GeckoSession session, LoadRequest request) {
-                if (request.target == TARGET_WINDOW_CURRENT) updateDesktop(tab, request.uri);
                 if (!request.isRedirect || request.isDirectNavigation) {
                     tab.userStartedAppLinkNavigation = request.hasUserGesture && !request.isDirectNavigation;
                 }
@@ -105,7 +104,6 @@ final class SessionController {
                 if (url == null) return;
                 if (activity.screen == Screen.PAGE && current() == tab && !url.equals(tab.url)) activity.dismissSheet();
                 boolean wasStandalone = tab.standalone();
-                updateDesktop(tab, url);
                 tab.url = url;
                 if (activity.screen == Screen.PAGE && current() == tab && wasStandalone != tab.standalone()) activity.pageControls.positionBar(Screen.PAGE);
                 if (activity.pageActions.linkPreview != null && activity.pageActions.linkPreview.session == session) activity.pageActions.linkPreview.setAddress(url);
@@ -329,18 +327,18 @@ final class SessionController {
         return tabs().tabs.stream().filter(tab -> tab.id.equals(id)).findFirst().orElse(null);
     }
 
-    private void updateDesktop(Tab tab, String url) {
-        if (tab.session.getSettings().getUsePrivateMode() || !isWebUrl(url)) return;
-        boolean desktop = activity.prefs.desktopFor(url, false);
-        if (desktop == tab.desktop) return;
-        tab.desktop = desktop;
-        activity.prefs.applySession(tab.session, desktop);
+    boolean applySavedDesktop(Tab tab, Shortcut saved) {
+        if (saved == null || saved.desktop() == null) return false;
+        tab.desktopOverride = saved.desktop();
+        if (tab.desktop == saved.desktop()) return false;
+        tab.desktop = saved.desktop();
+        activity.prefs.applySession(tab.session, tab.desktop);
+        return true;
     }
 
     void loadTab(Tab tab) {
         activity.currentSpace().unloadedTabs.remove(tab.id);
         if (!tab.session.isOpen()) {
-            updateDesktop(tab, tab.url);
             tab.session.open(BrowserActivity.runtime);
             if (tab.sessionState != null) tab.session.restoreState(tab.sessionState);
             else if (isWebUrl(tab.url)) tab.session.loadUri(tab.url);
@@ -373,6 +371,7 @@ final class SessionController {
         Tab tab = createTab(space, page.url(), page.containerId());
         // A saved Essential uses the tile's ID even after navigation changes its URL.
         if (owner.essentialTab(page) == null) tab.id = page.id();
+        applySavedDesktop(tab, activity.store.savedTab(space, tab.id, tab.containerId));
         tab.title = page.title();
         String serialized = space.tabStates.get(page.id());
         if (serialized != null) {

@@ -77,7 +77,7 @@ final class ZenRecords {
                     .put("workspaceUuid", space == null ? JSONObject.NULL : space)
                     .put("folderId", JSONObject.NULL).put("staticLabel", JSONObject.NULL)
                     .put("hasStaticIcon", !tab.customIcon().isEmpty()).put("icon", tab.customIcon())
-                    .put("defaultContainer", false)));
+                    .put("desktop", tab.desktop()).put("defaultContainer", false)));
         }
         return order;
     }
@@ -133,7 +133,8 @@ final class ZenRecords {
             JSONObject data = required(records, id, "tab");
             destination.add(new Shortcut(id, data.getString("title"), data.getString("url"),
                     context(data.getString("containerGuid")),
-                    data.optBoolean("hasStaticIcon") ? SiteIcons.customIcon(data.optString("icon")) : ""));
+                    data.optBoolean("hasStaticIcon") ? SiteIcons.customIcon(data.optString("icon")) : "",
+                    data.isNull("desktop") ? null : data.getBoolean("desktop")));
         }
     }
 }

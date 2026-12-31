@@ -11,20 +11,34 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public class BrowserPreferencesTest {
-    @Test public void desktopChoiceSurvivesRecreationAndStaysScopedToHost() {
+    @Test public void desktopChoicesBelongOnlyToSavedTabs() {
         var context = RuntimeEnvironment.getApplication();
-        var prefs = new BrowserPreferences(context);
-        prefs.rememberDesktop("https://Example.org/news", false, true);
-        var restored = new BrowserPreferences(context);
-        assertTrue(restored.desktopFor("https://example.org/account", false));
-        assertFalse(restored.desktopFor("https://other.example.org", false));
-        assertFalse(restored.desktopFor("https://example.org", true));
-        restored.rememberDesktop("https://example.org", true, false);
-        assertTrue(restored.desktopFor("https://example.org", false));
-        restored.enable("desktop", true);
-        restored.rememberDesktop("https://example.org", false, false);
-        assertFalse(new BrowserPreferences(context).desktopFor("https://example.org", false));
-        assertTrue(restored.desktopFor("https://other.example.org", false));
+        var storage = context.getSharedPreferences("desktopTest", 0);
+        var store = new WorkspaceStore(storage);
+        String container = store.active.containerId;
+        String url = "https://example.org";
+        var pin = new WorkspaceStore.Shortcut("pin", url, container);
+        var tile = new WorkspaceStore.Shortcut("tile", url, container);
+        store.active.pins.add(pin);
+        store.essentialsFor(container).add(tile);
+        store.rememberDesktop(store.active, pin.id(), container, true);
+        store.rememberDesktop(store.active, tile.id(), container, false);
+        store.rememberDesktop(store.active, "temporary", container, true);
+        var restored = new WorkspaceStore(storage);
+        assertEquals(Boolean.TRUE, restored.savedTab(restored.active, pin).desktop());
+        assertEquals(Boolean.FALSE, restored.savedTab(restored.active, tile).desktop());
+        assertNull(restored.savedTab(restored.active, "temporary", container));
+        restored.active.pins.clear();
+        restored.save();
+        assertFalse(storage.getString("layout", "").contains(pin.id()));
+    }
+
+    @Test public void removesHostnameChoicesWithoutChangingGlobalDefault() {
+        var context = RuntimeEnvironment.getApplication();
+        var storage = context.getSharedPreferences("browser", 0);
+        storage.edit().putBoolean("desktop.example.org", false).putBoolean("desktop", true).apply();
+        assertTrue(new BrowserPreferences(context).enabled("desktop", false));
+        assertFalse(storage.contains("desktop.example.org"));
     }
 
     @Test public void phonePaletteSurvivesSyncAndRecreation() {

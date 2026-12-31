@@ -165,7 +165,8 @@ final class TabMenu {
                 () -> activity.pageActions.showSitePermissions(menu, tab));
         LinearLayout desktop = menu.row(R.drawable.ic_laptop, "Desktop site", true, () -> {
             tab.desktop = !tab.desktop;
-            activity.prefs.rememberDesktop(tab.url, tab.session.getSettings().getUsePrivateMode(), tab.desktop);
+            tab.desktopOverride = tab.desktop;
+            if (regular) activity.store.rememberDesktop(activity.currentSpace(), tab.id, tab.containerId, tab.desktop);
             activity.prefs.applySession(tab.session, tab.desktop);
             tab.session.reload();
         });
@@ -258,7 +259,7 @@ final class TabMenu {
                 .findFirst().orElse(null);
         boolean added = item == null;
         if (added) {
-            item = new Shortcut(activity.tabTitle(tab), tab.url, tab.containerId);
+            item = new Shortcut(activity.tabTitle(tab), tab.url, tab.containerId).withDesktop(tab.desktopOverride);
             list.add(item);
             activity.store.save();
             activity.scheduleChanges();
@@ -312,12 +313,14 @@ final class TabMenu {
         if (tab == null && BrowserActivity.BLANK.equals(activity.sessionController.current().url) && activity.sessionController.current().containerId.equals(item.containerId())) {
             tab = activity.sessionController.current();
             tab.url = item.url();
+            activity.sessionController.applySavedDesktop(tab, item);
             if (tab.session.isOpen()) tab.session.loadUri(item.url());
         }
         if (tab == null) {
             tab = activity.sessionController.createTab(activity.currentSpace(), item.url(), item.containerId());
             owner.tabs.add(tab);
         }
+        if (activity.sessionController.applySavedDesktop(tab, item) && tab.session.isOpen()) tab.session.reload();
         activity.sessionController.assignTabId(tab, item.id());
         activity.tabNavigation.select(tab);
         activity.sessionController.snapshotTabs();
