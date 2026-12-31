@@ -862,7 +862,6 @@ public final class BrowserActivity extends ComponentActivity {
         }
 
         if (sidebarController.handleResize(event)) return true;
-        if (sidebarController.handleSidebarOutsideTap(event)) return true;
         if (!sidebarController.sidebarSwipePreview && action == MotionEvent.ACTION_POINTER_DOWN) {
             sidebarController.sidebarSwipeStart = event.getPointerCount() == 2 ? sidebarController.startSidebarSwipe(event) : null;
         } else if (!sidebarController.sidebarSwipePreview && action == MotionEvent.ACTION_MOVE && sidebarController.sidebarSwipeStart != null

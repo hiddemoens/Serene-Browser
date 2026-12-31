@@ -224,9 +224,9 @@ final class PinPreviews {
         }
 
         void close() {
-            if (entrance != null) entrance.cancel();
             if (resize != null) resize.cancel();
-            if (activity.foreground && anchor.isAttachedToWindow()) SerenePanel.retreat(activity.browserFrame, card);
+            if (activity.foreground && anchor.isAttachedToWindow()) SerenePanel.retreat(activity.browserFrame, card, entrance);
+            else if (entrance != null) entrance.cancel();
             anchor.removeOnAttachStateChangeListener(this);
             activity.root.setImportantForAccessibility(previousAccessibility);
             activity.browserFrame.removeView(this);

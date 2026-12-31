@@ -44,7 +44,6 @@ final class SidebarController {
     private float sidebarReveal = 1f;
     private final int[] viewportLocation = new int[2];
     ValueAnimator sidebarSwipeSettle;
-    private android.graphics.PointF sidebarOutsideTap;
     ScrollView sidebarScroll;
     private String sidebarSpaceId;
 
@@ -108,7 +107,6 @@ final class SidebarController {
                 }
                 if (Math.abs(dx) <= slop) return false;
                 activity.cancelChildTouch(event);
-                sidebarOutsideTap = null;
                 resizing = true;
             }
             float density = activity.getResources().getDisplayMetrics().density;
@@ -129,29 +127,6 @@ final class SidebarController {
         return true;
     }
 
-    boolean handleSidebarOutsideTap(MotionEvent event) {
-        int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN) {
-            sidebarOutsideTap = null;
-            if (!sidebarSwipePreview && sidebarPresentation == WorkspaceSidebar.Presentation.FLOATING
-                    && canChangeSidebar() && !insideView(activity.workspaceSidebar, event.getX(), event.getY(), activity.workspaceSidebar.getWidth())) {
-                sidebarOutsideTap = new android.graphics.PointF(event.getX(), event.getY());
-            }
-        } else if (sidebarOutsideTap != null) {
-            int slop = ViewConfiguration.get(activity).getScaledTouchSlop();
-            if (action == MotionEvent.ACTION_CANCEL || event.getPointerCount() != 1
-                    || Math.abs(event.getX() - sidebarOutsideTap.x) > slop
-                    || Math.abs(event.getY() - sidebarOutsideTap.y) > slop) {
-                sidebarOutsideTap = null;
-            } else if (action == MotionEvent.ACTION_UP) {
-                sidebarOutsideTap = null;
-                activity.cancelChildTouch(event);
-                setSidebarPresentation(WorkspaceSidebar.Presentation.HIDDEN);
-                return true;
-            }
-        }
-        return false;
-    }
 
     private boolean insideView(View target, float x, float y, int width) {
         int[] location = new int[2];
@@ -326,7 +301,6 @@ final class SidebarController {
     void clearSidebarSwipe() {
         sidebarSwipeStart = null;
         sidebarSwipeDirection = null;
-        sidebarOutsideTap = null;
         ValueAnimator settle = sidebarSwipeSettle;
         sidebarSwipeSettle = null;
         if (settle != null) settle.cancel();

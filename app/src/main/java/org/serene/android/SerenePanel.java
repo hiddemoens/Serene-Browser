@@ -80,21 +80,37 @@ abstract class SerenePanel extends Dialog {
 
     static ValueAnimator animateEntrance(View surface, float offsetY, float initialScale) {
         if (!ValueAnimator.areAnimatorsEnabled()) return null;
-        ValueAnimator motion = ValueAnimator.ofFloat(0f, 1f);
-        motion.setDuration(430);
+        return animateSurface(surface, offsetY, initialScale, 0f, 1f, null);
+    }
+
+    private static ValueAnimator animateSurface(View surface, float offsetY, float initialScale,
+                                                float from, float to, Runnable done) {
+        ValueAnimator motion = ValueAnimator.ofFloat(from, to);
+        motion.setDuration(Math.round(330 * Math.abs(to - from)));
         motion.setInterpolator(new android.view.animation.LinearInterpolator());
         motion.addUpdateListener(frame -> {
             float t = (float) frame.getAnimatedValue();
-            float spring = Jelly.settle(t);
-            float stretch = (float) Math.sin(t * Math.PI * 3f) * (1f - t);
-            float size = initialScale + (1f - initialScale) * spring;
-            surface.setTranslationY(offsetY * (1f - spring));
-            surface.setScaleX(size - .055f * stretch);
-            surface.setScaleY(size + .035f * stretch);
-            surface.setAlpha(Jelly.smooth(t / .24f));
+            float open = Jelly.smooth(t / .84f);
+            float stretch = (float) Math.sin(2 * Math.PI * open) * (1 - open);
+            float settle = (float) Math.sin(Math.PI * Jelly.smooth((t - .62f) / .38f));
+            float size = initialScale + (1 - initialScale) * open;
+            surface.setTranslationY(offsetY * (1 - open));
+            surface.setScaleX(size + .065f * stretch - .013f * settle);
+            surface.setScaleY(size - .055f * stretch + .023f * settle);
+            surface.setAlpha(Jelly.smooth(t / .48f));
+        });
+        if (done != null) motion.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator animation) { done.run(); }
         });
         motion.start();
         return motion;
+    }
+
+    private static float stopEntrance(ValueAnimator entrance) {
+        if (entrance == null) return 1f;
+        float progress = (float) entrance.getAnimatedValue();
+        entrance.cancel();
+        return progress;
     }
 
     private static boolean canAnimate(View surface) {
@@ -104,31 +120,19 @@ abstract class SerenePanel extends Dialog {
 
     // Move only the painted surface into the overlay. Its old controls and
     // accessibility tree stop receiving input immediately on dismissal.
-    static void retreat(android.view.ViewGroup host, View surface) {
+    static void retreat(android.view.ViewGroup host, View surface, ValueAnimator entrance) {
+        float from = stopEntrance(entrance);
         if (!canAnimate(surface)) return;
         host.getOverlay().add(surface);
-        exit(surface, .48f, 0, () -> host.getOverlay().remove(surface));
+        animateSurface(surface, 0f, .48f, from, 0f, () -> host.getOverlay().remove(surface));
     }
 
-    private static void exit(View surface, float scale, float offset, Runnable done) {
-        float x = surface.getScaleX(), y = surface.getScaleY();
-        float start = surface.getTranslationY(), alpha = surface.getAlpha();
-        ValueAnimator motion = ValueAnimator.ofFloat(0, 1);
-        motion.setDuration(250);
-        motion.setInterpolator(new android.view.animation.LinearInterpolator());
-        motion.addUpdateListener(frame -> {
-            float t = (float) frame.getAnimatedValue();
-            float fold = Jelly.smooth(t);
-            float stretch = .035f * (float) Math.sin(2 * Math.PI * t);
-            surface.setScaleX(x + (scale - x) * fold + stretch);
-            surface.setScaleY(y + (scale - y) * fold - stretch);
-            surface.setTranslationY(start + (offset - start) * fold);
-            surface.setAlpha(alpha * (1 - Jelly.smooth((t - .16f) / .84f)));
-        });
-        motion.addListener(new android.animation.AnimatorListenerAdapter() {
-            @Override public void onAnimationEnd(android.animation.Animator animation) { done.run(); }
-        });
-        motion.start();
+    private float panelOffset() {
+        return ui.dp(gravity == Gravity.TOP ? -16 : gravity == Gravity.CENTER ? 6 : 16);
+    }
+
+    private float panelScale() {
+        return gravity == Gravity.CENTER ? .88f : .78f;
     }
 
     @Override public boolean isShowing() {
@@ -143,17 +147,16 @@ abstract class SerenePanel extends Dialog {
             return;
         }
         closing = true;
-        if (entrance != null) entrance.cancel();
+        float from = stopEntrance(entrance);
         entrance = null;
         panel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                 | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
         getWindow().setDimAmount(0);
-        exit(panel, gravity == Gravity.CENTER ? .88f : .76f,
-                ui.dp(gravity == Gravity.TOP ? -18 : gravity == Gravity.CENTER ? 6 : 18), () -> {
-                    super.dismiss();
-                    closing = false;
-                });
+        animateSurface(panel, panelOffset(), panelScale(), from, 0f, () -> {
+            super.dismiss();
+            closing = false;
+        });
     }
 
     @Override public void show() {
@@ -167,8 +170,7 @@ abstract class SerenePanel extends Dialog {
         if (alreadyShowing) return;
         int width = getContext().getResources().getDisplayMetrics().widthPixels;
         getWindow().setLayout(Math.min(width, ui.dp(gravity == Gravity.CENTER ? 452 : 480)), -2);
-        entrance = animateEntrance(panel, ui.dp(gravity == Gravity.TOP ? -16 : gravity == Gravity.CENTER ? 6 : 16),
-                gravity == Gravity.CENTER ? .95f : .78f);
+        entrance = animateEntrance(panel, panelOffset(), panelScale());
     }
 
     @Override protected void onStop() {

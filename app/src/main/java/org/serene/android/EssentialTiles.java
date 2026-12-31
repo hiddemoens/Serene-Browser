@@ -8,8 +8,6 @@ import org.serene.android.BrowserActivity.Screen;
 
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
-import android.animation.Keyframe;
-import android.animation.PropertyValuesHolder;
 import android.animation.ValueAnimator;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -20,15 +18,11 @@ import android.graphics.RectF;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.animation.AccelerateInterpolator;
-import android.view.animation.DecelerateInterpolator;
 import android.view.animation.LinearInterpolator;
-import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.GridLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.graphics.drawable.GradientDrawable;
 import androidx.core.view.OneShotPreDrawListener;
 import androidx.core.view.ViewCompat;
 
@@ -200,56 +194,49 @@ final class EssentialTiles {
         tile.requestRectangleOnScreen(new Rect(end), true);
         activity.root.offsetDescendantRectToMyCoords(tile, end);
 
-        ImageView page = new ImageView(activity);
-        page.setImageBitmap(transition.page());
-        page.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        GradientDrawable outline = new GradientDrawable();
-        page.setBackground(outline);
-        page.setClipToOutline(true);
-
-        Rect start = transition.start();
-        page.layout(start.left, start.top, start.right, start.bottom);
+        if (end.isEmpty()) return;
+        Bitmap item = captureItem(tile);
+        PageMorph shape = new PageMorph();
+        float density = tile.getResources().getDisplayMetrics().density;
+        float corner = activity.ui.dp(radius);
+        Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        Path clip = new Path();
+        RectF image = new RectF();
+        var page = new View(activity) {
+            @Override protected void onDraw(Canvas canvas) {
+                RectF frame = shape.frame;
+                clip.rewind();
+                clip.addRoundRect(frame, shape.corner, shape.corner, Path.Direction.CW);
+                canvas.clipPath(clip);
+                if (shape.pageAlpha < 1) canvas.drawBitmap(item, null, frame, null);
+                if (shape.pageAlpha == 0) return;
+                Bitmap bitmap = transition.page();
+                float scale = Math.max(frame.width() / bitmap.getWidth(), frame.height() / bitmap.getHeight());
+                float w = bitmap.getWidth() * scale / 2, h = bitmap.getHeight() * scale / 2;
+                image.set(frame.centerX() - w, frame.centerY() - h, frame.centerX() + w, frame.centerY() + h);
+                paint.setAlpha(Math.round(255 * shape.pageAlpha));
+                canvas.drawBitmap(bitmap, null, image, paint);
+            }
+        };
+        page.layout(0, 0, activity.root.getWidth(), activity.root.getHeight());
         activity.root.getOverlay().add(page);
         tile.setAlpha(0f);
-
-        var motion = new PathInterpolator(.20f, .75f, .25f, 1f);
-        Keyframe lift = Keyframe.ofFloat(.45f, -activity.ui.dp(34));
-        lift.setInterpolator(new DecelerateInterpolator());
-        Keyframe impact = Keyframe.ofFloat(.76f, activity.ui.dp(6));
-        impact.setInterpolator(new AccelerateInterpolator());
-        Keyframe rebound = Keyframe.ofFloat(.88f, -activity.ui.dp(3));
-        rebound.setInterpolator(new DecelerateInterpolator());
-        Keyframe settled = Keyframe.ofFloat(1f, 0f);
-        settled.setInterpolator(new AccelerateInterpolator());
-        ValueAnimator morph = ValueAnimator.ofPropertyValuesHolder(PropertyValuesHolder.ofKeyframe(
-                "drop", Keyframe.ofFloat(0f, 0f), lift, impact, rebound, settled));
+        ValueAnimator morph = ValueAnimator.ofFloat(0f, 1f);
         activity.pageMorph = morph;
-        morph.setDuration(305);
+        morph.setDuration(PageMorph.DURATION_MS);
         morph.setInterpolator(new LinearInterpolator());
         morph.addUpdateListener(animation -> {
             if (!tile.isAttachedToWindow()) {
                 animation.cancel();
                 return;
             }
-            float time = animation.getAnimatedFraction();
-            float progress = motion.getInterpolation(time);
-            float drop = (float) animation.getAnimatedValue();
-            page.layout(
-                    Math.round(start.left + (end.left - start.left) * progress),
-                    Math.round(start.top + (end.top - start.top) * progress + drop),
-                    Math.round(start.right + (end.right - start.right) * progress),
-                    Math.round(start.bottom + (end.bottom - start.bottom) * progress + drop));
-            outline.setCornerRadius(activity.ui.dp(radius) * progress);
-            float reveal = Math.max(0f, Math.min(1f, (time - .69f) / .19f));
-            page.setAlpha(1f - reveal);
-            tile.setAlpha(reveal);
-            tile.setTranslationY(drop);
+            shape.update(end, transition.start(), corner, density, animation.getAnimatedFraction(), true);
+            page.invalidate();
         });
         morph.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
                 activity.root.getOverlay().remove(page);
                 tile.setAlpha(1f);
-                tile.setTranslationY(0f);
                 activity.pageMorph = null;
             }
         });
@@ -354,6 +341,12 @@ final class EssentialTiles {
         activity.toast("Essential URL updated");
     }
 
+    private static Bitmap captureItem(View view) {
+        Bitmap item = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
+        view.draw(new Canvas(item));
+        return item;
+    }
+
     void openFromSpace(View origin, int radius, Runnable open) {
         if (activity.sidebarController.sidebarPresentation == WorkspaceSidebar.Presentation.FLOATING) {
             activity.sidebarController.dismissFloatingSidebar();
@@ -374,6 +367,7 @@ final class EssentialTiles {
             open.run();
             return;
         }
+        origin.getDrawingRect(start);
         activity.root.offsetDescendantRectToMyCoords(origin, start);
         Rect bounds = new Rect(0, 0, activity.root.getWidth(), activity.root.getHeight());
         float scale = Math.min(1f, 1600f / Math.max(bounds.width(), bounds.height()));
@@ -381,20 +375,24 @@ final class EssentialTiles {
                 Math.max(1, Math.round(bounds.height() * scale)), Bitmap.Config.ARGB_8888);
         Canvas capture = new Canvas(space);
         capture.scale((float) space.getWidth() / bounds.width(), (float) space.getHeight() / bounds.height());
+        Bitmap item = captureItem(origin);
+        float alpha = origin.getAlpha();
+        origin.setAlpha(0f);
         int visibility = activity.toolbar.getVisibility();
         activity.toolbar.setVisibility(View.INVISIBLE);
         try {
             activity.root.draw(capture);
         } finally {
+            origin.setAlpha(alpha);
             activity.toolbar.setVisibility(visibility);
         }
         OneShotPreDrawListener.add(activity.root, () -> {
-            if (activity.screen == Screen.PAGE) expandPageFromSpace(space, bounds, start, activity.ui.dp(radius));
+            if (activity.screen == Screen.PAGE) expandPageFromSpace(space, item, bounds, start, activity.ui.dp(radius));
         });
         open.run();
     }
 
-    private void expandPageFromSpace(Bitmap space, Rect bounds, Rect start, float radius) {
+    private void expandPageFromSpace(Bitmap space, Bitmap item, Rect bounds, Rect start, float radius) {
         if (activity.sessionController.splitFor(activity.sessionController.current()) != null) {
             space.recycle();
             return;
@@ -403,28 +401,23 @@ final class EssentialTiles {
         if (viewport.isEmpty()) return;
         activity.root.offsetDescendantRectToMyCoords(activity.browser, viewport);
 
-        RectF frame = new RectF(start);
+        PageMorph shape = new PageMorph();
+        RectF frame = shape.frame;
+        float density = activity.root.getResources().getDisplayMetrics().density;
         Path opening = new Path();
         Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
         var cover = new View(activity) {
-            private int sourceAlpha = 255;
-
-            void update(float progress) {
-                sourceAlpha = Math.round(255 * Math.max(0f, 1f - progress / .30f));
-                setAlpha(1f - Math.max(0f, (progress - .85f) / .15f));
-                invalidate();
-            }
-
             @Override protected void onDraw(Canvas canvas) {
                 int save = canvas.save();
                 canvas.clipOutPath(opening);
                 paint.setAlpha(255);
                 canvas.drawBitmap(space, null, bounds, paint);
                 canvas.restoreToCount(save);
-                if (sourceAlpha > 0) {
+                if (shape.pageAlpha < 1) {
                     canvas.clipPath(opening);
-                    paint.setAlpha(sourceAlpha);
+                    paint.setAlpha(Math.round(255 * (1 - shape.pageAlpha)));
                     canvas.drawBitmap(space, null, bounds, paint);
+                    canvas.drawBitmap(item, null, frame, paint);
                 }
             }
         };
@@ -433,32 +426,20 @@ final class EssentialTiles {
 
         ValueAnimator morph = ValueAnimator.ofFloat(0f, 1f);
         activity.pageMorph = morph;
-        morph.setDuration(395);
-        var reveal = new PathInterpolator(.28f, .55f, .25f, 1f);
+        morph.setDuration(PageMorph.DURATION_MS);
         morph.setInterpolator(new LinearInterpolator());
         morph.addUpdateListener(animation -> {
             float time = animation.getAnimatedFraction();
-            float progress = reveal.getInterpolation(time);
-            // Spread first, then pull in slightly as the page unfolds vertically.
-            float rebound = Jelly.smooth((time - .36f) / .20f) * (1f - Jelly.smooth((time - .56f) / .24f));
-            float horizontal = 1f - (float) Math.pow(1f - time, 5) - .06f * rebound;
-            float vertical = .14f * progress + .86f * Jelly.smooth((time - .08f) / .69f);
-            frame.set(
-                    start.left + (viewport.left - start.left) * horizontal,
-                    start.top + (viewport.top - start.top) * vertical,
-                    start.right + (viewport.right - start.right) * horizontal,
-                    start.bottom + (viewport.bottom - start.bottom) * vertical);
+            shape.update(start, viewport, radius, density, time, false);
             float scale = Math.max(frame.width() / viewport.width(), frame.height() / viewport.height());
             activity.browser.setScaleX(scale);
             activity.browser.setScaleY(scale);
             activity.browser.setTranslationX(frame.centerX() - viewport.exactCenterX());
             activity.browser.setTranslationY(frame.centerY() - viewport.exactCenterY());
-            float wave = (float) Math.sin(Math.PI * time);
-            float corner = radius * (1f - time) + wave * wave
-                    * (activity.ui.dp(61) + activity.ui.dp(27) * (float) Math.cos(4 * Math.PI * time));
             opening.rewind();
-            opening.addRoundRect(frame, corner, corner, Path.Direction.CW);
-            cover.update(progress);
+            opening.addRoundRect(frame, shape.corner, shape.corner, Path.Direction.CW);
+            cover.setAlpha(1 - Jelly.smooth((time - .89f) / .11f));
+            cover.invalidate();
         });
         morph.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {

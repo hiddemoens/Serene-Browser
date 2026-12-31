@@ -168,7 +168,7 @@ final class WorkspaceView {
                     if (owner.essentialTab(pin) != pageReturn.tab()) continue;
                     View row = list.findViewWithTag(pin);
                     if (row != null) OneShotPreDrawListener.add(row,
-                            () -> activity.essentialTiles.morphPageIntoSpaceItem(row, 12, pageReturn));
+                            () -> activity.essentialTiles.morphPageIntoSpaceItem(row, 13, pageReturn));
                     break;
                 }
             }
