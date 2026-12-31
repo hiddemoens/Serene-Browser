@@ -92,6 +92,38 @@ final class Jelly {
         return Math.min(a, b) - overlap * overlap / (4f * softness);
     }
 
+    // Sample the same smooth distance union as the toolbar dock along either axis.
+    // A zero source radius represents a straight panel edge.
+    static void bridge(Path path, float x, float y, float endX, float endY,
+                       float startRadius, float endRadius, float progress) {
+        float length = (float) Math.hypot(endX - x, endY - y);
+        if (length < 1 || endRadius < 1) return;
+        float dx = (endX - x) / length, dy = (endY - y) / length;
+        float reach = Math.max(startRadius, endRadius);
+        float neck = smooth(progress / .52f);
+        float blend = Math.max(.01f, reach * .57f * neck);
+        int steps = (int) Math.ceil(length / 1.5f);
+        for (int side = -1; side <= 1; side += 2) {
+            for (int i = 0; i <= steps; i++) {
+                float u = length * (side < 0 ? i : steps - i) / steps;
+                float low = 0, high = reach * 1.45f;
+                for (int j = 0; j < 9; j++) {
+                    float v = (low + high) / 2;
+                    float a = startRadius == 0 ? u : (float) Math.sqrt(u*u + v*v) - startRadius;
+                    float b = (float) Math.sqrt((length-u)*(length-u) + v*v) - endRadius;
+                    float field = union(a, b, blend);
+                    if (union(field, v - endRadius * .72f * neck, blend) < 0) low = v;
+                    else high = v;
+                }
+                float px = x + dx * u - dy * side * low;
+                float py = y + dy * u + dx * side * low;
+                if (side == -1 && i == 0) path.moveTo(px, py);
+                else path.lineTo(px, py);
+            }
+        }
+        path.close();
+    }
+
     // A damped release for surfaces stretched directly by a gesture.
     static float settle(float t) {
         return t == 1f ? 1f : 1f - (float) (Math.exp(-6 * t) * (Math.cos(10 * t) + .6 * Math.sin(10 * t)));

@@ -158,7 +158,7 @@ final class PageActions {
     }
 
     void presentLinkPreview(Tab source, Tab tab, String url) {
-        LinkPreview preview = new LinkPreview(activity, activity.ui, tab.session, url, () -> {
+        LinkPreview preview = new LinkPreview(activity, activity.ui, source, tab.session, url, () -> {
             activity.sessionController.tabs().tabs.add(tab);
             activity.tabNavigation.select(tab);
             if (tab.loadSucceeded && isWebUrl(tab.url)) activity.sessionController.rememberVisit(tab);
@@ -175,7 +175,11 @@ final class PageActions {
             if (linkPreview == preview) linkPreview = null;
         });
         preview.show();
-        preview.resize(activity.content.getWidth(), activity.content.getHeight());
+    }
+
+    // Sync and layout refreshes can reattach the same page while Glance is open.
+    void dismissPreviewUnlessSource(Tab tab) {
+        if (linkPreview != null && !linkPreview.belongsTo(tab)) dismissLinkPreview();
     }
 
     void dismissLinkPreview() {

@@ -33,6 +33,7 @@ final class PageView extends GeckoView {
     private boolean fullscreen;
     private boolean trackingTap;
     private float tapX, tapY;
+    private long pressTime;
     private PointF lastTap;
     private long lastTapTime;
     private GeckoSession lastTapSession;
@@ -192,6 +193,7 @@ final class PageView extends GeckoView {
             case MotionEvent.ACTION_DOWN -> {
                 trackingTap = true;
                 lastTap = null;
+                pressTime = event.getEventTime();
                 tapX = x;
                 tapY = y;
             }
@@ -209,6 +211,11 @@ final class PageView extends GeckoView {
             }
             default -> trackingTap = false;
         }
+    }
+
+    PointF previewOrigin() {
+        // Long presses can stay in the context menu before Preview link is chosen.
+        return pressTime > 0 && SystemClock.uptimeMillis() - pressTime < 15000 ? new PointF(tapX, tapY) : null;
     }
 
     PointF takeRecentTap(GeckoSession session) {

@@ -62,7 +62,7 @@ final class SplitController {
     void attachTab(Tab tab) {
         Tab previous = activity.sessionController.current();
         boolean wasStandalone = previous != null && previous.standalone();
-        activity.pageActions.dismissLinkPreview();
+        activity.pageActions.dismissPreviewUnlessSource(tab);
         activity.dismissSheet();
         activity.browser.resetPull();
         if (previous != tab) {

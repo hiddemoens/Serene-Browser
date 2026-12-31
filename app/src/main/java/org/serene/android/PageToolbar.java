@@ -191,6 +191,11 @@ final class PageToolbar extends LinearLayout {
     }
 
     static void traceEdgePull(Path liquidPath, RectF pillFrame, float edgeY, float neck) {
+        traceEdgePull(liquidPath, pillFrame, edgeY, neck, 0, 0);
+    }
+
+    static void traceEdgePull(Path liquidPath, RectF pillFrame, float edgeY, float neck,
+                              float cornerAlong, float cornerDepth) {
         float direction = Math.signum(neck);
         float x = pillFrame.centerX(), y = pillFrame.centerY();
         float radius = pillFrame.height() / 2f;
@@ -222,7 +227,26 @@ final class PageToolbar extends LinearLayout {
             float tangentX = tip - sign * handle * cos;
             float tangentY = base + direction * handle * sin;
             float flare = x + sign * foot;
-            if (side > 0) {
+            // In the rotated Glance frame the top-right corner starts at x=0.
+            // Walk the flare along the ellipse and align its final handle with the tangent.
+            if (cornerAlong > 0 && flare < cornerAlong) {
+                float a = Math.min(1.15f, (cornerAlong - flare) / cornerAlong);
+                float c = (float) Math.cos(a), s = (float) Math.sin(a);
+                float px = cornerAlong * (1 - s);
+                float py = edgeY + cornerDepth * (1 - c) + 1;
+                float reach = (foot - waist) * .45f;
+                if (side > 0) {
+                    liquidPath.lineTo(tip, base);
+                    liquidPath.cubicTo(tangentX, tangentY, inner, (base + middle) / 2f, inner, middle);
+                    liquidPath.cubicTo(inner, edgeY, px - reach*c, py + reach*s, px, py);
+                } else {
+                    float start = Math.max(0, (cornerAlong - x - foot) / cornerAlong);
+                    liquidPath.arcTo(0, edgeY + 1, 2 * cornerAlong, edgeY + 1 + 2 * cornerDepth,
+                            -90 - (float) Math.toDegrees(start), (float) Math.toDegrees(start - a), false);
+                    liquidPath.cubicTo(px + reach*c, py - reach*s, inner, edgeY, inner, middle);
+                    liquidPath.cubicTo(inner, (base + middle) / 2f, tangentX, tangentY, tip, base);
+                }
+            } else if (side > 0) {
                 liquidPath.lineTo(tip, base);
                 liquidPath.cubicTo(tangentX, tangentY, inner, (base + middle) / 2f, inner, middle);
                 liquidPath.cubicTo(inner, edgeY, flare, edgeY, flare, edgeY + direction);

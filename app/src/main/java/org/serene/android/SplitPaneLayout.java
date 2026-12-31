@@ -86,7 +86,50 @@ final class SplitPaneLayout extends LinearLayout {
         configure(null, 0);
     }
 
+    private boolean previewingSplit;
+
+    // Reserve the incoming pane's space without attaching its session until handoff.
+    void previewSplit(boolean sideBySide, float progress, boolean resize, boolean settle) {
+        if (split != null || progress <= 0) return;
+        if (!previewingSplit) {
+            restoreClearColors();
+            firstClearColor = matchCompositorClearColor(first);
+            previewingSplit = true;
+        }
+        int extent = sideBySide ? getWidth() : getHeight();
+        int total = extent - (extent - lineThickness) / 2;
+        int reserved = Math.round(total * progress);
+        LayoutParams params = (LayoutParams) first.getLayoutParams();
+        int committed = sideBySide ? params.getMarginEnd() : params.bottomMargin;
+        int target = settle ? total : reserved;
+        if (resize && committed != target) {
+            committed = target;
+            params.setMarginEnd(sideBySide ? committed : 0);
+            params.bottomMargin = sideBySide ? 0 : committed;
+            first.setLayoutParams(params);
+        }
+        // Keep the outside edge anchored while scaling around the default center pivot.
+        float scale = (extent - reserved) / (float) Math.max(1, extent - committed);
+        float shift = (committed - reserved) / 2f;
+        first.setScaleX(sideBySide ? scale : 1);
+        first.setScaleY(sideBySide ? 1 : scale);
+        first.setTranslationX(sideBySide ? (getLayoutDirection() == LAYOUT_DIRECTION_RTL ? -shift : shift) : 0);
+        first.setTranslationY(sideBySide ? 0 : shift);
+    }
+
+    void finishSplitPreview() {
+        if (!previewingSplit) return;
+        previewingSplit = false;
+        first.setScaleX(1);
+        first.setScaleY(1);
+        first.setTranslationX(0);
+        first.setTranslationY(0);
+        first.setLayoutParams(pane(false, 1f));
+        restoreClearColors();
+    }
+
     void configure(TabSplit value, int accent) {
+        if (value != null) finishSplitPreview();
         if (value == null && split == null && handle.getVisibility() == GONE) return;
         boolean stacked = value != null && value.stacked();
         boolean wasStacked = split != null && split.stacked();

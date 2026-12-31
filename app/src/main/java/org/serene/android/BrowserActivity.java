@@ -253,7 +253,6 @@ public final class BrowserActivity extends ComponentActivity {
         content.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             if (right - left != oldRight - oldLeft) pageControls.sizePageBar();
             if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) pageActions.dismissPageContextMenu();
-            if (pageActions.linkPreview != null) pageActions.linkPreview.resize(right - left, bottom - top);
             pageControls.layoutUpdateBubble();
             pageActions.layoutFindBar();
         });
@@ -681,7 +680,7 @@ public final class BrowserActivity extends ComponentActivity {
             browserSettings.settingsQueryBeforeReveal = null;
         }
         if (next != Screen.PAGE) pageControls.leaveFullscreen();
-        pageActions.dismissLinkPreview();
+        pageActions.dismissPreviewUnlessSource(next == Screen.PAGE ? sessionController.current() : null);
         dismissSheet();
         browser.resetPull();
         pageActions.closeFinder();
