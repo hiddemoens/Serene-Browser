@@ -501,9 +501,14 @@ public final class BrowserActivity extends ComponentActivity {
         if (updates != null && privateSpace == null) updates.start();
         foreground = true;
         workspaceFolders.liveFolders.setActive(privateSpace == null && !spaceAccess.spaceLocks.requiresUnlock(store.active));
-        if (firstStart || changesPending || System.currentTimeMillis() - sync.getLastSync() >= 300000L)
-            scheduleSync(1500L);
+        scheduleSync(syncDelay(firstStart || changesPending, System.currentTimeMillis() - sync.getLastSync()));
         firstStart = false;
+    }
+
+    static final long SYNC_INTERVAL = 300_000L;
+
+    static long syncDelay(boolean urgent, long elapsed) {
+        return urgent ? 1500L : Math.max(1500L, SYNC_INTERVAL - Math.max(0L, elapsed));
     }
 
     void scheduleChanges() {

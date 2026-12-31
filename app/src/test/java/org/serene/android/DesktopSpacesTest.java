@@ -985,6 +985,30 @@ public class DesktopSpacesTest {
         assertEquals(1, new WorkspaceStore(prefs).spaces.get(1).pages.size());
     }
 
+    @Test public void closingTabsWithCustomOrFallbackTitlesReachesOtherDevice() throws Exception {
+        var app = RuntimeEnvironment.getApplication();
+        var phone = new WorkspaceStore(app.getSharedPreferences("closePhone", Context.MODE_PRIVATE));
+        var tablet = new WorkspaceStore(app.getSharedPreferences("closeTablet", Context.MODE_PRIVATE));
+        var server = ordinarySnapshot();
+        server.get("first").getJSONObject("data").put("staticLabel", "Custom label");
+        server.get("second").getJSONObject("data").put("title", "");
+        String raw = new JSONArray(server.values()).toString();
+        DesktopSpaces.merge(phone, raw, "one");
+        DesktopSpaces.merge(tablet, raw, "one");
+        assertEquals(2, tablet.active.pages.size());
+        var baseline = DesktopLayoutSync.baseline(DesktopLayoutSync.capture(phone, "one"), raw);
+        phone.active.pages.clear();
+        String updated = apply(server, DesktopLayoutSync.plan(DesktopLayoutSync.capture(phone, "one"), baseline, server));
+        DesktopSpaces.merge(tablet, updated, "one");
+        assertTrue(tablet.active.pages.isEmpty());
+    }
+
+    @Test public void foregroundSyncKeepsRemainingIntervalAcrossShortBackgroundTrips() {
+        assertEquals(180_000L, BrowserActivity.syncDelay(false, 120_000L));
+        assertEquals(1500L, BrowserActivity.syncDelay(false, 310_000L));
+        assertEquals(1500L, BrowserActivity.syncDelay(true, 1000L));
+    }
+
     @Test public void closingOrdinaryTabDoesNotDeleteConcurrentDesktopNavigation() throws Exception {
         var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("ordinaryCloseConflict", Context.MODE_PRIVATE);
         var store = new WorkspaceStore(prefs);

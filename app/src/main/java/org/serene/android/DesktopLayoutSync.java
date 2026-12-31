@@ -341,7 +341,7 @@ final class DesktopLayoutSync {
             if (!old.optBoolean("pinned") && !current.syncSpaceTabs()) continue;
             if (!samePin(old, incoming) || !same(old.opt("folderId"), incoming.opt("folderId"))
                     || !same(old.opt("url"), incoming.opt("url"))
-                    || (!old.optBoolean("pinned") && !same(old.opt("title"), incoming.opt("title")))
+                    || (!old.optBoolean("pinned") && !same(old.opt("title"), DesktopSpaces.tabTitle(incoming)))
                     || splitTabs.contains(id)) {
                 preservedChildren.add(id);
                 continue;

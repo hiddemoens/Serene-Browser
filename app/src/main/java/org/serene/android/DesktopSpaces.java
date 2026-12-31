@@ -383,12 +383,16 @@ final class DesktopSpaces {
         return id;
     }
 
+    static String tabTitle(JSONObject data) {
+        String title = data.isNull("staticLabel") ? data.optString("title") : data.optString("staticLabel");
+        return title.isEmpty() ? URI.create(data.optString("url")).getHost() : title;
+    }
+
     private static Shortcut shortcut(Map<String, String> localIds, String prefix, String id,
                                      JSONObject data, Map<String, String> containers)
             throws JSONException {
         String url = data.getString("url");
-        String title = data.isNull("staticLabel") ? data.optString("title") : data.getString("staticLabel");
-        if (title.isEmpty()) title = URI.create(url).getHost();
+        String title = tabTitle(data);
         String icon = data.optBoolean("hasStaticIcon") ? SiteIcons.customIcon(data.optString("icon")) : "";
         return new Shortcut(localId(localIds, prefix, id), title, url,
                 localId(localIds, prefix, container(data, containers)), icon);

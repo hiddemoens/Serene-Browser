@@ -176,7 +176,8 @@ final class SyncScreen {
     void syncNow(boolean spacesOnly, boolean automatic) {
         if (activity.sync.getBusy()) return;
         if (!spacesOnly) {
-            activity.root.removeCallbacks(activity.automaticSync);
+            // Keep checking for remote closures even when this device makes no edits.
+            activity.scheduleSync(BrowserActivity.SYNC_INTERVAL);
             activity.changesPending = false;
         }
         activity.sessionController.snapshotTabs();
